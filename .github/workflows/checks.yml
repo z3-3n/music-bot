@@ -15,3 +15,5 @@ jobs:
         run: python -m compileall -q .
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Run core tests
+        run: python -m unittest discover -s tests -v

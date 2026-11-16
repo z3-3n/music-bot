@@ -1,0 +1,50 @@
+import sqlite3
+import unittest
+
+from zina.db import SCHEMA
+from zina.extra import AI_TOGGLE_PATTERN
+from zina.roles import ROLE_POWER
+
+
+class ZinaCoreTests(unittest.TestCase):
+    def test_rank_hierarchy(self):
+        self.assertGreater(ROLE_POWER["أساسي"], ROLE_POWER["منشئ أساسي"])
+        self.assertGreater(ROLE_POWER["منشئ أساسي"], ROLE_POWER["منشئ"])
+        self.assertGreater(ROLE_POWER["منشئ"], ROLE_POWER["مدير"])
+        self.assertGreater(ROLE_POWER["مدير"], ROLE_POWER["مشرف"])
+        self.assertGreater(ROLE_POWER["مشرف"], ROLE_POWER["مطور"])
+        self.assertGreater(ROLE_POWER["مطور"], ROLE_POWER["مطور ثانوي"])
+
+    def test_ai_toggle_commands(self):
+        for command in (
+            ".تشغيل الذكاء",
+            ".ايقاف الذكاء",
+            ".تشغيل الذكاء للكل",
+            ".ايقاف الذكاء للكل",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNotNone(AI_TOGGLE_PATTERN.fullmatch(command))
+        self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch("تشغيل الذكاء"))
+        self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch(".تشغيل الذكاء للجميع"))
+
+    def test_database_schema_initializes(self):
+        connection = sqlite3.connect(":memory:")
+        try:
+            connection.executescript(SCHEMA)
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            for table in (
+                "groups_cfg", "roles", "warns", "filters",
+                "points", "stats", "audit", "votes",
+            ):
+                self.assertIn(table, tables)
+        finally:
+            connection.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
