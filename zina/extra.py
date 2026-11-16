@@ -22,7 +22,8 @@ def admin(m):
     return m.from_user and m.from_user.id in OWNER_IDS
 
 async def can_admin(m):
-    return bool(m.from_user and (m.from_user.id in OWNER_IDS or await power(m.bot,m.chat.id,m.from_user.id) >= 50))
+    # رتبة المدير وما فوقها تستطيع فتح لوحة التحكم، مثل بقية أوامر الإدارة.
+    return bool(m.from_user and (m.from_user.id in OWNER_IDS or await power(m.bot,m.chat.id,m.from_user.id) >= 40))
 
 @router.message(Command("panel"))
 async def panel(m: Message):
