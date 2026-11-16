@@ -6,7 +6,8 @@ from aiogram.enums import ParseMode
 from aiogram.types import BotCommand
 from zina.config import BOT_TOKEN
 from zina.db import init_db
-from zina.handlers import router
+from zina.handlers import router as core_router
+from zina.extra import router as extra_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
@@ -16,11 +17,14 @@ async def main():
     await init_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
-    dp.include_router(router)
+    dp.include_router(extra_router)
+    dp.include_router(core_router)
     await bot.set_my_commands([
         BotCommand(command="start", description="تشغيل زينا"),
         BotCommand(command="help", description="قائمة المساعدة"),
         BotCommand(command="settings", description="إعدادات المجموعة"),
+        BotCommand(command="panel", description="لوحة التحكم"),
+        BotCommand(command="stats", description="إحصائيات المجموعة"),
         BotCommand(command="id", description="معرفة الآيدي"),
     ])
     logging.info("ZINA is starting")
