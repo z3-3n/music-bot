@@ -10,6 +10,8 @@ class CommandLockMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         text = event.text.strip()
+        if not text.startswith((".", "/")):
+            return await handler(event, data)
         if text.startswith((".قفل امر", ".فتح امر")):
             return await handler(event, data)
 
