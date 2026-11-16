@@ -1,0 +1,51 @@
+import aiosqlite
+from zina.config import DB_PATH
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS groups_cfg(
+ chat_id INTEGER PRIMARY KEY, welcome INTEGER DEFAULT 1, antiflood INTEGER DEFAULT 1,
+ anti_links INTEGER DEFAULT 0, rules TEXT DEFAULT 'لا توجد قوانين مضافة بعد.'
+);
+CREATE TABLE IF NOT EXISTS roles(
+ chat_id INTEGER, user_id INTEGER, role TEXT, PRIMARY KEY(chat_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS warns(
+ chat_id INTEGER, user_id INTEGER, count INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS filters(
+ chat_id INTEGER, keyword TEXT, answer TEXT, PRIMARY KEY(chat_id,keyword)
+);
+CREATE TABLE IF NOT EXISTS points(
+ chat_id INTEGER, user_id INTEGER, points INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS stats(
+ chat_id INTEGER, user_id INTEGER, messages INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS audit(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, actor INTEGER, action TEXT, target INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+async def init_db():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.executescript(SCHEMA)
+        await db.commit()
+
+async def execute(query, args=()):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(query, args)
+        await db.commit()
+        return cur
+
+async def one(query, args=()):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(query, args)
+        return await cur.fetchone()
+
+async def all_rows(query, args=()):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(query, args)
+        return await cur.fetchall()
+
+async def ensure_group(chat_id):
+    await execute("INSERT OR IGNORE INTO groups_cfg(chat_id) VALUES(?)", (chat_id,))
