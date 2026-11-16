@@ -2,10 +2,16 @@ from aiogram import Bot
 from zina.config import OWNER_IDS
 from zina.db import one
 
+# ترتيب هرمي: الأساسي أعلى من المنشئ الأساسي وفق طلب المشروع.
 ROLE_POWER = {
-    "مطور ثانوي": 10, "مطور": 20, "مطور أساسي": 30,
-    "مشرف": 40, "مدير": 50, "منشئ": 60,
-    "منشئ أساسي": 70, "أساسي": 80, "مالك": 100
+    "مطور ثانوي": 10,
+    "مطور": 20,
+    "مشرف": 30,
+    "مدير": 40,
+    "منشئ": 50,
+    "منشئ أساسي": 60,
+    "أساسي": 70,
+    "مالك": 80,
 }
 
 async def is_group_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
@@ -26,8 +32,8 @@ async def power(bot, chat_id, user_id):
     if role:
         return ROLE_POWER.get(role, 0)
     if await is_group_admin(bot,chat_id,user_id):
-        return 60
+        return 50
     return 0
 
 async def can_manage_group(bot, chat_id, user_id):
-    return await power(bot,chat_id,user_id) >= 60
+    return await power(bot,chat_id,user_id) >= ROLE_POWER["مدير"]
