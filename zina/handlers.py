@@ -1,0 +1,261 @@
+import time, re, html, logging
+from collections import defaultdict, deque
+from aiogram import Router, F, Bot
+from aiogram.filters import Command
+from aiogram.types import Message, ChatMemberUpdated
+from aiogram.exceptions import TelegramBadRequest
+from zina.db import execute, one, all_rows, ensure_group
+from zina.roles import power, can_manage_group, ROLE_POWER
+from zina.config import OWNER_IDS
+
+router = Router()
+flood = defaultdict(lambda: deque(maxlen=8))
+
+HELP = """🖤 <b>زينا | ZINA</b>
+/help — المساعدة
+/id — الآيدي
+/settings — إعدادات المجموعة
+
+<b>الإدارة (بالرد على رسالة العضو):</b>
+.حظر — .فك حظر — .طرد
+.كتم — .فك كتم — .تحذير
+.مسح — .تثبيت
+
+<b>المجموعة:</b>
+.قوانين — .اضف قوانين [النص]
+.ترحيب تشغيل — .ترحيب ايقاف
+.منع الروابط تشغيل — .منع الروابط ايقاف
+.منع التكرار تشغيل — .منع التكرار ايقاف
+
+<b>الرتب:</b>
+.رفع رتبة [اسم الرتبة] (بالرد)
+.تنزيل رتبة [اسم الرتبة] (بالرد)
+
+<b>التفاعل:</b>
+.نقاطي — .المتصدرين
+.اضف رد [الكلمة] = [الرد]
+.حذف رد [الكلمة]
+"""
+
+def get_text(m: Message):
+    return (m.text or "").strip()
+
+def after(text, prefix):
+    return text[len(prefix):].strip()
+
+async def target_reply(m):
+    return m.reply_to_message.from_user if m.reply_to_message else None
+
+async def require_admin(m):
+    if not m.from_user or not await can_manage_group(m.bot, m.chat.id, m.from_user.id):
+        await m.reply("هذا الأمر للمشرفين أو الرتب المخولة فقط.")
+        return False
+    return True
+
+@router.message(Command("start"))
+async def start(m: Message):
+    await m.answer("🖤 أهلاً بك في <b>ZINA</b>.\nاكتب /help لعرض الأوامر.")
+
+@router.message(Command("help"))
+async def help_cmd(m: Message):
+    await m.answer(HELP)
+
+@router.message(Command("id"))
+async def id_cmd(m: Message):
+    u = m.reply_to_message.from_user if m.reply_to_message else m.from_user
+    await m.answer(f"🆔 آيدي الحساب: <code>{u.id}</code>\n🆔 آيدي المجموعة: <code>{m.chat.id}</code>")
+
+@router.message(Command("settings"))
+async def settings(m: Message):
+    if m.chat.type == "private":
+        await m.answer("أضف زينا إلى مجموعة ثم استخدم /settings هناك.")
+        return
+    await ensure_group(m.chat.id)
+    cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
+    await m.answer("⚙️ <b>إعدادات زينا</b>\n"
+                   f"الترحيب: {'مفعل' if cfg[0] else 'متوقف'}\n"
+                   f"منع التكرار: {'مفعل' if cfg[1] else 'متوقف'}\n"
+                   f"منع الروابط: {'مفعل' if cfg[2] else 'متوقف'}")
+
+@router.message(F.new_chat_members)
+async def welcome(m: Message):
+    await ensure_group(m.chat.id)
+    cfg = await one("SELECT welcome FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
+    if cfg and cfg[0]:
+        for u in m.new_chat_members:
+            if not u.is_bot:
+                await m.answer(f"أهلاً بك {html.escape(u.full_name)} 🖤\nنورت المجموعة، اطلع على القوانين.")
+
+@router.message(F.text)
+async def text_handler(m: Message):
+    if not m.from_user or m.from_user.is_bot:
+        return
+    text = get_text(m)
+    chat_id, uid = m.chat.id, m.from_user.id
+
+    if m.chat.type != "private":
+        await ensure_group(chat_id)
+        await execute("INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1", (chat_id,uid))
+        await execute("INSERT INTO points(chat_id,user_id,points) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+1", (chat_id,uid))
+        cfg = await one("SELECT antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
+        if cfg and cfg[0]:
+            q = flood[(chat_id,uid)]
+            q.append(time.monotonic())
+            if len(q) >= 6 and q[-1]-q[0] < 5:
+                try:
+                    await m.delete()
+                except Exception:
+                    pass
+                return
+        if cfg and cfg[1] and re.search(r"(https?://|t\.me/|www\.)", text, re.I):
+            if not await can_manage_group(m.bot, chat_id, uid):
+                try:
+                    await m.delete()
+                except Exception:
+                    pass
+                return
+
+    if text.startswith(".رفع رتبة ") or text.startswith(".تنزيل رتبة "):
+        if not await require_admin(m):
+            return
+        target = await target_reply(m)
+        if not target:
+            await m.reply("استخدم الأمر بالرد على رسالة العضو.")
+            return
+        raising = text.startswith(".رفع رتبة ")
+        role_name = after(text, ".رفع رتبة " if raising else ".تنزيل رتبة ")
+        if role_name not in ROLE_POWER:
+            await m.reply("الرتبة غير معروفة. الرتب: " + "، ".join(ROLE_POWER.keys()))
+            return
+        actor_power = await power(m.bot, chat_id, uid)
+        target_power = await power(m.bot, chat_id, target.id)
+        if actor_power <= target_power or actor_power <= ROLE_POWER[role_name]:
+            await m.reply("لا يمكنك تعديل رتبة مساوية لرتبتك أو أعلى منها.")
+            return
+        if raising:
+            await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET role=excluded.role", (chat_id,target.id,role_name))
+            await m.reply(f"تم تعيين رتبة <b>{html.escape(role_name)}</b>.")
+        else:
+            await execute("DELETE FROM roles WHERE chat_id=? AND user_id=?", (chat_id,target.id))
+            await m.reply("تمت إزالة رتبة زينا المخصصة عن العضو.")
+        return
+
+    actions = {".حظر":"ban", ".فك حظر":"unban", ".طرد":"kick",
+               ".كتم":"mute", ".فك كتم":"unmute", ".تحذير":"warn",
+               ".مسح":"delete", ".تثبيت":"pin"}
+    for prefix, action in actions.items():
+        if text == prefix or text.startswith(prefix+" "):
+            if not await require_admin(m):
+                return
+            target = await target_reply(m)
+            if action == "delete":
+                if m.reply_to_message:
+                    await m.reply_to_message.delete()
+                    await m.delete()
+                else:
+                    await m.reply("استخدم الأمر بالرد على الرسالة.")
+                return
+            if action == "pin":
+                if m.reply_to_message:
+                    await m.reply_to_message.pin()
+                    await m.delete()
+                else:
+                    await m.reply("استخدم الأمر بالرد على الرسالة.")
+                return
+            if not target:
+                await m.reply("استخدم الأمر بالرد على رسالة العضو.")
+                return
+            try:
+                if action == "ban":
+                    await m.bot.ban_chat_member(chat_id, target.id)
+                elif action == "unban":
+                    await m.bot.unban_chat_member(chat_id, target.id, only_if_banned=True)
+                elif action == "kick":
+                    await m.bot.ban_chat_member(chat_id, target.id)
+                    await m.bot.unban_chat_member(chat_id, target.id, only_if_banned=True)
+                elif action == "mute":
+                    await m.bot.restrict_chat_member(chat_id, target.id, permissions={
+                        "can_send_messages":False, "can_send_audios":False,
+                        "can_send_documents":False, "can_send_photos":False,
+                        "can_send_videos":False, "can_send_video_notes":False,
+                        "can_send_voice_notes":False, "can_send_polls":False,
+                        "can_send_other_messages":False, "can_add_web_page_previews":False})
+                elif action == "unmute":
+                    await m.bot.restrict_chat_member(chat_id, target.id, permissions={
+                        "can_send_messages":True, "can_send_audios":True,
+                        "can_send_documents":True, "can_send_photos":True,
+                        "can_send_videos":True, "can_send_video_notes":True,
+                        "can_send_voice_notes":True, "can_send_polls":True,
+                        "can_send_other_messages":True, "can_add_web_page_previews":True})
+                elif action == "warn":
+                    await execute("INSERT INTO warns(chat_id,user_id,count) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET count=count+1", (chat_id,target.id))
+                    count = (await one("SELECT count FROM warns WHERE chat_id=? AND user_id=?", (chat_id,target.id)))[0]
+                    await m.reply(f"⚠️ تم تحذير {html.escape(target.full_name)}. التحذيرات: {count}/3")
+                    if count >= 3:
+                        await m.bot.ban_chat_member(chat_id, target.id)
+                await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,action,target.id))
+                if action != "warn":
+                    await m.reply("تم تنفيذ الأمر بنجاح.")
+            except TelegramBadRequest as e:
+                await m.reply("تعذر تنفيذ الأمر. تأكد أن زينا مشرف ولديه الصلاحية المطلوبة.")
+                logging.warning("Telegram moderation error: %s", e)
+            return
+
+    toggles = (".ترحيب ", ".منع الروابط ", ".منع التكرار ")
+    if text.startswith(toggles):
+        if not await require_admin(m):
+            return
+        enabled = int("تشغيل" in text)
+        col = "welcome" if text.startswith(".ترحيب ") else ("anti_links" if text.startswith(".منع الروابط ") else "antiflood")
+        await execute(f"UPDATE groups_cfg SET {col}=? WHERE chat_id=?", (enabled,chat_id))
+        await m.reply("تم تحديث الإعدادات.")
+        return
+
+    if text.startswith(".اضف قوانين "):
+        if not await require_admin(m):
+            return
+        await execute("UPDATE groups_cfg SET rules=? WHERE chat_id=?", (after(text, ".اضف قوانين "),chat_id))
+        await m.reply("تم حفظ القوانين.")
+        return
+    if text == ".قوانين":
+        row = await one("SELECT rules FROM groups_cfg WHERE chat_id=?", (chat_id,))
+        await m.reply("📜 <b>قوانين المجموعة</b>\n"+html.escape(row[0] if row else "لا توجد قوانين."))
+        return
+    if text == ".نقاطي":
+        row = await one("SELECT points FROM points WHERE chat_id=? AND user_id=?", (chat_id,uid))
+        await m.reply(f"⭐ نقاطك: {row[0] if row else 0}")
+        return
+    if text == ".المتصدرين":
+        rows = await all_rows("SELECT user_id,points FROM points WHERE chat_id=? ORDER BY points DESC LIMIT 10", (chat_id,))
+        lines = ["🏆 <b>المتصدرون</b>"] + [f"{i}. <code>{user}</code> — {pts} نقطة" for i,(user,pts) in enumerate(rows,1)]
+        await m.reply("\n".join(lines))
+        return
+    if text.startswith(".اضف رد "):
+        if not await require_admin(m):
+            return
+        payload = after(text, ".اضف رد ")
+        if "=" not in payload:
+            await m.reply("الصيغة: .اضف رد الكلمة = الرد")
+            return
+        key, answer = [x.strip() for x in payload.split("=",1)]
+        if not key or not answer:
+            await m.reply("اكتب الكلمة والرد.")
+            return
+        await execute("INSERT INTO filters(chat_id,keyword,answer) VALUES(?,?,?) ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer", (chat_id,key.lower(),answer))
+        await m.reply("تم حفظ الرد.")
+        return
+    if text.startswith(".حذف رد "):
+        if not await require_admin(m):
+            return
+        await execute("DELETE FROM filters WHERE chat_id=? AND keyword=?", (chat_id,after(text, ".حذف رد ").lower()))
+        await m.reply("تم حذف الرد إن كان موجوداً.")
+        return
+    if not text.startswith("."):
+        row = await one("SELECT answer FROM filters WHERE chat_id=? AND keyword=?", (chat_id,text.lower()))
+        if row:
+            await m.reply(html.escape(row[0]))
+
+@router.my_chat_member()
+async def bot_added(event: ChatMemberUpdated, bot: Bot):
+    if event.new_chat_member.status in ("administrator","member"):
+        await ensure_group(event.chat.id)
