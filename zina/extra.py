@@ -14,6 +14,7 @@ _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 _ai_enabled_global = True
 _ai_chats = set()
+_ai_disabled_chats = set()
 _games = {}
 
 def admin(m):
@@ -59,8 +60,10 @@ async def ai_toggle(m: Message):
         return
     if t.startswith(".تشغيل"):
         _ai_chats.add(m.chat.id)
+        _ai_disabled_chats.discard(m.chat.id)
     else:
         _ai_chats.discard(m.chat.id)
+        _ai_disabled_chats.add(m.chat.id)
     await m.reply("تم تحديث وضع الذكاء في هذه المجموعة.")
 
 @router.message(F.text.startswith(".سؤال "))
@@ -68,7 +71,7 @@ async def ai_question(m: Message):
     if not _ai:
         await m.reply("الذكاء الاصطناعي غير مربوط بعد. أضف GROQ_API_KEY في متغيرات السيرفر.")
         return
-    if not _ai_enabled_global and m.chat.id not in _ai_chats:
+    if m.chat.id in _ai_disabled_chats or (not _ai_enabled_global and m.chat.id not in _ai_chats):
         await m.reply("الذكاء متوقف حالياً.")
         return
     prompt=m.text[7:].strip()
