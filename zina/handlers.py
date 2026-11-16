@@ -48,7 +48,13 @@ async def target_reply(m):
 
 async def require_admin(m):
     if not m.from_user or not await can_manage_group(m.bot, m.chat.id, m.from_user.id):
-        await m.reply("هذا الأمر للمشرفين أو الرتب المخولة فقط.")
+        await m.reply("هذا الأمر للمدير أو الرتب الأعلى فقط.")
+        return False
+    return True
+
+async def require_moderator(m):
+    if not m.from_user or await power(m.bot, m.chat.id, m.from_user.id) < ROLE_POWER["مشرف"]:
+        await m.reply("هذا الأمر للمشرف أو الرتب الأعلى فقط.")
         return False
     return True
 
@@ -152,7 +158,7 @@ async def text_handler(m: Message):
                ".مسح":"delete", ".تثبيت":"pin"}
     for prefix, action in actions.items():
         if text == prefix or text.startswith(prefix+" "):
-            if not await require_admin(m):
+            if not await require_moderator(m):
                 return
             target = await target_reply(m)
             if action == "delete":
@@ -212,7 +218,14 @@ async def text_handler(m: Message):
     if text.startswith(toggles):
         if not await require_admin(m):
             return
-        enabled = int("تشغيل" in text)
+        if text not in (
+            ".ترحيب تشغيل", ".ترحيب ايقاف",
+            ".منع الروابط تشغيل", ".منع الروابط ايقاف",
+            ".منع التكرار تشغيل", ".منع التكرار ايقاف",
+        ):
+            await m.reply("الصيغة غير صحيحة. استخدم تشغيل أو ايقاف.")
+            return
+        enabled = int(text.endswith("تشغيل"))
         col = "welcome" if text.startswith(".ترحيب ") else ("anti_links" if text.startswith(".منع الروابط ") else "antiflood")
         await execute(f"UPDATE groups_cfg SET {col}=? WHERE chat_id=?", (enabled,chat_id))
         await m.reply("تم تحديث الإعدادات.")
