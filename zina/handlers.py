@@ -29,7 +29,7 @@ HELP = """🖤 <b>زينا | ZINA</b>
 .منع الروابط تشغيل — .منع الروابط ايقاف
 .منع التكرار تشغيل — .منع التكرار ايقاف
 
-<b>قفل الأوامر (للمنشئ الأساسي وما فوق):</b>\n.قفل امر .نكتة مشرف\n.فتح امر .نكتة\n\n<b>الرتب:</b>
+<b>قفل الأوامر (للمنشئ الأساسي وما فوق):</b>\n.قفل امر .نكتة مشرف\n.قفل امر /stats مشرف\n.فتح امر .نكتة\n\n<b>الرتب:</b>
 .رفع رتبة [اسم الرتبة] (بالرد)
 .تنزيل رتبة [اسم الرتبة] (بالرد)
 
@@ -134,7 +134,7 @@ async def text_handler(m: Message):
         command_name, role_name = payload.rsplit(" ", 1)
         command_name = command_name.strip().lower()
         role_name = role_name.strip()
-        if not command_name.startswith(".") or command_name in (".قفل امر", ".فتح امر"):
+        if not command_name.startswith((".", "/")) or command_name in (".قفل امر", ".فتح امر"):
             await m.reply("اكتب اسم الأمر بشكل صحيح، مثل: .نكتة")
             return
         if role_name not in ROLE_POWER:
@@ -153,7 +153,7 @@ async def text_handler(m: Message):
             await m.reply("🔒 قفل الأوامر وفتحها للمنشئ الأساسي وما فوق فقط.")
             return
         command_name = after(text, ".فتح امر").strip().lower()
-        if not command_name.startswith("."):
+        if not command_name.startswith((".", "/")):
             await m.reply("الصيغة: .فتح امر [الأمر]\nمثال: .فتح امر .نكتة")
             return
         cur = await execute("DELETE FROM command_locks WHERE chat_id=? AND command=?", (chat_id, command_name))
