@@ -53,20 +53,14 @@ async def ai_toggle(m: Message):
         await m.reply("هذا الأمر للمخولين فقط.")
         return
     t=m.text.strip()
-    if "للـكل" in t or "لل الكل" in t or "للכל" in t:
-        pass
-    if "للـكل" in t or "لل الكل" in t or t.endswith("للכל"):
-        await m.reply("صيغة الأمر: .تشغيل الذكاء للكل أو .ايقاف الذكاء للكل")
+    if "لل" in t.split("الذكاء",1)[-1]:
+        _ai_enabled_global = t.startswith(".تشغيل")
+        await m.reply("تم تحديث الذكاء الاصطناعي لجميع المجموعات.")
         return
-    if t.endswith("للکل") or t.endswith("للـكل") or t.endswith("لل كل"):
-        _ai_enabled_global = t.startswith(".تشغيل")
-    elif t.endswith("لل الكل") or t.endswith("للـكل") or t.endswith("للکل"):
-        _ai_enabled_global = t.startswith(".تشغيل")
+    if t.startswith(".تشغيل"):
+        _ai_chats.add(m.chat.id)
     else:
-        if t.startswith(".تشغيل"):
-            _ai_chats.add(m.chat.id)
-        else:
-            _ai_chats.discard(m.chat.id)
+        _ai_chats.discard(m.chat.id)
     await m.reply("تم تحديث وضع الذكاء في هذه المجموعة.")
 
 @router.message(F.text.startswith(".سؤال "))
@@ -157,12 +151,3 @@ async def music(m: Message):
     query=m.text[8:].strip()
     if not query: return
     await m.reply("🎵 للبحث عن المقطع: "+html.escape(query)+"\nتشغيل الصوت مباشرة داخل مكالمة المجموعة غير مدعوم عبر Telegram Bot API؛ يحتاج خادماً صوتياً منفصلاً وحساباً/مكتبة MTProto.")
-
-@router.message(F.text)
-async def game_answer(m: Message):
-    if not m.from_user or m.from_user.is_bot: return
-    game=_games.get(m.chat.id)
-    if game and game[1] != m.from_user.id and m.text.strip().lower()==game[0].lower():
-        _games.pop(m.chat.id,None)
-        await execute("INSERT INTO points(chat_id,user_id,points) VALUES(?,?,5) ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+5",(m.chat.id,m.from_user.id))
-        await m.reply("🎉 إجابة صحيحة! حصلت على 5 نقاط.")
