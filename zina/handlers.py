@@ -7,8 +7,10 @@ from aiogram.exceptions import TelegramBadRequest
 from zina.db import execute, one, all_rows, ensure_group
 from zina.roles import power, can_manage_group, ROLE_POWER
 from zina.config import OWNER_IDS
+from zina.command_locks import CommandLockMiddleware
 
 router = Router()
+router.message.middleware(CommandLockMiddleware())
 flood = defaultdict(lambda: deque(maxlen=8))
 
 HELP = """🖤 <b>زينا | ZINA</b>
@@ -27,7 +29,7 @@ HELP = """🖤 <b>زينا | ZINA</b>
 .منع الروابط تشغيل — .منع الروابط ايقاف
 .منع التكرار تشغيل — .منع التكرار ايقاف
 
-<b>الرتب:</b>
+<b>قفل الأوامر (للمنشئ الأساسي وما فوق):</b>\n.قفل امر .نكتة مشرف\n.فتح امر .نكتة\n\n<b>الرتب:</b>
 .رفع رتبة [اسم الرتبة] (بالرد)
 .تنزيل رتبة [اسم الرتبة] (بالرد)
 
@@ -120,6 +122,46 @@ async def text_handler(m: Message):
                 except Exception:
                     pass
                 return
+
+    if text.startswith(".قفل امر ") or text == ".قفل امر":
+        if not m.from_user or await power(m.bot, chat_id, uid) < ROLE_POWER["منشئ أساسي"]:
+            await m.reply("🔒 قفل الأوامر وفتحها للمنشئ الأساسي وما فوق فقط.")
+            return
+        payload = after(text, ".قفل امر")
+        if not payload or " " not in payload:
+            await m.reply("الصيغة: .قفل امر [الأمر] [الرتبة]\nمثال: .قفل امر .نكتة مشرف")
+            return
+        command_name, role_name = payload.rsplit(" ", 1)
+        command_name = command_name.strip().lower()
+        role_name = role_name.strip()
+        if not command_name.startswith(".") or command_name in (".قفل امر", ".فتح امر"):
+            await m.reply("اكتب اسم الأمر بشكل صحيح، مثل: .نكتة")
+            return
+        if role_name not in ROLE_POWER:
+            await m.reply("الرتبة غير معروفة. الرتب: " + "، ".join(ROLE_POWER.keys()))
+            return
+        await execute(
+            "INSERT INTO command_locks(chat_id,command,min_role,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,command) DO UPDATE SET min_role=excluded.min_role,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, command_name, role_name, uid),
+        )
+        await m.reply(f"🔒 تم قفل الأمر <code>{html.escape(command_name)}</code> لرتبة <b>{html.escape(role_name)}</b> وما فوق.")
+        return
+
+    if text.startswith(".فتح امر ") or text == ".فتح امر":
+        if not m.from_user or await power(m.bot, chat_id, uid) < ROLE_POWER["منشئ أساسي"]:
+            await m.reply("🔒 قفل الأوامر وفتحها للمنشئ الأساسي وما فوق فقط.")
+            return
+        command_name = after(text, ".فتح امر").strip().lower()
+        if not command_name.startswith("."):
+            await m.reply("الصيغة: .فتح امر [الأمر]\nمثال: .فتح امر .نكتة")
+            return
+        cur = await execute("DELETE FROM command_locks WHERE chat_id=? AND command=?", (chat_id, command_name))
+        if cur.rowcount:
+            await m.reply(f"🔓 تم فتح الأمر <code>{html.escape(command_name)}</code> للجميع.")
+        else:
+            await m.reply("هذا الأمر غير مقفل.")
+        return
 
     if text.startswith(".رفع رتبة ") or text.startswith(".تنزيل رتبة "):
         if not await require_admin(m):
