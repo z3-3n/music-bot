@@ -7,8 +7,10 @@ from groq import AsyncGroq
 from zina.db import execute, one, all_rows, ensure_group
 from zina.config import OWNER_IDS
 from zina.roles import power
+from zina.command_locks import CommandLockMiddleware
 
 router = Router()
+router.message.middleware(CommandLockMiddleware())
 AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( للكل)?$")
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
