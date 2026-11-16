@@ -1,4 +1,4 @@
-import os, html, random, asyncio, logging
+import os, html, random, asyncio, logging, re
 from datetime import datetime, timedelta, timezone
 from aiogram import Router, F
 from aiogram.filters import Command
@@ -9,6 +9,7 @@ from zina.config import OWNER_IDS
 from zina.roles import power
 
 router = Router()
+AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( للكل)?$")
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
@@ -47,7 +48,7 @@ async def stats(m: Message):
     points = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (m.chat.id,))
     await m.answer(f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {points[0]}")
 
-@router.message(F.text.regexp(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( للكل)?$"))
+@router.message(F.text.regexp(AI_TOGGLE_PATTERN))
 async def ai_toggle(m: Message):
     global _ai_enabled_global
     if not await can_admin(m):
@@ -127,19 +128,6 @@ async def leaderboard(m: Message):
         await m.reply("لا توجد نقاط مسجلة بعد."); return
     await m.reply("🏆 <b>لوحة المتصدرين</b>\n"+"\n".join(f"{i}. <code>{u}</code> — {p}" for i,(u,p) in enumerate(rows,1)))
 
-@router.message(F.text.startswith(".سحب "))
-async def raffle(m: Message):
-    if m.chat.type=="private" or not await can_admin(m):
-        await m.reply("السحب للمخولين داخل المجموعة."); return
-    try: n=max(1,min(10,int(m.text.split(maxsplit=1)[1])))
-    except Exception: n=1
-    rows=await all_rows("SELECT user_id FROM stats WHERE chat_id=?",(m.chat.id,))
-    ids=[r[0] for r in rows if r[0]!=m.from_user.id]
-    if not ids:
-        await m.reply("لا يوجد مشاركون مسجلون بعد."); return
-    winners=random.sample(ids,min(n,len(ids)))
-    await m.reply("🎉 <b>نتيجة السحب</b>\n"+"\n".join(f"🏅 <code>{x}</code>" for x in winners))
-
 @router.message(F.text.startswith(".تصويت "))
 async def poll(m: Message):
     if m.chat.type=="private":
@@ -148,6 +136,26 @@ async def poll(m: Message):
     if len(parts)<3:
         await m.reply("الصيغة: .تصويت السؤال | خيار 1 | خيار 2"); return
     await m.bot.send_poll(m.chat.id, parts[0].strip(), [x.strip() for x in parts[1:11]], is_anonymous=False)
+
+@router.message(F.text, lambda m: m.chat.id in _games and not (m.text or "").strip().startswith((".", "/")))
+async def game_answer(m: Message):
+    game = _games.get(m.chat.id)
+    if not game or not m.from_user or m.from_user.is_bot:
+        return
+    answer, asker_id = game
+    if m.from_user.id == asker_id:
+        await m.reply("خلّ شخصاً آخر يجاوب 😄")
+        return
+    if (m.text or "").strip().casefold() == answer.casefold():
+        _games.pop(m.chat.id, None)
+        await execute(
+            "INSERT INTO points(chat_id,user_id,points) VALUES(?,?,5) "
+            "ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+5",
+            (m.chat.id, m.from_user.id),
+        )
+        await m.reply("🎉 إجابة صحيحة! حصلت على 5 نقاط.")
+    else:
+        await m.reply("ليست الإجابة الصحيحة، حاول مرة أخرى.")
 
 @router.message(F.text.startswith(".موسيقى "))
 async def music(m: Message):
