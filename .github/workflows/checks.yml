@@ -1,4 +1,4 @@
-name: ZINA checks
+name: ZEENA checks
 on:
   push:
     branches: ["**"]
