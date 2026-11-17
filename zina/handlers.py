@@ -178,7 +178,7 @@ async def settings_callback(q: CallbackQuery):
         row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (chat_id,))
         pts = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (chat_id,))
         await q.message.edit_text(
-            f"📊 <b>إحصائيات المجموعة</b>\\nالأعضاء المتفاعلون: {row[0]}\\nالرسائل المسجلة: {row[1]}\\nالنقاط الممنوحة: {pts[0]}",
+            f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {pts[0]}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔄 تحديث", callback_data="zina:stats")],
                 [InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")]
