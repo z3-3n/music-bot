@@ -1,4 +1,4 @@
-# BLACK GUARD / ZEENA — Audit repair plan
+# ZEENA — Audit repair plan
 
 Base: `main` at audit start. This work is isolated on `black-guard-audit-repair-2026-11-17`; the live SillyDev server and existing branches are not modified.
 
