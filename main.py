@@ -21,7 +21,6 @@ async def main():
     dp.include_router(core_router)
     await bot.set_my_commands([
         BotCommand(command="start", description="تشغيل زينا"),
-        BotCommand(command="help", description="قائمة المساعدة"),
         BotCommand(command="settings", description="إعدادات المجموعة"),
         BotCommand(command="panel", description="لوحة التحكم"),
         BotCommand(command="stats", description="إحصائيات المجموعة"),
