@@ -2,7 +2,7 @@ import time, re, html, logging
 from collections import defaultdict, deque
 from aiogram import Router, F, Bot
 from aiogram.filters import Command
-from aiogram.types import Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from aiogram.types import Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatPermissions
 from aiogram.exceptions import TelegramBadRequest
 from zina.db import execute, one, all_rows, ensure_group
 from zina.roles import power, can_manage_group, ROLE_POWER
@@ -14,7 +14,7 @@ router.message.middleware(CommandLockMiddleware())
 flood = defaultdict(lambda: deque(maxlen=8))
 
 def get_text(m: Message):
-    return (m.text or "").strip()
+    return (m.text or m.caption or "").strip()
 
 def after(text, prefix):
     return text[len(prefix):].strip()
@@ -45,6 +45,23 @@ async def start(m: Message):
         "بوت إدارة وحماية المجموعات. أضفني إلى مجموعتك، ثم افتح الإعدادات من داخلها.",
         reply_markup=keyboard
     )
+
+@router.message(Command("help"))
+async def help_command(m: Message):
+    await m.answer(
+        "🖤 <b>قائمة أوامر زينا | BLACK GUARD</b>\n\n"
+        "<b>الأساسيات:</b> /start ، /help ، /id ، /settings ، /panel ، /stats\n"
+        "<b>الإدارة:</b> .حظر ، .فك حظر ، .طرد ، .كتم ، .فك كتم ، .تحذير ، .مسح ، .تثبيت\n"
+        "<b>الحماية:</b> .ترحيب تشغيل/ايقاف ، .منع الروابط تشغيل/ايقاف ، .منع التكرار تشغيل/ايقاف\n"
+        "<b>القوانين والردود:</b> .قوانين ، .اضف قوانين النص ، .اضف رد الكلمة = الرد ، .حذف رد الكلمة\n"
+        "<b>الرتب:</b> بالرد على العضو: .رفع رتبة اسم الرتبة / .تنزيل رتبة اسم الرتبة\n"
+        "<b>قفل الأوامر:</b> .قفل امر .نكتة مشرف / .فتح امر .نكتة\n"
+        "<b>الترفيه:</b> .نكتة ، .حقيقة ، .تحدي ، .لغز ، .تصويت السؤال | خيار 1 | خيار 2\n"
+        "<b>النقاط:</b> .نقاطي ، .سمعتي ، .المتصدرين\n"
+        "<b>الذكاء:</b> .سؤال اكتب سؤالك ، .تشغيل الذكاء ، .ايقاف الذكاء\n\n"
+        "ملاحظة: الموسيقى داخل المكالمات تحتاج مكوّناً صوتياً منفصلاً، وليست مفعّلة في نسخة Bot API الحالية."
+    )
+
 
 @router.callback_query(F.data == "zinastart:settings")
 async def start_settings_callback(q: CallbackQuery):
@@ -100,17 +117,34 @@ def submenu_keyboard(section, cfg):
         rows = [[InlineKeyboardButton(text="✏️ تعديل القوانين", callback_data="zina:edit_rules")],
                 [InlineKeyboardButton(text="📜 عرض القوانين", callback_data="zina:show_rules")]]
     elif section == "roles":
-        rows = [[InlineKeyboardButton(text="ℹ️ شرح الرتب وطريقة إدارتها", callback_data="zina:roles_info")]]
+        rows = [
+            [InlineKeyboardButton(text="📋 عرض رتب الأعضاء", callback_data="zina:roles_list")],
+            [InlineKeyboardButton(text="ℹ️ شرح الرتب وطريقة إدارتها", callback_data="zina:roles_info")],
+        ]
     elif section == "locks":
-        rows = [[InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")]]
+        rows = [
+            [InlineKeyboardButton(text="📋 عرض الأوامر المقفلة", callback_data="zina:locks_list")],
+            [InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")],
+        ]
     elif section == "ai":
-        rows = [[InlineKeyboardButton(text="ℹ️ أوامر الذكاء الاصطناعي", callback_data="zina:ai_info")]]
+        rows = [
+            [InlineKeyboardButton(text="🟢 تشغيل الذكاء لهذه المجموعة", callback_data="zina:ai_enable")],
+            [InlineKeyboardButton(text="🔴 إيقاف الذكاء لهذه المجموعة", callback_data="zina:ai_disable")],
+            [InlineKeyboardButton(text="ℹ️ أوامر الذكاء الاصطناعي", callback_data="zina:ai_info")],
+        ]
     elif section == "moderation":
-        rows = [[InlineKeyboardButton(text="ℹ️ عرض أوامر الإدارة", callback_data="zina:moderation_info")]]
+        rows = [
+            [InlineKeyboardButton(text="🔎 فحص صلاحيات زينا", callback_data="zina:bot_permissions")],
+            [InlineKeyboardButton(text="ℹ️ عرض أوامر الإدارة", callback_data="zina:moderation_info")],
+        ]
     elif section == "fun":
         rows = [[InlineKeyboardButton(text="ℹ️ عرض أوامر الترفيه", callback_data="zina:fun_info")]]
     elif section == "points":
-        rows = [[InlineKeyboardButton(text="ℹ️ نظام النقاط", callback_data="zina:points_info")]]
+        rows = [
+            [InlineKeyboardButton(text="⭐ نقاطي", callback_data="zina:points_me")],
+            [InlineKeyboardButton(text="🏆 المتصدرون", callback_data="zina:points_top")],
+            [InlineKeyboardButton(text="ℹ️ نظام النقاط", callback_data="zina:points_info")],
+        ]
     elif section == "stats":
         rows = [[InlineKeyboardButton(text="📊 تحديث الإحصائيات", callback_data="zina:stats")]]
     rows.append([InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")])
@@ -153,6 +187,105 @@ async def settings_callback(q: CallbackQuery):
         "points": "⭐ إعدادات النقاط",
         "locks": "🔒 إعدادات قفل الأوامر",
     }
+    if action == "bot_permissions":
+        bot_user = await q.bot.get_me()
+        member = await q.bot.get_chat_member(chat_id, bot_user.id)
+        if member.status != "administrator":
+            body = "⚠️ زينا ليس مشرفاً في هذه المجموعة. ارفعه مشرفاً أولاً."
+        else:
+            checks = [
+                ("حذف الرسائل", "can_delete_messages"),
+                ("حظر وتقييد الأعضاء", "can_restrict_members"),
+                ("تثبيت الرسائل", "can_pin_messages"),
+                ("دعوة المستخدمين", "can_invite_users"),
+                ("إدارة المجموعة", "can_manage_chat"),
+            ]
+            lines = ["🔎 <b>فحص صلاحيات زينا</b>"]
+            lines.extend(
+                f"{'🟢' if getattr(member, key, False) else '🔴'} {label}"
+                for label, key in checks
+            )
+            body = "\n".join(lines)
+        await q.message.edit_text(
+            body,
+            reply_markup=submenu_keyboard("moderation", cfg),
+        )
+        await q.answer()
+        return
+    if action == "points_me":
+        row = await one(
+            "SELECT points FROM points WHERE chat_id=? AND user_id=?",
+            (chat_id, q.from_user.id),
+        )
+        await q.message.edit_text(
+            f"⭐ نقاطك في هذه المجموعة: {row[0] if row else 0}",
+            reply_markup=submenu_keyboard("points", cfg),
+        )
+        await q.answer()
+        return
+    if action == "points_top":
+        rows = await all_rows(
+            "SELECT user_id,points FROM points WHERE chat_id=? ORDER BY points DESC LIMIT 10",
+            (chat_id,),
+        )
+        lines = ["🏆 <b>المتصدرون في المجموعة</b>"]
+        lines.extend(
+            f"{index}. <code>{user_id}</code> — {points} نقطة"
+            for index, (user_id, points) in enumerate(rows, 1)
+        )
+        if not rows:
+            lines.append("لا توجد نقاط مسجلة بعد.")
+        await q.message.edit_text(
+            "\n".join(lines),
+            reply_markup=submenu_keyboard("points", cfg),
+        )
+        await q.answer()
+        return
+    if action == "roles_list":
+        rows = await all_rows(
+            "SELECT user_id,role FROM roles WHERE chat_id=?",
+            (chat_id,),
+        )
+        rows.sort(key=lambda item: ROLE_POWER.get(item[1], 0), reverse=True)
+        body = ["👑 <b>الرتب المخصصة في المجموعة</b>"]
+        body.extend(f"• <code>{user_id}</code> — {html.escape(role)}" for user_id, role in rows)
+        if not rows:
+            body.append("لا توجد رتب مخصصة حتى الآن.")
+        await q.message.edit_text(
+            "\n".join(body),
+            reply_markup=submenu_keyboard("roles", cfg),
+        )
+        await q.answer()
+        return
+    if action == "locks_list":
+        rows = await all_rows(
+            "SELECT command,min_role FROM command_locks WHERE chat_id=? ORDER BY command",
+            (chat_id,),
+        )
+        body = ["🔒 <b>الأوامر المقفلة في المجموعة</b>"]
+        body.extend(f"• <code>{html.escape(command)}</code> — {html.escape(role)} وما فوق" for command, role in rows)
+        if not rows:
+            body.append("لا توجد أوامر مقفلة.")
+        await q.message.edit_text(
+            "\n".join(body),
+            reply_markup=submenu_keyboard("locks", cfg),
+        )
+        await q.answer()
+        return
+    if action in ("ai_enable", "ai_disable"):
+        enabled = 1 if action == "ai_enable" else 0
+        await execute(
+            "INSERT INTO ai_settings(chat_id,enabled) VALUES(?,?) "
+            "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled",
+            (chat_id, enabled),
+        )
+        await q.message.edit_text(
+            "🤖 إعدادات الذكاء الاصطناعي\n"
+            + ("تم تشغيل الذكاء الاصطناعي لهذه المجموعة." if enabled else "تم إيقاف الذكاء الاصطناعي لهذه المجموعة."),
+            reply_markup=submenu_keyboard("ai", cfg),
+        )
+        await q.answer("تم حفظ الإعداد.")
+        return
     if action.startswith("toggle:"):
         col = action.split(":", 1)[1]
         if col not in ("welcome", "antiflood", "anti_links"):
@@ -191,7 +324,7 @@ async def settings_callback(q: CallbackQuery):
         await q.answer()
         return
     if action in ("edit_rules", "add_reply", "delete_reply"):
-        pending_panel_input[(chat_id, q.from_user.id)] = action
+        pending_panel_input[(chat_id, q.from_user.id)] = (action, time.monotonic() + 300)
         prompts = {
             "edit_rules": "أرسل نص القوانين الجديد برسالة واحدة.",
             "add_reply": "أرسل الرد بهذا الشكل: الكلمة = الرد",
@@ -233,14 +366,23 @@ async def welcome(m: Message):
             if not u.is_bot:
                 await m.answer(f"أهلاً بك {html.escape(u.full_name)} 🖤\nنورت المجموعة، اطلع على القوانين.")
 
-@router.message(F.text)
+@router.message(F.text | F.caption)
 async def text_handler(m: Message):
     if not m.from_user or m.from_user.is_bot:
         return
     text = get_text(m)
 
     chat_id, uid = m.chat.id, m.from_user.id
-    pending_action=pending_panel_input.pop((chat_id,uid),None)
+    pending_state = pending_panel_input.pop((chat_id, uid), None)
+    pending_action = None
+    if pending_state:
+        pending_action, expires_at = pending_state
+        if time.monotonic() >= expires_at:
+            pending_action = None
+            await m.reply("انتهت مهلة إدخال إعدادات اللوحة. افتح الإعداد وابدأ من جديد.")
+        elif not await can_manage_group(m.bot, chat_id, uid):
+            pending_action = None
+            await m.reply("لم تعد تملك صلاحية تعديل إعدادات المجموعة.")
     if pending_action:
         if pending_action=="edit_rules":
             await ensure_group(chat_id)
@@ -249,12 +391,12 @@ async def text_handler(m: Message):
             return
         if pending_action=="add_reply":
             if "=" not in text:
-                pending_panel_input[(chat_id,uid)]="add_reply"
+                pending_panel_input[(chat_id,uid)]=("add_reply", time.monotonic() + 300)
                 await m.reply("الصيغة غير صحيحة. أرسل: الكلمة = الرد")
                 return
             key,answer=[x.strip() for x in text.split("=",1)]
             if not key or not answer:
-                pending_panel_input[(chat_id,uid)]="add_reply"
+                pending_panel_input[(chat_id,uid)]=("add_reply", time.monotonic() + 300)
                 await m.reply("يجب كتابة الكلمة والرد.")
                 return
             await execute("INSERT INTO filters(chat_id,keyword,answer) VALUES(?,?,?) ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer",(chat_id,key.lower(),answer))
@@ -267,8 +409,6 @@ async def text_handler(m: Message):
 
     if m.chat.type != "private":
         await ensure_group(chat_id)
-        await execute("INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1", (chat_id,uid))
-        await execute("INSERT INTO points(chat_id,user_id,points) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+1", (chat_id,uid))
         cfg = await one("SELECT antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
         if cfg and cfg[0]:
             q = flood[(chat_id,uid)]
@@ -286,6 +426,8 @@ async def text_handler(m: Message):
                 except Exception:
                     pass
                 return
+        await execute("INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1", (chat_id,uid))
+        await execute("INSERT INTO points(chat_id,user_id,points) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+1", (chat_id,uid))
 
     if text.startswith(".قفل امر ") or text == ".قفل امر":
         if not m.from_user or await power(m.bot, chat_id, uid) < ROLE_POWER["منشئ أساسي"]:
@@ -295,9 +437,15 @@ async def text_handler(m: Message):
         if not payload or " " not in payload:
             await m.reply("الصيغة: .قفل امر [الأمر] [الرتبة]\nمثال: .قفل امر .نكتة مشرف")
             return
-        command_name, role_name = payload.rsplit(" ", 1)
-        command_name = command_name.strip().lower()
-        role_name = role_name.strip()
+        role_name = next(
+            (role for role in sorted(ROLE_POWER, key=len, reverse=True)
+             if payload.endswith(" " + role)),
+            None,
+        )
+        if not role_name:
+            await m.reply("حدد رتبة صحيحة في نهاية الأمر. الرتب: " + "، ".join(ROLE_POWER.keys()))
+            return
+        command_name = payload[:-(len(role_name) + 1)].strip().lower()
         if not command_name.startswith((".", "/")) or command_name in (".قفل امر", ".فتح امر"):
             await m.reply("اكتب اسم الأمر بشكل صحيح، مثل: .نكتة")
             return
@@ -400,12 +548,22 @@ async def text_handler(m: Message):
                         "can_send_voice_notes":False, "can_send_polls":False,
                         "can_send_other_messages":False, "can_add_web_page_previews":False})
                 elif action == "unmute":
-                    await m.bot.restrict_chat_member(chat_id, target.id, permissions={
-                        "can_send_messages":True, "can_send_audios":True,
-                        "can_send_documents":True, "can_send_photos":True,
-                        "can_send_videos":True, "can_send_video_notes":True,
-                        "can_send_voice_notes":True, "can_send_polls":True,
-                        "can_send_other_messages":True, "can_add_web_page_previews":True})
+                    chat = await m.bot.get_chat(chat_id)
+                    default_permissions = chat.permissions or ChatPermissions(
+                        can_send_messages=True,
+                        can_send_audios=True,
+                        can_send_documents=True,
+                        can_send_photos=True,
+                        can_send_videos=True,
+                        can_send_video_notes=True,
+                        can_send_voice_notes=True,
+                        can_send_polls=True,
+                        can_send_other_messages=True,
+                        can_add_web_page_previews=True,
+                    )
+                    await m.bot.restrict_chat_member(
+                        chat_id, target.id, permissions=default_permissions
+                    )
                 elif action == "warn":
                     await execute("INSERT INTO warns(chat_id,user_id,count) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET count=count+1", (chat_id,target.id))
                     count = (await one("SELECT count FROM warns WHERE chat_id=? AND user_id=?", (chat_id,target.id)))[0]

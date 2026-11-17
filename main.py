@@ -1,5 +1,12 @@
 import asyncio
 import logging
+
+from dotenv import load_dotenv
+
+# Load local .env values before importing modules that read environment settings.
+# Production hosts may inject environment variables directly; this remains optional.
+load_dotenv()
+
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -11,6 +18,7 @@ from zina.extra import router as extra_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
+
 async def main():
     if not BOT_TOKEN:
         raise RuntimeError("ضع BOT_TOKEN في متغيرات البيئة داخل لوحة الاستضافة")
@@ -21,6 +29,7 @@ async def main():
     dp.include_router(core_router)
     await bot.set_my_commands([
         BotCommand(command="start", description="تشغيل زينا"),
+        BotCommand(command="help", description="قائمة أوامر زينا"),
         BotCommand(command="settings", description="إعدادات المجموعة"),
         BotCommand(command="panel", description="لوحة التحكم"),
         BotCommand(command="stats", description="إحصائيات المجموعة"),
@@ -28,6 +37,7 @@ async def main():
     ])
     logging.info("ZINA is starting")
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+
 
 if __name__ == "__main__":
     asyncio.run(main())

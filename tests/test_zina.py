@@ -4,6 +4,8 @@ import unittest
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN
 from zina.roles import ROLE_POWER
+from zina.command_locks import normalize_command
+from zina.extra import parse_poll_payload
 
 
 class ZinaCoreTests(unittest.TestCase):
@@ -28,6 +30,21 @@ class ZinaCoreTests(unittest.TestCase):
                 self.assertIsNotNone(AI_TOGGLE_PATTERN.fullmatch(command))
         self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch("تشغيل الذكاء"))
         self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch(".تشغيل الذكاء لل الكل"))
+
+    def test_command_lock_normalizes_telegram_mentions(self):
+        self.assertEqual(normalize_command("/stats@ZeenaBot"), "/stats")
+        self.assertEqual(normalize_command(".نكتة"), ".نكتة")
+        self.assertEqual(normalize_command("  /settings@my_bot extra"), "/settings")
+        self.assertEqual(normalize_command(""), "")
+
+    def test_poll_payload_validation(self):
+        question, options = parse_poll_payload("سؤال؟ | نعم | لا")
+        self.assertEqual(question, "سؤال؟")
+        self.assertEqual(options, ["نعم", "لا"])
+        with self.assertRaises(ValueError):
+            parse_poll_payload("سؤال؟ | نعم")
+        with self.assertRaises(ValueError):
+            parse_poll_payload("| نعم | لا")
 
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")

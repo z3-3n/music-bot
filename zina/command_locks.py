@@ -1,7 +1,16 @@
 from aiogram import BaseMiddleware
 from aiogram.types import Message
+
 from zina.db import all_rows
 from zina.roles import power, ROLE_POWER
+
+
+def normalize_command(value: str) -> str:
+    """Return only the command token, removing Telegram's @botname suffix."""
+    token = (value or "").strip().split(maxsplit=1)
+    if not token:
+        return ""
+    return token[0].split("@", 1)[0].casefold()
 
 
 class CommandLockMiddleware(BaseMiddleware):
@@ -10,9 +19,10 @@ class CommandLockMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         text = event.text.strip()
-        if not text.startswith((".", "/")):
+        incoming_command = normalize_command(text)
+        if not incoming_command.startswith((".", "/")):
             return await handler(event, data)
-        if text.startswith((".قفل امر", ".فتح امر")):
+        if incoming_command in (".قفل", ".فتح"):
             return await handler(event, data)
 
         rows = await all_rows(
@@ -21,10 +31,10 @@ class CommandLockMiddleware(BaseMiddleware):
         )
         matches = [
             (command, role) for command, role in rows
-            if text == command or text.startswith(command + " ")
+            if normalize_command(command) == incoming_command
         ]
         if matches:
-            command, role = max(matches, key=lambda item: len(item[0]))
+            _, role = max(matches, key=lambda item: len(normalize_command(item[0])))
             current_power = (
                 await power(event.bot, event.chat.id, event.from_user.id)
                 if event.from_user else 0

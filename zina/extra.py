@@ -1,4 +1,4 @@
-import os, html, random, asyncio, logging, re
+import os, html, random, asyncio, logging, re, time
 from datetime import datetime, timedelta, timezone
 from aiogram import Router, F
 from aiogram.filters import Command
@@ -11,11 +11,21 @@ from zina.command_locks import CommandLockMiddleware
 
 router = Router()
 router.message.middleware(CommandLockMiddleware())
-AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( للكل| للجميع)?$")
+AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( لل[كک]ل| للجميع)?$")
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 _games = {}
+
+
+def parse_poll_payload(payload: str):
+    parts = [part.strip() for part in payload.split("|")]
+    if len(parts) < 3 or not parts[0]:
+        raise ValueError("أدخل السؤال وخيارين على الأقل.")
+    options = [option for option in parts[1:11] if option]
+    if not 2 <= len(options) <= 10:
+        raise ValueError("يجب إدخال خيارين على الأقل، وبحد أقصى 10 خيارات غير فارغة.")
+    return parts[0], options
 
 def admin(m):
     return m.from_user and m.from_user.id in OWNER_IDS
@@ -55,7 +65,7 @@ async def ai_toggle(m: Message):
         return
     command = m.text.strip()
     enabled = int(command.startswith(".تشغيل"))
-    is_global = command.endswith("للكل") or command.endswith("للجميع")
+    is_global = bool(re.search(r" لل[كک]ل$| للجميع$", command))
     target_chat = 0 if is_global else m.chat.id
     if is_global:
         await execute("DELETE FROM ai_settings WHERE chat_id != 0")
@@ -70,6 +80,8 @@ async def ai_toggle(m: Message):
 
 @router.message(F.text.startswith(".سؤال "))
 async def ai_question(m: Message):
+    if not m.from_user or m.from_user.is_bot:
+        return
     if not _ai:
         await m.reply("الذكاء الاصطناعي غير مربوط بعد. أضف GROQ_API_KEY في متغيرات السيرفر.")
         return
@@ -109,7 +121,7 @@ async def challenge(m: Message):
 async def riddle(m: Message):
     riddles=[("ما الشيء الذي كلما أخذت منه كبر؟","الحفرة"),("له أوراق وليس نباتاً، وله جلد وليس حيواناً؟","الكتاب"),("ما الذي يمشي بلا أرجل؟","الوقت")]
     q,a=random.choice(riddles)
-    _games[m.chat.id]=(a, m.from_user.id)
+    _games[m.chat.id]=(a, m.from_user.id, time.monotonic() + 180)
     await m.reply("🧩 "+q+"\nأرسل إجابتك!")
     
 @router.message(F.text == ".نقاطي")
@@ -136,17 +148,33 @@ async def leaderboard(m: Message):
 async def poll(m: Message):
     if m.chat.type=="private":
         await m.reply("التصويت متاح داخل المجموعة."); return
-    parts=m.text[8:].split("|")
-    if len(parts)<3:
-        await m.reply("الصيغة: .تصويت السؤال | خيار 1 | خيار 2"); return
-    await m.bot.send_poll(m.chat.id, parts[0].strip(), [x.strip() for x in parts[1:11]], is_anonymous=False)
+    try:
+        question, options = parse_poll_payload(m.text[8:])
+    except ValueError as error:
+        await m.reply(f"{error}\nالصيغة: .تصويت السؤال | خيار 1 | خيار 2")
+        return
+    await m.bot.send_poll(m.chat.id, question, options, is_anonymous=False)
 
 @router.message(F.text, lambda m: m.chat.id in _games and not (m.text or "").strip().startswith((".", "/")))
 async def game_answer(m: Message):
     game = _games.get(m.chat.id)
     if not game or not m.from_user or m.from_user.is_bot:
         return
-    answer, asker_id = game
+    await execute(
+        "INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) "
+        "ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1",
+        (m.chat.id, m.from_user.id),
+    )
+    await execute(
+        "INSERT INTO points(chat_id,user_id,points) VALUES(?,?,1) "
+        "ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+1",
+        (m.chat.id, m.from_user.id),
+    )
+    answer, asker_id, expires_at = game
+    if time.monotonic() >= expires_at:
+        _games.pop(m.chat.id, None)
+        await m.reply("انتهى وقت اللغز. أرسل .لغز لبدء لغز جديد.")
+        return
     if m.from_user.id == asker_id:
         await m.reply("خلّ شخصاً آخر يجاوب 😄")
         return
