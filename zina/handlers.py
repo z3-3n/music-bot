@@ -65,6 +65,7 @@ def settings_keyboard(cfg):
         [InlineKeyboardButton(text="🛡️ إعدادات الحماية",callback_data="zina:security")],
         [InlineKeyboardButton(text="👮 إعدادات الإدارة",callback_data="zina:moderation")],
         [InlineKeyboardButton(text="👑 إعدادات الرتب",callback_data="zina:roles")],
+        [InlineKeyboardButton(text="📜 إعدادات القوانين",callback_data="zina:rules")],
         [InlineKeyboardButton(text="💬 إعدادات الردود",callback_data="zina:responses")],
         [InlineKeyboardButton(text="👋 إعدادات الترحيب",callback_data="zina:welcome")],
         [InlineKeyboardButton(text="🔗 إعدادات الروابط",callback_data="zina:links")],
@@ -136,7 +137,7 @@ async def settings_callback(q: CallbackQuery):
     elif action in ("security","welcome","links"):
         cfg=await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(chat_id,))
         await q.message.edit_text(
-            "⚙️ <b>إعدادات الحماية والترحيب</b>\\n"
+            "⚙️ <b>إعدادات الحماية والترحيب</b>\n"
             "استخدم الأزرار لتشغيل أو إيقاف كل ميزة:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text=f"{'🟢' if cfg[0] else '🔴'} الترحيب",callback_data="zina:toggle:welcome")],
