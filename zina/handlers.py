@@ -2,7 +2,7 @@ import time, re, html, logging
 from collections import defaultdict, deque
 from aiogram import Router, F, Bot
 from aiogram.filters import Command
-from aiogram.types import Message, ChatMemberUpdated
+from aiogram.types import Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.exceptions import TelegramBadRequest
 from zina.db import execute, one, all_rows, ensure_group
 from zina.roles import power, can_manage_group, ROLE_POWER
@@ -73,17 +73,100 @@ async def id_cmd(m: Message):
     u = m.reply_to_message.from_user if m.reply_to_message else m.from_user
     await m.answer(f"🆔 آيدي الحساب: <code>{u.id}</code>\n🆔 آيدي المجموعة: <code>{m.chat.id}</code>")
 
+
+pending_panel_input = {}
+
+def settings_keyboard(cfg):
+    def state(label, value):
+        return f"{'🟢' if value else '🔴'} {label}: {'تشغيل' if value else 'إيقاف'}"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=state("الترحيب",cfg[0]),callback_data="zina:toggle:welcome"),
+         InlineKeyboardButton(text=state("منع التكرار",cfg[1]),callback_data="zina:toggle:antiflood")],
+        [InlineKeyboardButton(text=state("منع الروابط",cfg[2]),callback_data="zina:toggle:anti_links")],
+        [InlineKeyboardButton(text="📜 القوانين",callback_data="zina:rules"),
+         InlineKeyboardButton(text="💬 الردود",callback_data="zina:responses")],
+        [InlineKeyboardButton(text="👑 الرتب والصلاحيات",callback_data="zina:roles"),
+         InlineKeyboardButton(text="🔒 قفل الأوامر",callback_data="zina:locks")],
+        [InlineKeyboardButton(text="🤖 الذكاء الاصطناعي",callback_data="zina:ai"),
+         InlineKeyboardButton(text="📊 الإحصائيات",callback_data="zina:stats")],
+        [InlineKeyboardButton(text="🔄 تحديث اللوحة",callback_data="zina:refresh")]
+    ])
+
+def submenu_keyboard(section):
+    rows = []
+    if section == "responses":
+        rows = [
+            [InlineKeyboardButton(text="➕ إضافة رد للمجموعة",callback_data="zina:add_reply")],
+            [InlineKeyboardButton(text="🗑 حذف رد",callback_data="zina:delete_reply")],
+        ]
+    elif section == "rules":
+        rows = [[InlineKeyboardButton(text="✏️ تعديل القوانين",callback_data="zina:edit_rules")]]
+    elif section == "roles":
+        rows = [[InlineKeyboardButton(text="ℹ️ طريقة إدارة الرتب",callback_data="zina:roles_info")]]
+    elif section == "locks":
+        rows = [[InlineKeyboardButton(text="ℹ️ إدارة قفل الأوامر",callback_data="zina:locks_info")]]
+    elif section == "ai":
+        rows = [[InlineKeyboardButton(text="ℹ️ إعداد الذكاء الاصطناعي",callback_data="zina:ai_info")]]
+    rows.append([InlineKeyboardButton(text="⬅️ رجوع للإعدادات",callback_data="zina:refresh")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
 @router.message(Command("settings"))
 async def settings(m: Message):
     if m.chat.type == "private":
-        await m.answer("أضف زينا إلى مجموعة ثم استخدم /settings هناك.")
+        await m.answer("أضف زينا إلى مجموعة ثم افتح الإعدادات من داخلها.")
+        return
+    if not m.from_user or not await can_manage_group(m.bot,m.chat.id,m.from_user.id):
+        await m.answer("لوحة الإعدادات متاحة للمدير والرتب الأعلى فقط.")
         return
     await ensure_group(m.chat.id)
-    cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
-    await m.answer("⚙️ <b>إعدادات زينا</b>\n"
-                   f"الترحيب: {'مفعل' if cfg[0] else 'متوقف'}\n"
-                   f"منع التكرار: {'مفعل' if cfg[1] else 'متوقف'}\n"
-                   f"منع الروابط: {'مفعل' if cfg[2] else 'متوقف'}")
+    cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(m.chat.id,))
+    await m.answer("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم أو اضغط على الحالة لتشغيلها وإيقافها:",reply_markup=settings_keyboard(cfg))
+
+@router.callback_query(F.data.startswith("zina:"))
+async def settings_callback(q: CallbackQuery):
+    if not q.message or q.message.chat.type == "private":
+        await q.answer("افتح اللوحة من داخل المجموعة.",show_alert=True); return
+    chat_id=q.message.chat.id
+    if not q.from_user or not await can_manage_group(q.bot,chat_id,q.from_user.id):
+        await q.answer("هذه اللوحة للمخولين فقط.",show_alert=True); return
+    await ensure_group(chat_id)
+    action=q.data.split(":",1)[1]
+    if action in ("toggle:welcome","toggle:antiflood","toggle:anti_links"):
+        col=action.split(":")[1]
+        row=await one(f"SELECT {col} FROM groups_cfg WHERE chat_id=?",(chat_id,))
+        new_value=0 if row and row[0] else 1
+        await execute(f"UPDATE groups_cfg SET {col}=? WHERE chat_id=?",(new_value,chat_id))
+        cfg=await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(chat_id,))
+        await q.message.edit_text("⚙️ <b>لوحة إعدادات المجموعة</b>\nتم حفظ التغيير. اختر إعداداً آخر:",reply_markup=settings_keyboard(cfg))
+        await q.answer("تم حفظ الإعداد.")
+        return
+    if action=="refresh":
+        cfg=await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(chat_id,))
+        await q.message.edit_text("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم أو اضغط على الحالة لتشغيلها وإيقافها:",reply_markup=settings_keyboard(cfg))
+    elif action in ("rules","responses","roles","locks","ai"):
+        titles={"rules":"📜 إعدادات القوانين","responses":"💬 إدارة الردود","roles":"👑 الرتب والصلاحيات","locks":"🔒 قفل الأوامر","ai":"🤖 إعدادات الذكاء الاصطناعي"}
+        await q.message.edit_text(titles[action]+"\nاختر الإجراء:",reply_markup=submenu_keyboard(action))
+    elif action in ("edit_rules","add_reply","delete_reply"):
+        pending_panel_input[(chat_id,q.from_user.id)]=action
+        prompts={
+          "edit_rules":"أرسل نص القوانين الجديد برسالة واحدة.",
+          "add_reply":"أرسل الرد بهذا الشكل: الكلمة = الرد",
+          "delete_reply":"أرسل الكلمة التي تريد حذف ردها."
+        }
+        await q.message.answer(prompts[action])
+        await q.answer()
+        return
+    elif action=="stats":
+        row=await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?",(chat_id,))
+        await q.message.answer(f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}")
+    elif action=="roles_info":
+        await q.message.answer("لإدارة الرتب، استخدم الرد على العضو ثم اختر الرتبة من أمر الرفع أو التنزيل. قائمة الرتب: مطور ثانوي، مطور، مشرف، مدير، منشئ، منشئ أساسي، أساسي، مالك.")
+    elif action=="locks_info":
+        await q.message.answer("قفل وفتح الأوامر متاح للمنشئ الأساسي وما فوق. مثال: .قفل امر .نكتة مشرف — .فتح امر .نكتة")
+    elif action=="ai_info":
+        await q.message.answer("إعداد الذكاء الاصطناعي يحتاج مفتاح GROQ_API_KEY. إعداد التشغيل الحالي موجود في إعدادات السيرفر؛ لوحة التحكم لا تغيّر المفتاح السري.")
+    await q.answer()
+
 
 @router.message(F.new_chat_members)
 async def welcome(m: Message):
@@ -99,7 +182,32 @@ async def text_handler(m: Message):
     if not m.from_user or m.from_user.is_bot:
         return
     text = get_text(m)
+
     chat_id, uid = m.chat.id, m.from_user.id
+    pending_action=pending_panel_input.pop((chat_id,uid),None)
+    if pending_action:
+        if pending_action=="edit_rules":
+            await ensure_group(chat_id)
+            await execute("UPDATE groups_cfg SET rules=? WHERE chat_id=?",(text,chat_id))
+            await m.reply("✅ تم تحديث قوانين المجموعة.")
+            return
+        if pending_action=="add_reply":
+            if "=" not in text:
+                pending_panel_input[(chat_id,uid)]="add_reply"
+                await m.reply("الصيغة غير صحيحة. أرسل: الكلمة = الرد")
+                return
+            key,answer=[x.strip() for x in text.split("=",1)]
+            if not key or not answer:
+                pending_panel_input[(chat_id,uid)]="add_reply"
+                await m.reply("يجب كتابة الكلمة والرد.")
+                return
+            await execute("INSERT INTO filters(chat_id,keyword,answer) VALUES(?,?,?) ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer",(chat_id,key.lower(),answer))
+            await m.reply("✅ تم حفظ الرد لهذه المجموعة.")
+            return
+        if pending_action=="delete_reply":
+            await execute("DELETE FROM filters WHERE chat_id=? AND keyword=?",(chat_id,text.lower()))
+            await m.reply("✅ تم حذف الرد إذا كان موجوداً.")
+            return
 
     if m.chat.type != "private":
         await ensure_group(chat_id)
