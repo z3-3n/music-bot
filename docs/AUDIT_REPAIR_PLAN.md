@@ -1,6 +1,6 @@
 # ZEENA — Audit repair plan
 
-Base: `main` at audit start. This work is isolated on `black-guard-audit-repair-2026-11-17`; the live SillyDev server and existing branches are not modified.
+Base: `main` at audit start. This work was isolated on a temporary ZEENA audit branch; the live SillyDev server and existing branches were not modified.
 
 ## Repair order
 1. Runtime and configuration: load optional .env before importing config, keep secrets out of Git, and ignore local session artifacts.
