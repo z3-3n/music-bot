@@ -152,7 +152,6 @@ async def settings_callback(q: CallbackQuery):
         "fun": "🎮 إعدادات الترفيه",
         "points": "⭐ إعدادات النقاط",
         "locks": "🔒 إعدادات قفل الأوامر",
-        "stats": "📊 إعدادات الإحصائيات",
     }
     if action.startswith("toggle:"):
         col = action.split(":", 1)[1]
@@ -172,6 +171,18 @@ async def settings_callback(q: CallbackQuery):
         await q.message.edit_text(
             "⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",
             reply_markup=settings_keyboard(cfg)
+        )
+        await q.answer()
+        return
+    if action == "stats":
+        row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (chat_id,))
+        pts = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (chat_id,))
+        await q.message.edit_text(
+            f"📊 <b>إحصائيات المجموعة</b>\\nالأعضاء المتفاعلون: {row[0]}\\nالرسائل المسجلة: {row[1]}\\nالنقاط الممنوحة: {pts[0]}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 تحديث", callback_data="zina:stats")],
+                [InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")]
+            ])
         )
         await q.answer()
         return
