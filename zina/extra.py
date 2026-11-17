@@ -57,6 +57,8 @@ async def ai_toggle(m: Message):
     enabled = int(command.startswith(".تشغيل"))
     is_global = command.endswith("للكل") or command.endswith("للجميع")
     target_chat = 0 if is_global else m.chat.id
+    if is_global:
+        await execute("DELETE FROM ai_settings WHERE chat_id != 0")
     await execute(
         "INSERT INTO ai_settings(chat_id,enabled) VALUES(?,?) "
         "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled",
