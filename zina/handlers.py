@@ -64,9 +64,46 @@ async def require_moderator(m):
 async def start(m: Message):
     await m.answer("🖤 أهلاً بك في <b>ZINA</b>.\nاكتب /help لعرض الأوامر.")
 
+
+def help_home_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🛡️ الحماية والإدارة",callback_data="zinahelp:moderation"),
+         InlineKeyboardButton(text="⚙️ إعدادات المجموعة",callback_data="zinahelp:settings")],
+        [InlineKeyboardButton(text="👑 الرتب والصلاحيات",callback_data="zinahelp:roles"),
+         InlineKeyboardButton(text="💬 الردود",callback_data="zinahelp:replies")],
+        [InlineKeyboardButton(text="🎉 الترفيه والألعاب",callback_data="zinahelp:fun"),
+         InlineKeyboardButton(text="🤖 الذكاء الاصطناعي",callback_data="zinahelp:ai")],
+        [InlineKeyboardButton(text="📊 النقاط والإحصائيات",callback_data="zinahelp:stats")]
+    ])
+
+HELP_PAGES = {
+ "moderation": "🛡️ <b>الحماية والإدارة</b>\n\nالحظر والطرد والكتم والتحذير والمسح والتثبيت متاحة للمشرفين المخولين.\n\nافتح /settings لتشغيل الحماية وتخصيصها. لتنفيذ إجراء على عضو، اختر العضو أو استخدم الرد على رسالته.",
+ "settings": "⚙️ <b>إعدادات المجموعة</b>\n\nافتح /settings لعرض لوحة الأزرار. يمكنك تشغيل وإيقاف الترحيب ومنع الروابط ومنع التكرار، وتعديل القوانين وإدارة الردود.",
+ "roles": "👑 <b>الرتب والصلاحيات</b>\n\nالرتب المتاحة: مطور ثانوي، مطور، مشرف، مدير، منشئ، منشئ أساسي، أساسي، مالك.\n\nإدارة الرتب تتم من لوحة الإعدادات أو بأوامر الإدارة المتاحة للمخولين.",
+ "replies": "💬 <b>الردود</b>\n\nافتح /settings ثم «الردود». اختر إضافة رد أو حذفه، وبعدها اكتب النص المطلوب فقط. الردود الحالية محفوظة لكل مجموعة.",
+ "fun": "🎉 <b>الترفيه والألعاب</b>\n\n.نكتة — .حقيقة — .تحدي — .لغز — .نقاطي — .المتصدرين — .تصويت السؤال | خيار 1 | خيار 2",
+ "ai": "🤖 <b>الذكاء الاصطناعي</b>\n\nاستخدم .سؤال ثم اكتب سؤالك. يجب ضبط GROQ_API_KEY في متغيرات السيرفر. تشغيل الذكاء وإيقافه متاحان للمخولين.",
+ "stats": "📊 <b>النقاط والإحصائيات</b>\n\n.نقاطي — رصيدك\n.المتصدرين — قائمة المتصدرين\n/stats — إحصائيات المجموعة"
+}
+
 @router.message(Command("help"))
 async def help_cmd(m: Message):
-    await m.answer(HELP)
+    await m.answer("🖤 <b>مساعدة زينا</b>\nاختر القسم الذي تريد معرفة تفاصيله:",reply_markup=help_home_keyboard())
+
+@router.callback_query(F.data.startswith("zinahelp:"))
+async def help_callback(q: CallbackQuery):
+    section=q.data.split(":",1)[1]
+    if section=="home":
+        await q.message.edit_text("🖤 <b>مساعدة زينا</b>\nاختر القسم الذي تريد معرفة تفاصيله:",reply_markup=help_home_keyboard())
+    elif section in HELP_PAGES:
+        await q.message.edit_text(HELP_PAGES[section],reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="⬅️ رجوع للأقسام",callback_data="zinahelp:home")],
+            [InlineKeyboardButton(text="⚙️ فتح الإعدادات",callback_data="zinahelp:settings_open")]
+        ]))
+    elif section=="settings_open":
+        await q.answer("أرسل /settings داخل المجموعة لفتح لوحة الإعدادات.",show_alert=True)
+        return
+    await q.answer()
 
 @router.message(Command("id"))
 async def id_cmd(m: Message):
