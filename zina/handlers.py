@@ -3,7 +3,7 @@ from collections import defaultdict, deque
 from aiogram import Router, F, Bot
 from aiogram.filters import Command
 from aiogram.types import Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatPermissions
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError
 from zina.db import execute, one, all_rows, ensure_group
 from zina.roles import power, can_manage_group, ROLE_POWER
 from zina.config import OWNER_IDS
@@ -18,6 +18,16 @@ def get_text(m: Message):
 
 def after(text, prefix):
     return text[len(prefix):].strip()
+
+
+def contains_link(text: str, entities=None) -> bool:
+    if re.search(r"(https?://|t\.me/|www\.)", text or "", re.I):
+        return True
+    for entity in entities or ():
+        entity_type = getattr(entity.type, "value", entity.type)
+        if entity_type in ("url", "text_link"):
+            return True
+    return False
 
 async def target_reply(m):
     return m.reply_to_message.from_user if m.reply_to_message else None
@@ -419,7 +429,7 @@ async def text_handler(m: Message):
                 except Exception:
                     pass
                 return
-        if cfg and cfg[1] and re.search(r"(https?://|t\.me/|www\.)", text, re.I):
+        if cfg and cfg[1] and contains_link(text, m.entities or m.caption_entities):
             if not await can_manage_group(m.bot, chat_id, uid):
                 try:
                     await m.delete()
@@ -515,19 +525,20 @@ async def text_handler(m: Message):
             if not await require_moderator(m):
                 return
             target = await target_reply(m)
-            if action == "delete":
-                if m.reply_to_message:
-                    await m.reply_to_message.delete()
-                    await m.delete()
-                else:
+            if action in ("delete", "pin"):
+                if not m.reply_to_message:
                     await m.reply("استخدم الأمر بالرد على الرسالة.")
-                return
-            if action == "pin":
-                if m.reply_to_message:
-                    await m.reply_to_message.pin()
-                    await m.delete()
-                else:
-                    await m.reply("استخدم الأمر بالرد على الرسالة.")
+                    return
+                try:
+                    if action == "delete":
+                        await m.reply_to_message.delete()
+                        await m.delete()
+                    else:
+                        await m.reply_to_message.pin()
+                        await m.delete()
+                except TelegramAPIError as error:
+                    await m.reply("تعذر تنفيذ الإجراء. تحقق من صلاحيات زينا.")
+                    logging.warning("Telegram message action failed: %s", error)
                 return
             if not target:
                 await m.reply("استخدم الأمر بالرد على رسالة العضو.")
@@ -573,7 +584,7 @@ async def text_handler(m: Message):
                 await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,action,target.id))
                 if action != "warn":
                     await m.reply("تم تنفيذ الأمر بنجاح.")
-            except TelegramBadRequest as e:
+            except TelegramAPIError as e:
                 await m.reply("تعذر تنفيذ الأمر. تأكد أن زينا مشرف ولديه الصلاحية المطلوبة.")
                 logging.warning("Telegram moderation error: %s", e)
             return

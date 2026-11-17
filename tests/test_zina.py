@@ -1,11 +1,13 @@
 import sqlite3
 import unittest
+from types import SimpleNamespace
 
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN
 from zina.roles import ROLE_POWER
 from zina.command_locks import normalize_command
 from zina.extra import parse_poll_payload
+from zina.handlers import contains_link
 
 
 class ZinaCoreTests(unittest.TestCase):
@@ -36,6 +38,12 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(normalize_command(".نكتة"), ".نكتة")
         self.assertEqual(normalize_command("  /settings@my_bot extra"), "/settings")
         self.assertEqual(normalize_command(""), "")
+
+    def test_link_detection_in_text_and_hidden_entities(self):
+        self.assertTrue(contains_link("visit https://example.com"))
+        self.assertTrue(contains_link("open this", [SimpleNamespace(type="text_link")]))
+        self.assertTrue(contains_link("t.me/example"))
+        self.assertFalse(contains_link("رسالة عادية بدون رابط"))
 
     def test_poll_payload_validation(self):
         question, options = parse_poll_payload("سؤال؟ | نعم | لا")
