@@ -4,44 +4,74 @@ from aiogram.types import Message
 from zina.db import all_rows
 from zina.roles import power, ROLE_POWER
 
+# Commands are written without a dot by users. The dot remains an internal
+# dispatch marker so ordinary conversation text is not mistaken for commands.
+KNOWN_COMMANDS = (
+    "تشغيل الذكاء للجميع", "ايقاف الذكاء للجميع",
+    "تشغيل الذكاء للكل", "ايقاف الذكاء للكل",
+    "تشغيل الذكاء", "ايقاف الذكاء", "منع التكرار", "منع الروابط",
+    "اضف قوانين", "حذف رد", "اضف رد", "رفع", "تنزيل",
+    "قفل امر", "فتح امر", "اضف امر", "ضع تفاعل",
+    "فك حظر", "فك كتم", "حظر", "طرد", "كتم", "فك",
+    "تحذير", "مسح", "تثبيت", "ترحيب", "قوانين",
+    "نقاطي", "سمعتي", "المتصدرين", "نكتة", "حقيقة",
+    "تحدي", "لغز", "تصويت", "موسيقى", "سؤال",
+    "همس", "مسابقة", "سحب",
+)
+
 
 def normalize_command(value: str) -> str:
-    """Return only the command token, removing Telegram's @botname suffix."""
     token = (value or "").strip().split(maxsplit=1)
     if not token:
         return ""
-    return token[0].split("@", 1)[0].casefold()
+    return token[0].lstrip("./").split("@", 1)[0].casefold()
+
+
+class CommandTextMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        if not isinstance(event, Message) or not event.text or event.chat.type == "private":
+            return await handler(event, data)
+        text = event.text.strip()
+        if not text or text.startswith((".", "/", "!")):
+            return await handler(event, data)
+
+        # Custom aliases take priority and map to an existing command string.
+        rows = await all_rows(
+            "SELECT alias,command FROM command_aliases WHERE chat_id=?",
+            (event.chat.id,),
+        )
+        exact = next(((alias, command) for alias, command in rows if text.casefold() == alias.casefold()), None)
+        if exact:
+            event.text = "." + exact[1].lstrip("./")
+            return await handler(event, data)
+
+        for command in sorted(KNOWN_COMMANDS, key=len, reverse=True):
+            if text == command or text.startswith(command + " "):
+                event.text = "." + text
+                break
+        return await handler(event, data)
 
 
 class CommandLockMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         if not isinstance(event, Message) or not event.text or event.chat.type == "private":
             return await handler(event, data)
-
         text = event.text.strip()
-        incoming_command = normalize_command(text)
-        if not incoming_command.startswith((".", "/")):
+        incoming = normalize_command(text)
+        if not incoming or incoming in ("قفل", "فتح"):
             return await handler(event, data)
-        if incoming_command in (".قفل", ".فتح"):
-            return await handler(event, data)
-
         rows = await all_rows(
             "SELECT command,min_role FROM command_locks WHERE chat_id=?",
             (event.chat.id,),
         )
         matches = [
             (command, role) for command, role in rows
-            if normalize_command(command) == incoming_command
+            if normalize_command(command) == incoming
         ]
         if matches:
-            _, role = max(matches, key=lambda item: len(normalize_command(item[0])))
-            current_power = (
-                await power(event.bot, event.chat.id, event.from_user.id)
-                if event.from_user else 0
-            )
+            _, role = matches[0]
+            current_power = await power(event.bot, event.chat.id, event.from_user.id) if event.from_user else 0
             if current_power < ROLE_POWER.get(role, 10**9):
-                await event.reply(
-                    f"🔒 هذا الأمر مخصص لرتبة <b>{role}</b> وما فوق."
-                )
+                await event.reply(f"عذراً، هذا الأمر يخص رتبة <b>{role}</b> وما فوق.")
                 return
         return await handler(event, data)

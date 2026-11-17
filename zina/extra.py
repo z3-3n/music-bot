@@ -6,7 +6,7 @@ from aiogram.types import Message, PollAnswer, InlineKeyboardMarkup, InlineKeybo
 from groq import AsyncGroq
 from zina.db import execute, one, all_rows, ensure_group
 from zina.config import OWNER_IDS
-from zina.roles import power
+from zina.roles import power, BASIC_POWER, GLOBAL_DEVELOPER_POWER
 from zina.command_locks import CommandLockMiddleware
 
 router = Router()
@@ -32,7 +32,7 @@ def admin(m):
 
 async def can_admin(m):
     # رتبة المدير وما فوقها تستطيع فتح لوحة التحكم، مثل بقية أوامر الإدارة.
-    return bool(m.from_user and (m.from_user.id in OWNER_IDS or await power(m.bot,m.chat.id,m.from_user.id) >= 40))
+    return bool(m.from_user and (m.from_user.id in OWNER_IDS or await power(m.bot,m.chat.id,m.from_user.id) >= 300))
 
 @router.message(Command("panel"))
 async def panel(m: Message):
@@ -60,12 +60,17 @@ async def stats(m: Message):
 
 @router.message(F.text.regexp(AI_TOGGLE_PATTERN))
 async def ai_toggle(m: Message):
-    if not await can_admin(m):
-        await m.reply("هذا الأمر للمخولين فقط.")
-        return
     command = m.text.strip()
     enabled = int(command.startswith(".تشغيل"))
     is_global = bool(re.search(r" لل[كک]ل$| للجميع$", command))
+    user_power = await power(m.bot, m.chat.id, m.from_user.id) if m.from_user else 0
+    if is_global:
+        if user_power < GLOBAL_DEVELOPER_POWER:
+            await m.reply("تشغيل الذكاء لجميع المجموعات للمطورين فقط.")
+            return
+    elif user_power < BASIC_POWER:
+        await m.reply("تشغيل الذكاء لهذه المجموعة لمالك المجموعة والأساسي وما فوق.")
+        return
     target_chat = 0 if is_global else m.chat.id
     if is_global:
         await execute("DELETE FROM ai_settings WHERE chat_id != 0")

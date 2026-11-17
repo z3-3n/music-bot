@@ -12,12 +12,10 @@ from zina.roles import ROLE_POWER
 
 class ZinaCoreTests(unittest.TestCase):
     def test_rank_hierarchy(self):
-        self.assertGreater(ROLE_POWER["أساسي"], ROLE_POWER["منشئ أساسي"])
-        self.assertGreater(ROLE_POWER["منشئ أساسي"], ROLE_POWER["منشئ"])
-        self.assertGreater(ROLE_POWER["منشئ"], ROLE_POWER["مدير"])
-        self.assertGreater(ROLE_POWER["مدير"], ROLE_POWER["مشرف"])
-        self.assertGreater(ROLE_POWER["مشرف"], ROLE_POWER["مطور"])
-        self.assertGreater(ROLE_POWER["مطور"], ROLE_POWER["مطور ثانوي"])
+        ranks = ["مطور ثانوي", "مطور", "مالك المجموعة", "اساسي", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
+        for higher, lower in zip(ranks, ranks[1:]):
+            with self.subTest(higher=higher, lower=lower):
+                self.assertGreater(ROLE_POWER[higher], ROLE_POWER[lower])
 
     def test_ai_toggle_commands(self):
         for command in (
@@ -34,9 +32,9 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch(".تشغيل الذكاء لل الكل"))
 
     def test_command_lock_normalizes_telegram_mentions(self):
-        self.assertEqual(normalize_command("/stats@ZeenaBot"), "/stats")
-        self.assertEqual(normalize_command(".نكتة"), ".نكتة")
-        self.assertEqual(normalize_command("  /settings@my_bot extra"), "/settings")
+        self.assertEqual(normalize_command("/stats@ZeenaBot"), "stats")
+        self.assertEqual(normalize_command(".نكتة"), "نكتة")
+        self.assertEqual(normalize_command("  /settings@my_bot extra"), "settings")
         self.assertEqual(normalize_command(""), "")
 
     def test_link_detection_in_text_and_hidden_entities(self):
@@ -81,7 +79,7 @@ class ZinaCoreTests(unittest.TestCase):
             for table in (
                 "groups_cfg", "roles", "warns", "filters", "points", "stats",
                 "audit", "votes", "command_locks", "ai_settings",
-                "giveaways", "giveaway_entries",
+                "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
             ):
                 self.assertIn(table, tables)
         finally:

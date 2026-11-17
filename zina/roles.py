@@ -3,16 +3,25 @@ from aiogram import Bot
 from zina.config import OWNER_IDS
 from zina.db import one
 
+# Higher number = higher authority. The group creator and the two Basic deputies
+# have owner-level moderation powers; only the actual group owner appoints Basic.
 ROLE_POWER = {
-    "مطور ثانوي": 10,
-    "مطور": 20,
-    "مشرف": 30,
-    "مدير": 40,
-    "منشئ": 50,
-    "منشئ أساسي": 60,
-    "أساسي": 70,
-    "مالك": 80,
+    "مميز": 100,
+    "ادمن": 200,
+    "مدير": 300,
+    "منشئ": 400,
+    "مالك": 500,
+    "مالك اساسي": 600,
+    "أساسي": 700,
+    "اساسي": 700,
+    "مالك المجموعة": 800,
+    "مطور": 900,
+    "مطور ثانوي": 1000,
 }
+ROLE_NAMES = ("مطور ثانوي", "مطور", "مالك المجموعة", "اساسي", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز")
+GLOBAL_DEVELOPER_POWER = ROLE_POWER["مطور"]
+GROUP_OWNER_POWER = ROLE_POWER["مالك المجموعة"]
+BASIC_POWER = ROLE_POWER["اساسي"]
 
 
 async def is_group_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
@@ -24,28 +33,30 @@ async def is_group_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
 
 
 async def get_role(chat_id: int, user_id: int):
-    row = await one(
-        "SELECT role FROM roles WHERE chat_id=? AND user_id=?",
-        (chat_id, user_id),
-    )
+    row = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, user_id))
     return row[0] if row else None
+
+
+async def is_group_creator(bot: Bot, chat_id: int, user_id: int) -> bool:
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+        return member.status == "creator"
+    except Exception:
+        return False
 
 
 async def power(bot: Bot, chat_id: int, user_id: int) -> int:
     if user_id in OWNER_IDS:
-        return 1000
-
+        return 1100
     telegram_power = 0
     try:
         member = await bot.get_chat_member(chat_id, user_id)
         if member.status == "creator":
-            return 1000
-        if member.status == "administrator":
-            telegram_power = ROLE_POWER["منشئ"]
+            telegram_power = GROUP_OWNER_POWER
+        elif member.status == "administrator":
+            telegram_power = ROLE_POWER["مدير"]
     except Exception:
         pass
-
-    # Custom ranks can raise an administrator's authority, never lower it.
     role = await get_role(chat_id, user_id)
     custom_power = ROLE_POWER.get(role, 0) if role else 0
     return max(telegram_power, custom_power)

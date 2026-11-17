@@ -5,7 +5,7 @@ from aiogram.filters import Command
 from aiogram.types import Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatPermissions
 from aiogram.exceptions import TelegramAPIError
 from zina.db import execute, one, all_rows, ensure_group
-from zina.roles import power, can_manage_group, ROLE_POWER
+from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER
 from zina.config import OWNER_IDS
 from zina.command_locks import CommandLockMiddleware
 
@@ -39,8 +39,8 @@ async def require_admin(m):
     return True
 
 async def require_moderator(m):
-    if not m.from_user or await power(m.bot, m.chat.id, m.from_user.id) < ROLE_POWER["مشرف"]:
-        await m.reply("هذا الأمر للمشرف أو الرتب الأعلى فقط.")
+    if not m.from_user or await power(m.bot, m.chat.id, m.from_user.id) < ROLE_POWER["ادمن"]:
+        await m.reply("هذا الأمر لرتبة ادمن وما فوق فقط.")
         return False
     return True
 
@@ -61,15 +61,16 @@ async def help_command(m: Message):
     await m.answer(
         "🖤 <b>قائمة أوامر زينا | ZEENA</b>\n\n"
         "<b>الأساسيات:</b> /start ، /help ، /id ، /settings ، /panel ، /stats\n"
-        "<b>الإدارة:</b> .حظر ، .فك حظر ، .طرد ، .كتم ، .فك كتم ، .تحذير ، .مسح ، .تثبيت\n"
-        "<b>الحماية:</b> .ترحيب تشغيل/ايقاف ، .منع الروابط تشغيل/ايقاف ، .منع التكرار تشغيل/ايقاف\n"
-        "<b>القوانين والردود:</b> .قوانين ، .اضف قوانين النص ، .اضف رد الكلمة = الرد ، .حذف رد الكلمة\n"
-        "<b>الرتب:</b> بالرد على العضو: .رفع رتبة اسم الرتبة / .تنزيل رتبة اسم الرتبة\n"
-        "<b>قفل الأوامر:</b> .قفل امر .نكتة مشرف / .فتح امر .نكتة\n"
-        "<b>الترفيه:</b> .نكتة ، .حقيقة ، .تحدي ، .لغز ، .تصويت السؤال | خيار 1 | خيار 2\n"
-        "<b>النقاط:</b> .نقاطي ، .سمعتي ، .المتصدرين\n"
-        "<b>المجتمع:</b> بالرد على العضو: .همس نص الرسالة ، .مسابقة السؤال | الصحيح | خطأ 1 | خطأ 2 ، .سحب الجائزة | الدقائق | عدد الفائزين\n"
-        "<b>الذكاء:</b> .سؤال اكتب سؤالك ، .تشغيل الذكاء ، .ايقاف الذكاء\n\n"
+        "<b>الإدارة:</b> حظر ، فك حظر ، طرد ، كتم ، فك كتم ، تحذير ، مسح ، تثبيت\n"
+        "<b>الحماية:</b> ترحيب تشغيل/ايقاف ، منع الروابط تشغيل/ايقاف ، منع التكرار تشغيل/ايقاف\n"
+        "<b>القوانين والردود:</b> قوانين ، اضف قوانين النص ، اضف رد الكلمة = الرد ، حذف رد الكلمة\n"
+        "<b>الرتب:</b> بالرد على العضو: رفع اسم الرتبة / تنزيل اسم الرتبة\n"
+        "<b>قفل الأوامر:</b> قفل امر ثم أرسل اسم الأمر واختر الرتبة، وفتح امر ثم أرسل اسم الأمر\n"
+        "<b>الترفيه:</b> نكتة ، حقيقة ، تحدي ، لغز ، تصويت السؤال | خيار 1 | خيار 2\n"
+        "<b>النقاط:</b> نقاطي ، سمعتي ، المتصدرين\n"
+        "<b>المجتمع:</b> بالرد على العضو: همس نص الرسالة ، مسابقة السؤال | الصحيح | خطأ 1 | خطأ 2 ، سحب الجائزة | الدقائق | عدد الفائزين\n"
+        "<b>الذكاء:</b> سؤال اكتب سؤالك ، تشغيل الذكاء ، ايقاف الذكاء (للمالك وما فوق)\n"
+        "<b>أوامر إضافية:</b> اضف امر لإنشاء اسم بديل، ضع تفاعل الكلمة لضبط تفاعل تلقائي.\n\n"
         "ملاحظة: الموسيقى داخل المكالمات تحتاج مكوّناً صوتياً منفصلاً، وليست مفعّلة في نسخة Bot API الحالية."
     )
 
@@ -85,6 +86,9 @@ async def id_cmd(m: Message):
 
 
 pending_panel_input = {}
+pending_lock_role = {}
+pending_custom_command = {}
+pending_word_reaction = {}
 
 def settings_keyboard(cfg):
     def state(label, value):
@@ -284,6 +288,9 @@ async def settings_callback(q: CallbackQuery):
         await q.answer()
         return
     if action in ("ai_enable", "ai_disable"):
+        if await power(q.bot, chat_id, q.from_user.id) < BASIC_POWER:
+            await q.answer("إعداد الذكاء لهذه المجموعة لمالك المجموعة والأساسي وما فوق.", show_alert=True)
+            return
         enabled = 1 if action == "ai_enable" else 0
         await execute(
             "INSERT INTO ai_settings(chat_id,enabled) VALUES(?,?) "
@@ -346,12 +353,12 @@ async def settings_callback(q: CallbackQuery):
         return
     info = {
         "show_rules": None,
-        "roles_info": "الرتب من الأقل إلى الأعلى: مطور ثانوي، مطور، مشرف، مدير، منشئ، منشئ أساسي، أساسي، مالك.\nاستخدم الرد على العضو: .رفع رتبة مشرف أو .تنزيل رتبة مشرف. لا يمكن منح رتبة أعلى من رتبتك.",
-        "locks_info": "قفل أمر لرتبة محددة وما فوق: .قفل امر .نكتة مشرف\nفتح الأمر للجميع: .فتح امر .نكتة\nالقفل متاح للمنشئ الأساسي وما فوق.",
-        "ai_info": "اسأل زينا: .سؤال اكتب سؤالك\nتشغيل الذكاء لهذه المجموعة: .تشغيل الذكاء\nإيقافه لهذه المجموعة: .ايقاف الذكاء\nلجميع المجموعات: أضف (لل الكل) بعد الأمر. يتطلب GROQ_API_KEY في إعدادات الاستضافة.",
-        "moderation_info": "أوامر الإدارة (بالرد على العضو): .حظر، .فك حظر، .طرد، .كتم، .فك كتم، .تحذير، .مسح، .تثبيت.\nيجب ترقية زينا مشرفاً ومنحه الصلاحيات المطلوبة.",
-        "fun_info": "أوامر الترفيه: .نكتة، .حقيقة، .تحدي، .لغز، .تصويت السؤال | خيار 1 | خيار 2، .موسيقى اسم المقطع.",
-        "points_info": "تُحسب نقطة عند تفاعل العضو برسالة في المجموعة. الأوامر: .نقاطي، .سمعتي، .المتصدرين.",
+        "roles_info": "الرتب من الأعلى إلى الأقل: مطور ثانوي، مطور، مالك المجموعة، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز.\nبالرد على العضو: رفع اسم الرتبة أو تنزيل اسم الرتبة. مالك المجموعة وحده يعيّن رتبة اساسي لشخصين كحد أقصى، والأساسي يملك صلاحيات المالك داخل المجموعة.",
+        "locks_info": "اكتب قفل امر ثم اسم الأمر. سيعرض زينا قائمة من 7 رتب؛ اختر رقم الرتبة. الرتبة المختارة وما فوقها تستطيع تنفيذ الأمر. لفتح أمر اكتب فتح امر ثم اسمه.",
+        "ai_info": "اسأل زينا: سؤال اكتب سؤالك\nتشغيل/إيقاف الذكاء لهذه المجموعة متاح لمالك المجموعة والأساسي وما فوق.\nتشغيل/إيقاف الذكاء لجميع المجموعات للمطور ومطور ثانوي فقط. يتطلب GROQ_API_KEY في إعدادات الاستضافة.",
+        "moderation_info": "أوامر الإدارة (بالرد على العضو): حظر، فك حظر، طرد، كتم، فك كتم، تحذير، مسح، تثبيت.\nيجب ترقية زينا مشرفاً ومنحه الصلاحيات المطلوبة.",
+        "fun_info": "أوامر الترفيه: نكتة، حقيقة، تحدي، لغز، تصويت السؤال | خيار 1 | خيار 2، موسيقى اسم المقطع.",
+        "points_info": "تُحسب نقطة عند تفاعل العضو برسالة في المجموعة. الأوامر: نقاطي، سمعتي، المتصدرين.",
     }
     if action == "stats":
         row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (chat_id,))
@@ -384,6 +391,99 @@ async def text_handler(m: Message):
     text = get_text(m)
 
     chat_id, uid = m.chat.id, m.from_user.id
+
+    lock_state = pending_lock_role.get((chat_id, uid))
+    if lock_state:
+        command_name, expires_at = lock_state
+        if time.monotonic() > expires_at:
+            pending_lock_role.pop((chat_id, uid), None)
+            await m.reply("انتهت مهلة اختيار الرتبة. أعد أمر قفل امر.")
+            return
+        if await power(m.bot, chat_id, uid) < BASIC_POWER:
+            pending_lock_role.pop((chat_id, uid), None)
+            await m.reply("هذا الإجراء لمالك المجموعة والأساسي وما فوق.")
+            return
+        role_options = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
+        choice = text.strip()
+        try:
+            index = int(choice) - 1
+            role_name = role_options[index] if 0 <= index < len(role_options) else None
+        except ValueError:
+            role_name = next((r for r in role_options if choice.casefold() == r.casefold()), None)
+        if not role_name:
+            await m.reply("أرسل رقم الرتبة من 1 إلى 7.")
+            return
+        if await power(m.bot, chat_id, uid) < ROLE_POWER[role_name]:
+            await m.reply("لا يمكنك تخصيص الأمر لرتبة أعلى من رتبتك.")
+            return
+        await execute(
+            "INSERT INTO command_locks(chat_id,command,min_role,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,command) DO UPDATE SET min_role=excluded.min_role,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, command_name, role_name, uid),
+        )
+        pending_lock_role.pop((chat_id, uid), None)
+        await m.reply(f"• تم وضع امر ↤︎ ({html.escape(command_name)})\n• للرتبه ↤︎ {html.escape(role_name)} فقط وما فوق")
+        return
+
+    alias_state = pending_custom_command.get((chat_id, uid))
+    if alias_state:
+        stage, old_command, expires_at = alias_state
+        if time.monotonic() > expires_at:
+            pending_custom_command.pop((chat_id, uid), None)
+            await m.reply("انتهت مهلة إضافة الأمر. ابدأ من جديد بكتابة: اضف امر")
+            return
+        if stage == "old":
+            old_command = text.strip().lstrip(".").strip()
+            if not old_command or len(old_command) > 100:
+                await m.reply("أرسل اسم أمر موجود وصحيح.")
+                return
+            pending_custom_command[(chat_id, uid)] = ("new", old_command, time.monotonic() + 300)
+            await m.reply("أرسل الاسم الجديد الذي تريد استخدامه لهذا الأمر.")
+            return
+        alias = text.strip()
+        if not alias or len(alias) > 60 or alias.startswith(("/", ".")):
+            await m.reply("اسم الأمر الجديد غير صالح. أرسله كنص قصير بدون نقطة.")
+            return
+        await execute(
+            "INSERT INTO command_aliases(chat_id,alias,command,created_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,alias) DO UPDATE SET command=excluded.command,created_by=excluded.created_by",
+            (chat_id, alias, old_command, uid),
+        )
+        pending_custom_command.pop((chat_id, uid), None)
+        await m.reply(f"تم اعتماد الاسم البديل «{html.escape(alias)}» للأمر «{html.escape(old_command)}».")
+        return
+
+    reaction_state = pending_word_reaction.get((chat_id, uid))
+    if reaction_state:
+        keyword, expires_at = reaction_state
+        if time.monotonic() > expires_at:
+            pending_word_reaction.pop((chat_id, uid), None)
+            await m.reply("انتهت مهلة اختيار التفاعل. ابدأ من جديد.")
+            return
+        emoji = text.strip()
+        if not emoji or len(emoji) > 16:
+            await m.reply("أرسل إيموجي واحداً فقط.")
+            return
+        try:
+            chat = await m.bot.get_chat(chat_id)
+            allowed = getattr(chat, "available_reactions", None)
+            if allowed is not None:
+                allowed_emojis = {getattr(item, "emoji", None) for item in allowed}
+                if emoji not in allowed_emojis:
+                    await m.reply("هذا الإيموجي غير متاح كتفاعل في هذه المجموعة. اختر إيموجياً من تفاعلات المجموعة.")
+                    return
+        except TelegramAPIError:
+            await m.reply("تعذر قراءة التفاعلات المتاحة في المجموعة.")
+            return
+        await execute(
+            "INSERT INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,keyword) DO UPDATE SET emoji=excluded.emoji,created_by=excluded.created_by",
+            (chat_id, keyword, emoji, uid),
+        )
+        pending_word_reaction.pop((chat_id, uid), None)
+        await m.reply(f"تم ضبط التفاعل {emoji} للكلمة «{html.escape(keyword)}».")
+        return
+
     pending_state = pending_panel_input.pop((chat_id, uid), None)
     pending_action = None
     if pending_state:
@@ -437,75 +537,102 @@ async def text_handler(m: Message):
                 except Exception:
                     pass
                 return
+        await execute("INSERT OR IGNORE INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES(?,?,?,?)", (chat_id,"زينا","❤️",0))
+        selected_emoji = "🖤"
+        reaction_rows = await all_rows("SELECT keyword,emoji FROM word_reactions WHERE chat_id=?", (chat_id,))
+        for keyword, emoji in reaction_rows:
+            if keyword and keyword.casefold() in text.casefold():
+                selected_emoji = emoji
+                break
+        try:
+            await m.bot.set_message_reaction(
+                chat_id=chat_id,
+                message_id=m.message_id,
+                reaction=[{"type": "emoji", "emoji": selected_emoji}],
+            )
+        except TelegramAPIError:
+            logging.info("Reaction %s is not available in chat %s", selected_emoji, chat_id)
         await execute("INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1", (chat_id,uid))
         await execute("INSERT INTO points(chat_id,user_id,points) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+1", (chat_id,uid))
 
-    if text.startswith(".قفل امر ") or text == ".قفل امر":
-        if not m.from_user or await power(m.bot, chat_id, uid) < ROLE_POWER["منشئ أساسي"]:
-            await m.reply("🔒 قفل الأوامر وفتحها للمنشئ الأساسي وما فوق فقط.")
+    if text == ".قفل امر" or text.startswith(".قفل امر "):
+        if not m.from_user or await power(m.bot, chat_id, uid) < BASIC_POWER:
+            await m.reply("قفل الأوامر متاح لمالك المجموعة والأساسي وما فوق.")
             return
-        payload = after(text, ".قفل امر")
-        if not payload or " " not in payload:
-            await m.reply("الصيغة: .قفل امر [الأمر] [الرتبة]\nمثال: .قفل امر .نكتة مشرف")
+        command_name = after(text, ".قفل امر").strip().lstrip(".").strip()
+        if not command_name or len(command_name) > 80:
+            await m.reply("اكتب: قفل امر ثم اسم الأمر الذي تريد تخصيصه.")
             return
-        role_name = next(
-            (role for role in sorted(ROLE_POWER, key=len, reverse=True)
-             if payload.endswith(" " + role)),
-            None,
+        pending_lock_role[(chat_id, uid)] = (command_name, time.monotonic() + 300)
+        await m.reply(
+            f"• حسناً عزيزي، اختر نوع الرتبه للأمر ({html.escape(command_name)}):\n\n"
+            "1- مالك المجموعة\n2- مالك اساسي\n3- مالك\n4- منشئ\n"
+            "5- مدير\n6- ادمن\n7- مميز\n\n"
+            "سيتم السماح للرتبة المختارة وما فوقها فقط. أرسل رقم الرتبة."
         )
-        if not role_name:
-            await m.reply("حدد رتبة صحيحة في نهاية الأمر. الرتب: " + "، ".join(ROLE_POWER.keys()))
-            return
-        command_name = payload[:-(len(role_name) + 1)].strip().lower()
-        if not command_name.startswith((".", "/")) or command_name in (".قفل امر", ".فتح امر"):
-            await m.reply("اكتب اسم الأمر بشكل صحيح، مثل: .نكتة")
-            return
-        if role_name not in ROLE_POWER:
-            await m.reply("الرتبة غير معروفة. الرتب: " + "، ".join(ROLE_POWER.keys()))
-            return
-        await execute(
-            "INSERT INTO command_locks(chat_id,command,min_role,updated_by) VALUES(?,?,?,?) "
-            "ON CONFLICT(chat_id,command) DO UPDATE SET min_role=excluded.min_role,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
-            (chat_id, command_name, role_name, uid),
-        )
-        await m.reply(f"🔒 تم قفل الأمر <code>{html.escape(command_name)}</code> لرتبة <b>{html.escape(role_name)}</b> وما فوق.")
         return
 
-    if text.startswith(".فتح امر ") or text == ".فتح امر":
-        if not m.from_user or await power(m.bot, chat_id, uid) < ROLE_POWER["منشئ أساسي"]:
-            await m.reply("🔒 قفل الأوامر وفتحها للمنشئ الأساسي وما فوق فقط.")
+    if text == ".فتح امر" or text.startswith(".فتح امر "):
+        if not m.from_user or await power(m.bot, chat_id, uid) < BASIC_POWER:
+            await m.reply("فتح الأوامر متاح لمالك المجموعة والأساسي وما فوق.")
             return
-        command_name = after(text, ".فتح امر").strip().lower()
-        if not command_name.startswith((".", "/")):
-            await m.reply("الصيغة: .فتح امر [الأمر]\nمثال: .فتح امر .نكتة")
+        command_name = after(text, ".فتح امر").strip().lstrip(".").strip()
+        if not command_name:
+            await m.reply("اكتب: فتح امر ثم اسم الأمر.")
             return
         cur = await execute("DELETE FROM command_locks WHERE chat_id=? AND command=?", (chat_id, command_name))
-        if cur.rowcount:
-            await m.reply(f"🔓 تم فتح الأمر <code>{html.escape(command_name)}</code> للجميع.")
-        else:
-            await m.reply("هذا الأمر غير مقفل.")
+        await m.reply("تم فتح الأمر للجميع." if cur.rowcount else "هذا الأمر غير مقفل.")
         return
 
-    if text.startswith(".رفع رتبة ") or text.startswith(".تنزيل رتبة "):
+    if text == ".اضف امر":
+        if not await require_admin(m):
+            return
+        pending_custom_command[(chat_id, uid)] = ("old", "", time.monotonic() + 300)
+        await m.reply("أرسل الأمر القديم الذي تريد إنشاء اسم بديل له.")
+        return
+
+    if text.startswith(".ضع تفاعل "):
+        if not m.from_user or await power(m.bot, chat_id, uid) < BASIC_POWER:
+            await m.reply("إعداد التفاعلات متاح لمالك المجموعة والأساسي وما فوق.")
+            return
+        keyword = after(text, ".ضع تفاعل").strip()
+        if not keyword or len(keyword) > 50:
+            await m.reply("الصيغة: ضع تفاعل الكلمة")
+            return
+        pending_word_reaction[(chat_id, uid)] = (keyword, time.monotonic() + 300)
+        await m.reply(f"أرسل الإيموجي المتاح الذي تريد وضعه كتفاعل للكلمة «{html.escape(keyword)}».")
+        return
+
+    if text.startswith(".رفع ") or text.startswith(".تنزيل "):
         if not await require_admin(m):
             return
         target = await target_reply(m)
         if not target:
             await m.reply("استخدم الأمر بالرد على رسالة العضو.")
             return
-        raising = text.startswith(".رفع رتبة ")
-        role_name = after(text, ".رفع رتبة " if raising else ".تنزيل رتبة ")
-        if role_name not in ROLE_POWER:
-            await m.reply("الرتبة غير معروفة. الرتب: " + "، ".join(ROLE_POWER.keys()))
+        raising = text.startswith(".رفع ")
+        role_name = after(text, ".رفع " if raising else ".تنزيل ").strip()
+        role_name = "اساسي" if role_name == "أساسي" else role_name
+        if role_name not in ROLE_POWER or role_name == "مالك المجموعة":
+            await m.reply("الرتبة غير معروفة. الرتب المتاحة: " + "، ".join(r for r in ROLE_NAMES if r != "مالك المجموعة"))
             return
         actor_power = await power(m.bot, chat_id, uid)
         target_power = await power(m.bot, chat_id, target.id)
         if actor_power <= target_power or actor_power <= ROLE_POWER[role_name]:
             await m.reply("لا يمكنك تعديل رتبة مساوية لرتبتك أو أعلى منها.")
             return
+        if role_name == "اساسي":
+            if not await is_group_creator(m.bot, chat_id, uid):
+                await m.reply("تعيين رتبة أساسي محصور بمالك المجموعة الأصلي.")
+                return
+            count_row = await one("SELECT COUNT(*) FROM roles WHERE chat_id=? AND role IN ('اساسي','أساسي')", (chat_id,))
+            existing = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+            if raising and (not existing or existing[0] not in ("اساسي", "أساسي")) and count_row[0] >= 2:
+                await m.reply("لا يمكن تعيين رتبة أساسي لأكثر من شخصين في المجموعة.")
+                return
         if raising:
             await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET role=excluded.role", (chat_id,target.id,role_name))
-            await m.reply(f"تم تعيين رتبة <b>{html.escape(role_name)}</b>.")
+            await m.reply(f"تم تعيين رتبة <b>{html.escape(role_name)}</b> للعضو.")
         else:
             current = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id,target.id))
             if not current:
