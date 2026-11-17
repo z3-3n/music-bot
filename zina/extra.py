@@ -40,7 +40,7 @@ async def panel(m: Message):
       f"الترحيب: {'🟢' if cfg and cfg[0] else '🔴'}\n"
       f"مكافحة الإغراق: {'🟢' if cfg and cfg[1] else '🔴'}\n"
       f"منع الروابط: {'🟢' if cfg and cfg[2] else '🔴'}\n"
-      "استخدم /settings لعرض الإعدادات و /help للأوامر.")
+      "استخدم /settings لعرض إعدادات المجموعة.")
 
 @router.message(Command("stats"))
 async def stats(m: Message):
