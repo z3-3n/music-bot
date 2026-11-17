@@ -51,7 +51,7 @@ async def start(m: Message):
         [InlineKeyboardButton(text="➕ إضافة زينا إلى مجموعة", url="https://t.me/" + (await m.bot.get_me()).username + "?startgroup=true")]
     ])
     await m.answer(
-        "🖤 أهلاً بك في <b>زينا | ZINA</b>\n"
+        "🖤 أهلاً بك في <b>زينا | ZEENA</b>\n"
         "بوت إدارة وحماية المجموعات. أضفني إلى مجموعتك، ثم افتح الإعدادات من داخلها.",
         reply_markup=keyboard
     )
