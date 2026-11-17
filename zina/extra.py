@@ -15,9 +15,6 @@ AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذك
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
-_ai_enabled_global = True
-_ai_chats = set()
-_ai_disabled_chats = set()
 _games = {}
 
 def admin(m):
@@ -53,29 +50,31 @@ async def stats(m: Message):
 
 @router.message(F.text.regexp(AI_TOGGLE_PATTERN))
 async def ai_toggle(m: Message):
-    global _ai_enabled_global
     if not await can_admin(m):
         await m.reply("هذا الأمر للمخولين فقط.")
         return
-    t=m.text.strip()
-    if "لل" in t.split("الذكاء",1)[-1]:
-        _ai_enabled_global = t.startswith(".تشغيل")
-        await m.reply("تم تحديث الذكاء الاصطناعي لجميع المجموعات.")
-        return
-    if t.startswith(".تشغيل"):
-        _ai_chats.add(m.chat.id)
-        _ai_disabled_chats.discard(m.chat.id)
-    else:
-        _ai_chats.discard(m.chat.id)
-        _ai_disabled_chats.add(m.chat.id)
-    await m.reply("تم تحديث وضع الذكاء في هذه المجموعة.")
+    command = m.text.strip()
+    enabled = int(command.startswith(".تشغيل"))
+    is_global = command.endswith("لل الكل") or command.endswith("للکل") or command.endswith("للجميع")
+    target_chat = 0 if is_global else m.chat.id
+    await execute(
+        "INSERT INTO ai_settings(chat_id,enabled) VALUES(?,?) "
+        "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled",
+        (target_chat, enabled),
+    )
+    scope = "جميع المجموعات" if is_global else "هذه المجموعة"
+    await m.reply(f"تم {'تشغيل' if enabled else 'إيقاف'} الذكاء الاصطناعي في {scope}.")
+
 
 @router.message(F.text.startswith(".سؤال "))
 async def ai_question(m: Message):
     if not _ai:
         await m.reply("الذكاء الاصطناعي غير مربوط بعد. أضف GROQ_API_KEY في متغيرات السيرفر.")
         return
-    if m.chat.id in _ai_disabled_chats or (not _ai_enabled_global and m.chat.id not in _ai_chats):
+    group_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (m.chat.id,))
+    global_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
+    ai_enabled = group_setting[0] if group_setting else (global_setting[0] if global_setting else 1)
+    if not ai_enabled:
         await m.reply("الذكاء متوقف حالياً.")
         return
     prompt=m.text[7:].strip()
