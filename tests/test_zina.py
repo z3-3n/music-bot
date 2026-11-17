@@ -27,7 +27,7 @@ class ZinaCoreTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNotNone(AI_TOGGLE_PATTERN.fullmatch(command))
         self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch("تشغيل الذكاء"))
-        self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch(".تشغيل الذكاء للجميع"))
+        self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch(".تشغيل الذكاء لل الكل"))
 
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")
