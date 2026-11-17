@@ -80,22 +80,40 @@ def settings_keyboard(cfg):
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
 
-def submenu_keyboard(section):
+def submenu_keyboard(section, cfg):
     rows = []
-    if section == "responses":
+    if section == "security":
         rows = [
-            [InlineKeyboardButton(text="➕ إضافة رد للمجموعة",callback_data="zina:add_reply")],
-            [InlineKeyboardButton(text="🗑 حذف رد",callback_data="zina:delete_reply")],
+            [InlineKeyboardButton(text=f"{'🟢' if cfg[1] else '🔴'} منع التكرار", callback_data="zina:toggle:antiflood")],
+            [InlineKeyboardButton(text=f"{'🟢' if cfg[2] else '🔴'} منع الروابط", callback_data="zina:toggle:anti_links")],
+        ]
+    elif section == "welcome":
+        rows = [[InlineKeyboardButton(text=f"{'🟢' if cfg[0] else '🔴'} الترحيب", callback_data="zina:toggle:welcome")]]
+    elif section == "links":
+        rows = [[InlineKeyboardButton(text=f"{'🟢' if cfg[2] else '🔴'} منع الروابط", callback_data="zina:toggle:anti_links")]]
+    elif section == "responses":
+        rows = [
+            [InlineKeyboardButton(text="➕ إضافة رد للمجموعة", callback_data="zina:add_reply")],
+            [InlineKeyboardButton(text="🗑 حذف رد", callback_data="zina:delete_reply")],
         ]
     elif section == "rules":
-        rows = [[InlineKeyboardButton(text="✏️ تعديل القوانين",callback_data="zina:edit_rules")]]
+        rows = [[InlineKeyboardButton(text="✏️ تعديل القوانين", callback_data="zina:edit_rules")],
+                [InlineKeyboardButton(text="📜 عرض القوانين", callback_data="zina:show_rules")]]
     elif section == "roles":
-        rows = [[InlineKeyboardButton(text="ℹ️ طريقة إدارة الرتب",callback_data="zina:roles_info")]]
+        rows = [[InlineKeyboardButton(text="ℹ️ شرح الرتب وطريقة إدارتها", callback_data="zina:roles_info")]]
     elif section == "locks":
-        rows = [[InlineKeyboardButton(text="ℹ️ إدارة قفل الأوامر",callback_data="zina:locks_info")]]
+        rows = [[InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")]]
     elif section == "ai":
-        rows = [[InlineKeyboardButton(text="ℹ️ إعداد الذكاء الاصطناعي",callback_data="zina:ai_info")]]
-    rows.append([InlineKeyboardButton(text="⬅️ رجوع للإعدادات",callback_data="zina:refresh")])
+        rows = [[InlineKeyboardButton(text="ℹ️ أوامر الذكاء الاصطناعي", callback_data="zina:ai_info")]]
+    elif section == "moderation":
+        rows = [[InlineKeyboardButton(text="ℹ️ عرض أوامر الإدارة", callback_data="zina:moderation_info")]]
+    elif section == "fun":
+        rows = [[InlineKeyboardButton(text="ℹ️ عرض أوامر الترفيه", callback_data="zina:fun_info")]]
+    elif section == "points":
+        rows = [[InlineKeyboardButton(text="ℹ️ نظام النقاط", callback_data="zina:points_info")]]
+    elif section == "stats":
+        rows = [[InlineKeyboardButton(text="📊 تحديث الإحصائيات", callback_data="zina:stats")]]
+    rows.append([InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 @router.message(Command("settings"))
@@ -108,63 +126,90 @@ async def settings(m: Message):
         return
     await ensure_group(m.chat.id)
     cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(m.chat.id,))
-    await m.answer("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم أو اضغط على الحالة لتشغيلها وإيقافها:",reply_markup=settings_keyboard(cfg))
+    await m.answer("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",reply_markup=settings_keyboard(cfg))
 
 @router.callback_query(F.data.startswith("zina:"))
 async def settings_callback(q: CallbackQuery):
     if not q.message or q.message.chat.type == "private":
-        await q.answer("افتح اللوحة من داخل المجموعة.",show_alert=True); return
-    chat_id=q.message.chat.id
-    if not q.from_user or not await can_manage_group(q.bot,chat_id,q.from_user.id):
-        await q.answer("هذه اللوحة للمخولين فقط.",show_alert=True); return
+        await q.answer("افتح اللوحة من داخل المجموعة.", show_alert=True)
+        return
+    chat_id = q.message.chat.id
+    if not q.from_user or not await can_manage_group(q.bot, chat_id, q.from_user.id):
+        await q.answer("هذه اللوحة للمخولين فقط.", show_alert=True)
+        return
     await ensure_group(chat_id)
-    action=q.data.split(":",1)[1]
-    if action in ("toggle:welcome","toggle:antiflood","toggle:anti_links"):
-        col=action.split(":")[1]
-        row=await one(f"SELECT {col} FROM groups_cfg WHERE chat_id=?",(chat_id,))
-        new_value=0 if row and row[0] else 1
-        await execute(f"UPDATE groups_cfg SET {col}=? WHERE chat_id=?",(new_value,chat_id))
-        cfg=await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(chat_id,))
-        await q.message.edit_text("⚙️ <b>لوحة إعدادات المجموعة</b>\nتم حفظ التغيير. اختر إعداداً آخر:",reply_markup=settings_keyboard(cfg))
+    action = q.data.split(":", 1)[1]
+    cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
+    titles = {
+        "security": "🛡️ إعدادات الحماية",
+        "moderation": "👮 إعدادات الإدارة",
+        "roles": "👑 إعدادات الرتب",
+        "rules": "📜 إعدادات القوانين",
+        "responses": "💬 إعدادات الردود",
+        "welcome": "👋 إعدادات الترحيب",
+        "links": "🔗 إعدادات الروابط",
+        "ai": "🤖 إعدادات الذكاء الاصطناعي",
+        "fun": "🎮 إعدادات الترفيه",
+        "points": "⭐ إعدادات النقاط",
+        "locks": "🔒 إعدادات قفل الأوامر",
+        "stats": "📊 إعدادات الإحصائيات",
+    }
+    if action.startswith("toggle:"):
+        col = action.split(":", 1)[1]
+        if col not in ("welcome", "antiflood", "anti_links"):
+            await q.answer("إعداد غير معروف.", show_alert=True)
+            return
+        row = await one(f"SELECT {col} FROM groups_cfg WHERE chat_id=?", (chat_id,))
+        value = 0 if row and row[0] else 1
+        await execute(f"UPDATE groups_cfg SET {col}=? WHERE chat_id=?", (value, chat_id))
+        cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
+        section = "welcome" if col == "welcome" else ("links" if col == "anti_links" else "security")
+        await q.message.edit_text(titles[section] + "\nتم حفظ الإعداد. يمكنك تغيير الحالة من الزر:", reply_markup=submenu_keyboard(section, cfg))
         await q.answer("تم حفظ الإعداد.")
         return
-    if action=="refresh":
-        cfg=await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(chat_id,))
-        await q.message.edit_text("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم أو اضغط على الحالة لتشغيلها وإيقافها:",reply_markup=settings_keyboard(cfg))
-    elif action in ("rules","responses","roles","locks","ai","moderation","fun","points"):
-        titles={"rules":"📜 إعدادات القوانين","responses":"💬 إعدادات الردود","roles":"👑 إعدادات الرتب","locks":"🔒 إعدادات قفل الأوامر","ai":"🤖 إعدادات الذكاء الاصطناعي","security":"🛡️ إعدادات الحماية","moderation":"👮 إعدادات الإدارة","welcome":"👋 إعدادات الترحيب","links":"🔗 إعدادات الروابط","fun":"🎮 إعدادات الترفيه","points":"⭐ إعدادات النقاط"}
-        await q.message.edit_text(titles[action]+"\nاختر الإجراء:",reply_markup=submenu_keyboard(action))
-    elif action in ("security","welcome","links"):
-        cfg=await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(chat_id,))
+    if action == "refresh":
+        cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
         await q.message.edit_text(
-            "⚙️ <b>إعدادات الحماية والترحيب</b>\n"
-            "استخدم الأزرار لتشغيل أو إيقاف كل ميزة:",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text=f"{'🟢' if cfg[0] else '🔴'} الترحيب",callback_data="zina:toggle:welcome")],
-                [InlineKeyboardButton(text=f"{'🟢' if cfg[1] else '🔴'} منع التكرار",callback_data="zina:toggle:antiflood")],
-                [InlineKeyboardButton(text=f"{'🟢' if cfg[2] else '🔴'} منع الروابط",callback_data="zina:toggle:anti_links")],
-                [InlineKeyboardButton(text="⬅️ رجوع للإعدادات",callback_data="zina:refresh")]
-            ])
+            "⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",
+            reply_markup=settings_keyboard(cfg)
         )
-    elif action in ("edit_rules","add_reply","delete_reply"):
-        pending_panel_input[(chat_id,q.from_user.id)]=action
-        prompts={
-          "edit_rules":"أرسل نص القوانين الجديد برسالة واحدة.",
-          "add_reply":"أرسل الرد بهذا الشكل: الكلمة = الرد",
-          "delete_reply":"أرسل الكلمة التي تريد حذف ردها."
-        }
-        await q.message.answer(prompts[action])
         await q.answer()
         return
-    elif action=="stats":
-        row=await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?",(chat_id,))
-        await q.message.answer(f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}")
-    elif action=="roles_info":
-        await q.message.answer("لإدارة الرتب، استخدم الرد على العضو ثم اختر الرتبة من أمر الرفع أو التنزيل. قائمة الرتب: مطور ثانوي، مطور، مشرف، مدير، منشئ، منشئ أساسي، أساسي، مالك.")
-    elif action=="locks_info":
-        await q.message.answer("قفل وفتح الأوامر متاح للمنشئ الأساسي وما فوق. مثال: .قفل امر .نكتة مشرف — .فتح امر .نكتة")
-    elif action=="ai_info":
-        await q.message.answer("إعداد الذكاء الاصطناعي يحتاج مفتاح GROQ_API_KEY. إعداد التشغيل الحالي موجود في إعدادات السيرفر؛ لوحة التحكم لا تغيّر المفتاح السري.")
+    if action in titles:
+        await q.message.edit_text(titles[action] + "\nاختر الإعداد أو الإجراء المطلوب:", reply_markup=submenu_keyboard(action, cfg))
+        await q.answer()
+        return
+    if action in ("edit_rules", "add_reply", "delete_reply"):
+        pending_panel_input[(chat_id, q.from_user.id)] = action
+        prompts = {
+            "edit_rules": "أرسل نص القوانين الجديد برسالة واحدة.",
+            "add_reply": "أرسل الرد بهذا الشكل: الكلمة = الرد",
+            "delete_reply": "أرسل الكلمة التي تريد حذف ردها.",
+        }
+        await q.message.answer(prompts[action])
+        await q.answer("بانتظار رسالتك.")
+        return
+    info = {
+        "show_rules": None,
+        "roles_info": "الرتب من الأقل إلى الأعلى: مطور ثانوي، مطور، مشرف، مدير، منشئ، منشئ أساسي، أساسي، مالك.\nاستخدم الرد على العضو: .رفع رتبة مشرف أو .تنزيل رتبة مشرف. لا يمكن منح رتبة أعلى من رتبتك.",
+        "locks_info": "قفل أمر لرتبة محددة وما فوق: .قفل امر .نكتة مشرف\nفتح الأمر للجميع: .فتح امر .نكتة\nالقفل متاح للمنشئ الأساسي وما فوق.",
+        "ai_info": "اسأل زينا: .سؤال اكتب سؤالك\nتشغيل الذكاء لهذه المجموعة: .تشغيل الذكاء\nإيقافه لهذه المجموعة: .ايقاف الذكاء\nلجميع المجموعات: أضف (لل الكل) بعد الأمر. يتطلب GROQ_API_KEY في إعدادات الاستضافة.",
+        "moderation_info": "أوامر الإدارة (بالرد على العضو): .حظر، .فك حظر، .طرد، .كتم، .فك كتم، .تحذير، .مسح، .تثبيت.\nيجب ترقية زينا مشرفاً ومنحه الصلاحيات المطلوبة.",
+        "fun_info": "أوامر الترفيه: .نكتة، .حقيقة، .تحدي، .لغز، .تصويت السؤال | خيار 1 | خيار 2، .موسيقى اسم المقطع.",
+        "points_info": "تُحسب نقطة عند تفاعل العضو برسالة في المجموعة. الأوامر: .نقاطي، .سمعتي، .المتصدرين.",
+    }
+    if action == "stats":
+        row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (chat_id,))
+        pts = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (chat_id,))
+        await q.message.answer(f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {pts[0]}")
+    elif action == "show_rules":
+        row = await one("SELECT rules FROM groups_cfg WHERE chat_id=?", (chat_id,))
+        await q.message.answer("📜 <b>قوانين المجموعة</b>\n" + html.escape(row[0] if row else "لا توجد قوانين."))
+    elif action in info:
+        await q.message.answer(info[action])
+    else:
+        await q.answer("هذا الخيار غير متاح حالياً.", show_alert=True)
+        return
     await q.answer()
 
 
