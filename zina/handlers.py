@@ -130,7 +130,7 @@ async def settings_callback(q: CallbackQuery):
     if action=="refresh":
         cfg=await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(chat_id,))
         await q.message.edit_text("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم أو اضغط على الحالة لتشغيلها وإيقافها:",reply_markup=settings_keyboard(cfg))
-    elif action in ("rules","responses","roles","locks","ai","security","moderation","welcome","links","fun","points"):
+    elif action in ("rules","responses","roles","locks","ai","moderation","fun","points"):
         titles={"rules":"📜 إعدادات القوانين","responses":"💬 إعدادات الردود","roles":"👑 إعدادات الرتب","locks":"🔒 إعدادات قفل الأوامر","ai":"🤖 إعدادات الذكاء الاصطناعي","security":"🛡️ إعدادات الحماية","moderation":"👮 إعدادات الإدارة","welcome":"👋 إعدادات الترحيب","links":"🔗 إعدادات الروابط","fun":"🎮 إعدادات الترفيه","points":"⭐ إعدادات النقاط"}
         await q.message.edit_text(titles[action]+"\nاختر الإجراء:",reply_markup=submenu_keyboard(action))
     elif action in ("security","welcome","links"):
