@@ -13,32 +13,6 @@ router = Router()
 router.message.middleware(CommandLockMiddleware())
 flood = defaultdict(lambda: deque(maxlen=8))
 
-HELP = """🖤 <b>زينا | ZINA</b>
-/help — المساعدة
-/id — الآيدي
-/settings — إعدادات المجموعة
-
-<b>الإدارة (بالرد على رسالة العضو):</b>
-.حظر — .فك حظر — .طرد
-.كتم — .فك كتم — .تحذير
-.مسح — .تثبيت
-
-<b>المجموعة:</b>
-.قوانين — .اضف قوانين [النص]
-.ترحيب تشغيل — .ترحيب ايقاف
-.منع الروابط تشغيل — .منع الروابط ايقاف
-.منع التكرار تشغيل — .منع التكرار ايقاف
-
-<b>قفل الأوامر (للمنشئ الأساسي وما فوق):</b>\n.قفل امر .نكتة مشرف\n.قفل امر /stats مشرف\n.فتح امر .نكتة\n\n<b>الرتب:</b>
-.رفع رتبة [اسم الرتبة] (بالرد)
-.تنزيل رتبة [اسم الرتبة] (بالرد)
-
-<b>التفاعل:</b>
-.نقاطي — .المتصدرين
-.اضف رد [الكلمة] = [الرد]
-.حذف رد [الكلمة]
-"""
-
 def get_text(m: Message):
     return (m.text or "").strip()
 
@@ -62,48 +36,19 @@ async def require_moderator(m):
 
 @router.message(Command("start"))
 async def start(m: Message):
-    await m.answer("🖤 أهلاً بك في <b>ZINA</b>.\nاكتب /help لعرض الأوامر.")
-
-
-def help_home_keyboard():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🛡️ الحماية والإدارة",callback_data="zinahelp:moderation"),
-         InlineKeyboardButton(text="⚙️ إعدادات المجموعة",callback_data="zinahelp:settings")],
-        [InlineKeyboardButton(text="👑 الرتب والصلاحيات",callback_data="zinahelp:roles"),
-         InlineKeyboardButton(text="💬 الردود",callback_data="zinahelp:replies")],
-        [InlineKeyboardButton(text="🎉 الترفيه والألعاب",callback_data="zinahelp:fun"),
-         InlineKeyboardButton(text="🤖 الذكاء الاصطناعي",callback_data="zinahelp:ai")],
-        [InlineKeyboardButton(text="📊 النقاط والإحصائيات",callback_data="zinahelp:stats")]
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⚙️ الإعدادات", callback_data="zinastart:settings")],
+        [InlineKeyboardButton(text="➕ إضافة زينا إلى مجموعة", url="https://t.me/" + (await m.bot.get_me()).username + "?startgroup=true")]
     ])
+    await m.answer(
+        "🖤 أهلاً بك في <b>زينا | ZINA</b>\n"
+        "بوت إدارة وحماية المجموعات. أضفني إلى مجموعتك، ثم افتح الإعدادات من داخلها.",
+        reply_markup=keyboard
+    )
 
-HELP_PAGES = {
- "moderation": "🛡️ <b>الحماية والإدارة</b>\n\nالحظر والطرد والكتم والتحذير والمسح والتثبيت متاحة للمشرفين المخولين.\n\nافتح /settings لتشغيل الحماية وتخصيصها. لتنفيذ إجراء على عضو، اختر العضو أو استخدم الرد على رسالته.",
- "settings": "⚙️ <b>إعدادات المجموعة</b>\n\nافتح /settings لعرض لوحة الأزرار. يمكنك تشغيل وإيقاف الترحيب ومنع الروابط ومنع التكرار، وتعديل القوانين وإدارة الردود.",
- "roles": "👑 <b>الرتب والصلاحيات</b>\n\nالرتب المتاحة: مطور ثانوي، مطور، مشرف، مدير، منشئ، منشئ أساسي، أساسي، مالك.\n\nإدارة الرتب تتم من لوحة الإعدادات أو بأوامر الإدارة المتاحة للمخولين.",
- "replies": "💬 <b>الردود</b>\n\nافتح /settings ثم «الردود». اختر إضافة رد أو حذفه، وبعدها اكتب النص المطلوب فقط. الردود الحالية محفوظة لكل مجموعة.",
- "fun": "🎉 <b>الترفيه والألعاب</b>\n\n.نكتة — .حقيقة — .تحدي — .لغز — .نقاطي — .المتصدرين — .تصويت السؤال | خيار 1 | خيار 2",
- "ai": "🤖 <b>الذكاء الاصطناعي</b>\n\nاستخدم .سؤال ثم اكتب سؤالك. يجب ضبط GROQ_API_KEY في متغيرات السيرفر. تشغيل الذكاء وإيقافه متاحان للمخولين.",
- "stats": "📊 <b>النقاط والإحصائيات</b>\n\n.نقاطي — رصيدك\n.المتصدرين — قائمة المتصدرين\n/stats — إحصائيات المجموعة"
-}
-
-@router.message(Command("help"))
-async def help_cmd(m: Message):
-    await m.answer("🖤 <b>مساعدة زينا</b>\nاختر القسم الذي تريد معرفة تفاصيله:",reply_markup=help_home_keyboard())
-
-@router.callback_query(F.data.startswith("zinahelp:"))
-async def help_callback(q: CallbackQuery):
-    section=q.data.split(":",1)[1]
-    if section=="home":
-        await q.message.edit_text("🖤 <b>مساعدة زينا</b>\nاختر القسم الذي تريد معرفة تفاصيله:",reply_markup=help_home_keyboard())
-    elif section in HELP_PAGES:
-        await q.message.edit_text(HELP_PAGES[section],reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="⬅️ رجوع للأقسام",callback_data="zinahelp:home")],
-            [InlineKeyboardButton(text="⚙️ فتح الإعدادات",callback_data="zinahelp:settings_open")]
-        ]))
-    elif section=="settings_open":
-        await q.answer("أرسل /settings داخل المجموعة لفتح لوحة الإعدادات.",show_alert=True)
-        return
-    await q.answer()
+@router.callback_query(F.data == "zinastart:settings")
+async def start_settings_callback(q: CallbackQuery):
+    await q.answer("افتح /settings داخل المجموعة لإدارة إعداداتها.", show_alert=True)
 
 @router.message(Command("id"))
 async def id_cmd(m: Message):
@@ -117,16 +62,21 @@ def settings_keyboard(cfg):
     def state(label, value):
         return f"{'🟢' if value else '🔴'} {label}: {'تشغيل' if value else 'إيقاف'}"
     return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🛡️ إعدادات الحماية",callback_data="zina:security")],
+        [InlineKeyboardButton(text="👮 إعدادات الإدارة",callback_data="zina:moderation")],
+        [InlineKeyboardButton(text="👑 إعدادات الرتب",callback_data="zina:roles")],
+        [InlineKeyboardButton(text="💬 إعدادات الردود",callback_data="zina:responses")],
+        [InlineKeyboardButton(text="👋 إعدادات الترحيب",callback_data="zina:welcome")],
+        [InlineKeyboardButton(text="🔗 إعدادات الروابط",callback_data="zina:links")],
+        [InlineKeyboardButton(text="🤖 إعدادات الذكاء الاصطناعي",callback_data="zina:ai")],
+        [InlineKeyboardButton(text="🎮 إعدادات الترفيه",callback_data="zina:fun")],
+        [InlineKeyboardButton(text="⭐ إعدادات النقاط",callback_data="zina:points")],
+        [InlineKeyboardButton(text="🔒 إعدادات قفل الأوامر",callback_data="zina:locks")],
+        [InlineKeyboardButton(text="📊 إعدادات الإحصائيات",callback_data="zina:stats")],
         [InlineKeyboardButton(text=state("الترحيب",cfg[0]),callback_data="zina:toggle:welcome"),
          InlineKeyboardButton(text=state("منع التكرار",cfg[1]),callback_data="zina:toggle:antiflood")],
         [InlineKeyboardButton(text=state("منع الروابط",cfg[2]),callback_data="zina:toggle:anti_links")],
-        [InlineKeyboardButton(text="📜 القوانين",callback_data="zina:rules"),
-         InlineKeyboardButton(text="💬 الردود",callback_data="zina:responses")],
-        [InlineKeyboardButton(text="👑 الرتب والصلاحيات",callback_data="zina:roles"),
-         InlineKeyboardButton(text="🔒 قفل الأوامر",callback_data="zina:locks")],
-        [InlineKeyboardButton(text="🤖 الذكاء الاصطناعي",callback_data="zina:ai"),
-         InlineKeyboardButton(text="📊 الإحصائيات",callback_data="zina:stats")],
-        [InlineKeyboardButton(text="🔄 تحديث اللوحة",callback_data="zina:refresh")]
+        [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
 
 def submenu_keyboard(section):
@@ -180,9 +130,21 @@ async def settings_callback(q: CallbackQuery):
     if action=="refresh":
         cfg=await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(chat_id,))
         await q.message.edit_text("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم أو اضغط على الحالة لتشغيلها وإيقافها:",reply_markup=settings_keyboard(cfg))
-    elif action in ("rules","responses","roles","locks","ai"):
-        titles={"rules":"📜 إعدادات القوانين","responses":"💬 إدارة الردود","roles":"👑 الرتب والصلاحيات","locks":"🔒 قفل الأوامر","ai":"🤖 إعدادات الذكاء الاصطناعي"}
+    elif action in ("rules","responses","roles","locks","ai","security","moderation","welcome","links","fun","points"):
+        titles={"rules":"📜 إعدادات القوانين","responses":"💬 إعدادات الردود","roles":"👑 إعدادات الرتب","locks":"🔒 إعدادات قفل الأوامر","ai":"🤖 إعدادات الذكاء الاصطناعي","security":"🛡️ إعدادات الحماية","moderation":"👮 إعدادات الإدارة","welcome":"👋 إعدادات الترحيب","links":"🔗 إعدادات الروابط","fun":"🎮 إعدادات الترفيه","points":"⭐ إعدادات النقاط"}
         await q.message.edit_text(titles[action]+"\nاختر الإجراء:",reply_markup=submenu_keyboard(action))
+    elif action in ("security","welcome","links"):
+        cfg=await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(chat_id,))
+        await q.message.edit_text(
+            "⚙️ <b>إعدادات الحماية والترحيب</b>\\n"
+            "استخدم الأزرار لتشغيل أو إيقاف كل ميزة:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"{'🟢' if cfg[0] else '🔴'} الترحيب",callback_data="zina:toggle:welcome")],
+                [InlineKeyboardButton(text=f"{'🟢' if cfg[1] else '🔴'} منع التكرار",callback_data="zina:toggle:antiflood")],
+                [InlineKeyboardButton(text=f"{'🟢' if cfg[2] else '🔴'} منع الروابط",callback_data="zina:toggle:anti_links")],
+                [InlineKeyboardButton(text="⬅️ رجوع للإعدادات",callback_data="zina:refresh")]
+            ])
+        )
     elif action in ("edit_rules","add_reply","delete_reply"):
         pending_panel_input[(chat_id,q.from_user.id)]=action
         prompts={
