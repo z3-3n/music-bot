@@ -40,7 +40,7 @@ async def main():
         BotCommand(command="stats", description="إحصائيات المجموعة"),
         BotCommand(command="id", description="معرفة الآيدي"),
     ])
-    logging.info("ZINA is starting")
+    logging.info("ZEENA is starting")
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
 
