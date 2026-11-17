@@ -21,6 +21,8 @@ class ZinaCoreTests(unittest.TestCase):
             ".ايقاف الذكاء",
             ".تشغيل الذكاء للكل",
             ".ايقاف الذكاء للكل",
+            ".تشغيل الذكاء للجميع",
+            ".ايقاف الذكاء للجميع",
         ):
             with self.subTest(command=command):
                 self.assertIsNotNone(AI_TOGGLE_PATTERN.fullmatch(command))
@@ -39,7 +41,7 @@ class ZinaCoreTests(unittest.TestCase):
             }
             for table in (
                 "groups_cfg", "roles", "warns", "filters",
-                "points", "stats", "audit", "votes", "command_locks",
+                "points", "stats", "audit", "votes", "command_locks", "ai_settings",
             ):
                 self.assertIn(table, tables)
         finally:
