@@ -15,6 +15,7 @@ from zina.config import BOT_TOKEN
 from zina.db import init_db
 from zina.handlers import router as core_router
 from zina.extra import router as extra_router
+from zina.community import router as community_router, giveaway_worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
@@ -25,8 +26,10 @@ async def main():
     await init_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
+    dp.include_router(community_router)
     dp.include_router(extra_router)
     dp.include_router(core_router)
+    asyncio.create_task(giveaway_worker(bot))
     await bot.set_my_commands([
         BotCommand(command="start", description="تشغيل زينا"),
         BotCommand(command="help", description="قائمة أوامر زينا"),

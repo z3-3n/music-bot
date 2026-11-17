@@ -2,12 +2,12 @@ import sqlite3
 import unittest
 from types import SimpleNamespace
 
-from zina.db import SCHEMA
-from zina.extra import AI_TOGGLE_PATTERN
-from zina.roles import ROLE_POWER
 from zina.command_locks import normalize_command
-from zina.extra import parse_poll_payload
+from zina.community import parse_giveaway_payload, parse_quiz_payload
+from zina.db import SCHEMA
+from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
 from zina.handlers import contains_link
+from zina.roles import ROLE_POWER
 
 
 class ZinaCoreTests(unittest.TestCase):
@@ -54,6 +54,20 @@ class ZinaCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_poll_payload("| نعم | لا")
 
+    def test_giveaway_payload_validation(self):
+        self.assertEqual(parse_giveaway_payload("هدية | 30 | 2"), ("هدية", 30, 2))
+        with self.assertRaises(ValueError):
+            parse_giveaway_payload("هدية | 0 | 2")
+        with self.assertRaises(ValueError):
+            parse_giveaway_payload("هدية | عشر | 2")
+
+    def test_quiz_payload_validation(self):
+        question, options = parse_quiz_payload("عاصمة اليمن؟ | صنعاء | عدن | تعز")
+        self.assertEqual(question, "عاصمة اليمن؟")
+        self.assertEqual(options, ["صنعاء", "عدن", "تعز"])
+        with self.assertRaises(ValueError):
+            parse_quiz_payload("سؤال | صحيح | خيار واحد")
+
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")
         try:
@@ -65,8 +79,9 @@ class ZinaCoreTests(unittest.TestCase):
                 )
             }
             for table in (
-                "groups_cfg", "roles", "warns", "filters",
-                "points", "stats", "audit", "votes", "command_locks", "ai_settings",
+                "groups_cfg", "roles", "warns", "filters", "points", "stats",
+                "audit", "votes", "command_locks", "ai_settings",
+                "giveaways", "giveaway_entries",
             ):
                 self.assertIn(table, tables)
         finally:
