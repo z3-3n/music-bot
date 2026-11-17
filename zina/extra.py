@@ -11,7 +11,7 @@ from zina.command_locks import CommandLockMiddleware
 
 router = Router()
 router.message.middleware(CommandLockMiddleware())
-AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( للكل)?$")
+AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( للكل| للجميع)?$")
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
@@ -55,7 +55,7 @@ async def ai_toggle(m: Message):
         return
     command = m.text.strip()
     enabled = int(command.startswith(".تشغيل"))
-    is_global = command.endswith("لل الكل") or command.endswith("للکل") or command.endswith("للجميع")
+    is_global = command.endswith("للكل") or command.endswith("للجميع")
     target_chat = 0 if is_global else m.chat.id
     await execute(
         "INSERT INTO ai_settings(chat_id,enabled) VALUES(?,?) "
