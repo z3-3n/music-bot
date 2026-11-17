@@ -59,7 +59,7 @@ async def start(m: Message):
 @router.message(Command("help"))
 async def help_command(m: Message):
     await m.answer(
-        "🖤 <b>قائمة أوامر زينا | BLACK GUARD</b>\n\n"
+        "🖤 <b>قائمة أوامر زينا | ZEENA</b>\n\n"
         "<b>الأساسيات:</b> /start ، /help ، /id ، /settings ، /panel ، /stats\n"
         "<b>الإدارة:</b> .حظر ، .فك حظر ، .طرد ، .كتم ، .فك كتم ، .تحذير ، .مسح ، .تثبيت\n"
         "<b>الحماية:</b> .ترحيب تشغيل/ايقاف ، .منع الروابط تشغيل/ايقاف ، .منع التكرار تشغيل/ايقاف\n"
