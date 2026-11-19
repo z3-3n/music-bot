@@ -4,7 +4,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, PollAnswer
 
-from zina.db import execute, one
+from zina.db import execute, one, all_rows
 
 router = Router()
 
@@ -132,7 +132,7 @@ async def poll_results(message: Message):
         "SELECT COUNT(*) FROM votes WHERE chat_id=? AND poll_id=?",
         (message.chat.id, poll_id),
     )
-    counts = await __import__("zina.db", fromlist=["all_rows"]).all_rows(
+    counts = await all_rows(
         "SELECT option_id,COUNT(*) FROM votes WHERE chat_id=? AND poll_id=? "
         "GROUP BY option_id ORDER BY option_id",
         (message.chat.id, poll_id),
