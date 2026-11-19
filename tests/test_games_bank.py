@@ -1,8 +1,36 @@
 import sqlite3
 import unittest
+import aiosqlite
+
+from zina.bank import apply_points_in_transaction
 
 from zina.db import SCHEMA
 from zina.games import normalize_answer, GAME_PACK, GAME_ALIASES
+
+
+
+class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reward_is_idempotent_and_ledger_matches_balance(self):
+        async with aiosqlite.connect(":memory:") as db:
+            await db.executescript(SCHEMA)
+            await db.execute("BEGIN IMMEDIATE")
+            first = await apply_points_in_transaction(db, -100, 7, 5, "فوز لعبة", "game:1:7")
+            duplicate = await apply_points_in_transaction(db, -100, 7, 5, "فوز لعبة", "game:1:7")
+            await db.commit()
+            self.assertTrue(first)
+            self.assertFalse(duplicate)
+            cur = await db.execute("SELECT points FROM points WHERE chat_id=? AND user_id=?", (-100, 7))
+            self.assertEqual((await cur.fetchone())[0], 5)
+            cur = await db.execute("SELECT COUNT(*) FROM points_ledger WHERE tx_key=?", ("game:1:7",))
+            self.assertEqual((await cur.fetchone())[0], 1)
+
+    async def test_negative_adjustment_cannot_overdraw_balance(self):
+        async with aiosqlite.connect(":memory:") as db:
+            await db.executescript(SCHEMA)
+            await db.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(ValueError):
+                await apply_points_in_transaction(db, -100, 7, -1, "خصم", "debit:1")
+            await db.rollback()
 
 
 class SharedBankAndGamesTests(unittest.TestCase):
