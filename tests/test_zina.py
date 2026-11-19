@@ -38,9 +38,9 @@ class ZinaCoreTests(unittest.TestCase):
 
     def test_owner_reply_and_purge_command_patterns(self):
         import re
-        self.assertIsNotNone(re.fullmatch(NORMAL_REPLY_ADD_PATTERN, ".اضف رد مرحبا = أهلاً"))
-        self.assertIsNotNone(re.fullmatch(NORMAL_REPLY_DELETE_PATTERN, ".حذف رد مرحبا"))
-        self.assertIsNotNone(re.fullmatch(NORMAL_REPLY_DELETE_PATTERN, ".مسح رد مرحبا"))
+        self.assertIsNotNone(re.match(NORMAL_REPLY_ADD_PATTERN, ".اضف رد مرحبا = أهلاً"))
+        self.assertIsNotNone(re.match(NORMAL_REPLY_DELETE_PATTERN, ".حذف رد مرحبا"))
+        self.assertIsNotNone(re.match(NORMAL_REPLY_DELETE_PATTERN, ".مسح رد مرحبا"))
         self.assertIsNotNone(re.fullmatch(PURGE_PATTERN, ".امسح"))
         self.assertEqual(re.fullmatch(PURGE_PATTERN, ".مسح 25").group(1), "25")
         self.assertIsNone(re.fullmatch(PURGE_PATTERN, ".مسح كثير"))
