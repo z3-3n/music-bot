@@ -73,7 +73,7 @@ async def send_private_message(m: Message):
         if target_id == m.from_user.id:
             await m.reply("لا حاجة لإرسال رسالة خاصة إلى حسابك.")
             return
-        await m.bot.send_message(target_id, body)
+        await m.bot.send_message(target_id, html.escape(body))
     except TelegramAPIError:
         await m.reply("تعذر الإرسال. يجب أن يكون المستلم قد بدأ محادثة مع زينا، وأن يكون اليوزر صحيحاً أو الآيدي صالحاً.")
         return
