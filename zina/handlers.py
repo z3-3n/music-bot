@@ -795,6 +795,14 @@ async def text_handler(m: Message):
         await m.reply("تم حذف الرد إن كان موجوداً.")
         return
     if not text.startswith("."):
+        markdown_row = await one(
+            "SELECT answer FROM markdown_replies WHERE chat_id=? AND keyword=?",
+            (chat_id, text.casefold()),
+        )
+        if markdown_row:
+            rendered = await render_reply_template(m.bot, chat_id, m.from_user, markdown_row[0], markdown=True)
+            await m.reply(rendered)
+            return
         row = await one("SELECT answer FROM filters WHERE chat_id=? AND keyword=?", (chat_id,text.lower()))
         if row:
             rendered = await render_reply_template(m.bot, chat_id, m.from_user, row[0])
