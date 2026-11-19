@@ -632,6 +632,7 @@ async def text_handler(m: Message):
                 return
         if raising:
             await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET role=excluded.role", (chat_id,target.id,role_name))
+            await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,"رفع رتبة " + role_name,target.id))
             await m.reply(f"تم تعيين رتبة <b>{html.escape(role_name)}</b> للعضو.")
         else:
             current = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id,target.id))
@@ -642,6 +643,7 @@ async def text_handler(m: Message):
                 await m.reply(f"رتبة العضو الحالية هي {html.escape(current[0])} وليست {html.escape(role_name)}.")
                 return
             await execute("DELETE FROM roles WHERE chat_id=? AND user_id=?", (chat_id,target.id))
+            await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,"تنزيل رتبة " + role_name,target.id))
             await m.reply("تمت إزالة الرتبة المحددة عن العضو.")
         return
 
