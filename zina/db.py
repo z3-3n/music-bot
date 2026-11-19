@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS feature_settings(
  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(chat_id,feature)
 );
+CREATE TABLE IF NOT EXISTS user_directory(
+ user_id INTEGER PRIMARY KEY,
+ username TEXT,
+ first_name TEXT,
+ last_name TEXT,
+ last_seen_chat INTEGER,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_user_directory_username ON user_directory(username);
 """
 
 async def init_db():
