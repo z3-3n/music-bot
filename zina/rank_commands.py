@@ -250,9 +250,14 @@ async def active_members_list(m: Message):
     if m.chat.type == "private":
         await m.reply("قائمة المتفاعلين متاحة داخل المجموعة.")
         return
-    rows = await all_rows(
-        "SELECT user_id,messages FROM stats WHERE chat_id=? ORDER BY messages DESC LIMIT 100",
+    setting = await one(
+        "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='active_members_limit'",
         (m.chat.id,),
+    )
+    limit = max(1, min(100, int(setting[0]))) if setting else 100
+    rows = await all_rows(
+        "SELECT user_id,messages FROM stats WHERE chat_id=? ORDER BY messages DESC LIMIT ?",
+        (m.chat.id, limit),
     )
     if not rows:
         await m.reply("لا توجد تفاعلات مسجلة بعد.")
