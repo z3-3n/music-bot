@@ -725,6 +725,11 @@ async def _finish_contest_locked(bot,session_id):
         await bot.send_message(s[0], "\n".join(lines))
     except TelegramAPIError:
         await execute("UPDATE contest_sessions SET status=?,ended_at=NULL WHERE id=? AND status='finished'", (s[4], session_id))
+        if s[4] == "active" and s[3]:
+            draft = await one("SELECT duration FROM contest_drafts WHERE id=?", (s[1],))
+            pending = await one("SELECT sent FROM contest_questions WHERE draft_id=? AND question_no=?", (s[1], s[3]))
+            if draft and draft[0] and pending and pending[0] == 1:
+                _schedule_question_timeout(bot, session_id, s[3], draft[0])
         log.exception("Could not publish final contest results for session %s", session_id)
         return False
     try: await bot.edit_message_reply_markup(s[0],s[2],reply_markup=None)
