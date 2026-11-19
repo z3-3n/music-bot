@@ -2,7 +2,7 @@ import sqlite3
 import unittest
 import aiosqlite
 
-from zina.bank import apply_points_in_transaction
+from zina.bank import apply_points_in_transaction, transfer_points_in_transaction
 
 from zina.db import SCHEMA
 from zina.games import normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES, format_game_prompt, SAFE_ENTERTAINMENT
@@ -23,6 +23,21 @@ class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await cur.fetchone())[0], 5)
             cur = await db.execute("SELECT COUNT(*) FROM points_ledger WHERE tx_key=?", ("game:1:7",))
             self.assertEqual((await cur.fetchone())[0], 1)
+
+    async def test_transfer_moves_points_once_between_two_members(self):
+        async with aiosqlite.connect(":memory:") as db:
+            await db.executescript(SCHEMA)
+            await db.execute("INSERT INTO points(chat_id,user_id,points) VALUES(-100,7,40)")
+            await db.execute("BEGIN IMMEDIATE")
+            first = await transfer_points_in_transaction(db, -100, 7, 8, 15, "transfer:test")
+            duplicate = await transfer_points_in_transaction(db, -100, 7, 8, 15, "transfer:test")
+            await db.commit()
+            self.assertTrue(first)
+            self.assertFalse(duplicate)
+            cur = await db.execute("SELECT points FROM points WHERE chat_id=-100 AND user_id=7")
+            self.assertEqual((await cur.fetchone())[0], 25)
+            cur = await db.execute("SELECT points FROM points WHERE chat_id=-100 AND user_id=8")
+            self.assertEqual((await cur.fetchone())[0], 15)
 
     async def test_negative_adjustment_cannot_overdraw_balance(self):
         async with aiosqlite.connect(":memory:") as db:
@@ -86,6 +101,7 @@ class SharedBankAndGamesTests(unittest.TestCase):
         self.assertGreaterEqual(len(GAME_PACK), 10)
         self.assertEqual(GAME_ALIASES["حزورة"], "لغز")
         self.assertEqual(GAME_ALIASES["معاني"], "إنجليزي")
+        self.assertEqual(GAME_ALIASES["بات"], "الأسرع")
         self.assertIn("المختلف", GAME_PACK)
         self.assertIn("الأسرع", GAME_PACK)
         self.assertIn("ترتيب", GAME_PACK)
