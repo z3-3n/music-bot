@@ -80,6 +80,10 @@ async def init_contests_db():
     await execute("CREATE TABLE IF NOT EXISTS contest_question_orders(session_id INTEGER NOT NULL, question_no INTEGER NOT NULL, order_json TEXT NOT NULL, PRIMARY KEY(session_id,question_no))")
 
 
+def normalize_question(text: str) -> str:
+    return " ".join((text or "").casefold().split())
+
+
 def map_numeric_answer(number: int, order: list[int]) -> int | None:
     """Translate the displayed 1–4 choice into the original stored option index."""
     if not 1 <= number <= 4 or len(order) != 4 or set(order) != set(range(4)):
@@ -581,6 +585,10 @@ async def private_contest_wizard(message:Message):
     if state=="question":
         question=message.text.strip()
         if len(question)<3: await message.answer("السؤال قصير جداً، أعد إرساله.");return
+        existing=await all_rows("SELECT question FROM contest_questions WHERE draft_id=?",(draft_id,))
+        if any(normalize_question(row[0]) == normalize_question(question) for row in existing):
+            await message.answer("هذا السؤال محفوظ مسبقاً في المسابقة. أرسل سؤالاً مختلفاً.")
+            return
         await execute("UPDATE contest_drafts SET pending_json=?,state='options' WHERE id=?",(json.dumps({"question":question},ensure_ascii=False),draft_id))
         await message.answer("أرسل الإجابات الأربع في رسالة واحدة، وافصل بينها بعلامة |\nمثال: الخيار الأول | الخيار الثاني | الخيار الثالث | الخيار الرابع")
     elif state=="options":
