@@ -96,28 +96,6 @@ async def whisper(m: Message):
     await m.reply("📨 تم إرسال الهمسة بشكل خاص.")
 
 
-@router.message(F.text.startswith(".مسابقة"))
-async def quiz(m: Message):
-    if m.chat.type == "private":
-        await m.reply("المسابقة متاحة داخل المجموعات.")
-        return
-    payload = (m.text or "")[len(".مسابقة"):].strip()
-    try:
-        question, options = parse_quiz_payload(payload)
-    except ValueError as error:
-        await m.reply(str(error))
-        return
-    await m.bot.send_poll(
-        m.chat.id,
-        question,
-        options,
-        type="quiz",
-        correct_option_id=0,
-        is_anonymous=False,
-        open_period=300,
-    )
-
-
 @router.message(F.text.startswith(".سحب "))
 async def create_giveaway(m: Message):
     if m.chat.type == "private" or not m.from_user:
