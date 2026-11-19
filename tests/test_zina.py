@@ -9,7 +9,7 @@ from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
 from zina.handlers import contains_link
 from zina.reply_templates import markdown_to_html
-from zina.roles import ROLE_POWER
+from zina.roles import ROLE_POWER, can_unlock_command
 
 
 class ZinaCoreTests(unittest.TestCase):
@@ -22,6 +22,13 @@ class ZinaCoreTests(unittest.TestCase):
                     self.assertEqual(ROLE_POWER[higher], ROLE_POWER[lower])
                 else:
                     self.assertGreater(ROLE_POWER[higher], ROLE_POWER[lower])
+
+    def test_unlock_requires_locked_role_or_higher(self):
+        self.assertTrue(can_unlock_command(ROLE_POWER["مالك المجموعة"], "مالك المجموعة"))
+        self.assertTrue(can_unlock_command(ROLE_POWER["مطور"], "مالك اساسي"))
+        self.assertFalse(can_unlock_command(ROLE_POWER["مالك اساسي"], "مطور"))
+        self.assertFalse(can_unlock_command(ROLE_POWER["مدير"], "مالك المجموعة"))
+        self.assertFalse(can_unlock_command(ROLE_POWER["مالك المجموعة"], "unknown-role"))
 
     def test_ai_toggle_commands(self):
         for command in (
