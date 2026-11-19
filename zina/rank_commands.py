@@ -215,7 +215,7 @@ async def my_contacts(m: Message):
     )
     count = row[0] if row else 0
     await m.reply(
-        f"👥 <b>جهاتي</b>\\n"
+        f"👥 <b>جهاتي</b>\n"
         f"عدد الأعضاء الذين أضفتهم إلى هذه المجموعة: <b>{count}</b>"
     )
 
