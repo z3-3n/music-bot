@@ -5,7 +5,7 @@ import aiosqlite
 from zina.bank import apply_points_in_transaction
 
 from zina.db import SCHEMA
-from zina.games import normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES
+from zina.games import normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES, format_game_prompt
 
 
 
@@ -71,6 +71,12 @@ class SharedBankAndGamesTests(unittest.TestCase):
         self.assertEqual(normalize_answer("على"), normalize_answer("علي"))
         self.assertTrue(is_correct_answer("المريخ", "عطارد|الزهرة|المريخ"))
         self.assertFalse(is_correct_answer("الأرض", "عطارد|الزهرة|المريخ"))
+
+    def test_game_prompt_uses_real_line_breaks_and_escapes_html(self):
+        prompt = format_game_prompt("لغز<&", "سؤال <اختبار>", 5, "3 دقائق")
+        self.assertIn("\\n", prompt)
+        self.assertNotIn("\\\\n", prompt)
+        self.assertIn("&lt;اختبار&gt;", prompt)
 
     def test_initial_game_catalog_and_aliases(self):
         self.assertGreaterEqual(len(GAME_PACK), 10)
