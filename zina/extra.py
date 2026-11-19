@@ -10,8 +10,6 @@ AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذك
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
-_games = {}
-
 
 @router.message(F.text.regexp(AI_TOGGLE_PATTERN))
 async def ai_toggle(m: Message):
@@ -115,13 +113,15 @@ async def challenge(m: Message):
 
 @router.message(F.text == ".نقاطي")
 async def mypoints(m: Message):
-    if m.chat.type=="private": return
+    if m.chat.type == "private" or not m.from_user:
+        return
     row=await one("SELECT points FROM points WHERE chat_id=? AND user_id=?", (m.chat.id,m.from_user.id))
     await m.reply(f"⭐ رصيد نقاطك: {row[0] if row else 0}")
 
 @router.message(F.text == ".سمعتي")
 async def reputation(m: Message):
-    if m.chat.type=="private": return
+    if m.chat.type == "private" or not m.from_user:
+        return
     row=await one("SELECT points FROM points WHERE chat_id=? AND user_id=?", (m.chat.id,m.from_user.id))
     await m.reply(f"🌟 سمعتك وتفاعلك: {row[0] if row else 0} نقطة")
 
