@@ -142,11 +142,22 @@ class ZinaCoreTests(unittest.TestCase):
             }
             for table in (
                 "groups_cfg", "roles", "warns", "filters", "points", "stats",
-                "audit", "votes", "command_locks", "ai_settings",
+                "audit", "votes", "poll_registry", "command_locks", "ai_settings",
                 "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
                 "special_replies", "markdown_replies", "audios", "feature_settings",
             ):
                 self.assertIn(table, tables)
+            poll_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(poll_registry)")
+            }
+            self.assertTrue({
+                "poll_id", "chat_id", "message_id", "question", "options_json",
+                "poll_type", "correct_option_id", "created_by",
+            }.issubset(poll_columns))
+            vote_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(votes)")
+            }
+            self.assertTrue({"chat_id", "poll_id", "user_id", "option_id"}.issubset(vote_columns))
         finally:
             connection.close()
 
