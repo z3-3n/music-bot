@@ -3,6 +3,7 @@ import unittest
 from zina.contests import (map_numeric_answer, normalize_question,
                            can_start_contest_power, can_stop_contest_power)
 from zina.roles import BASIC_POWER, ROLE_POWER
+from zina.contests import _session_keyboard
 
 
 class ContestAnswerMappingTests(unittest.TestCase):
@@ -26,6 +27,21 @@ class ContestAnswerMappingTests(unittest.TestCase):
         self.assertEqual(normalize_question("  كم   عدد الكواكب؟ "), normalize_question("كم عدد الكواكب؟"))
         self.assertNotEqual(normalize_question("سؤال أول"), normalize_question("سؤال ثان"))
 
+
+    def test_active_and_paused_keyboards_keep_finish_control(self):
+        for status in ("active", "paused"):
+            keyboard = _session_keyboard(42, status)
+            callbacks = [
+                button.callback_data
+                for row in keyboard.inline_keyboard
+                for button in row
+            ]
+            self.assertIn("ct:finish:42", callbacks)
+        self.assertIn("ct:resume:42", [
+            button.callback_data
+            for row in _session_keyboard(42, "paused").inline_keyboard
+            for button in row
+        ])
 
 class ContestPermissionTests(unittest.TestCase):
     def test_start_requires_basic_owner_or_higher(self):
