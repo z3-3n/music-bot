@@ -41,10 +41,8 @@ BUILTIN_ALIASES = {
 }
 
 def normalize_command(value: str) -> str:
-    token = (value or "").strip().split(maxsplit=1)
-    if not token:
-        return ""
-    return token[0].lstrip("./").split("@", 1)[0].casefold()
+    value = (value or "").strip().lstrip("./").casefold()
+    return value.split("@", 1)[0].strip()
 
 
 class CommandTextMiddleware(BaseMiddleware):
@@ -92,7 +90,7 @@ class CommandLockMiddleware(BaseMiddleware):
             return await handler(event, data)
         text = event.text.strip()
         incoming = normalize_command(text)
-        if not incoming or incoming in ("قفل", "فتح"):
+        if not incoming or incoming.startswith(("قفل امر", "فتح امر")):
             return await handler(event, data)
         rows = await all_rows(
             "SELECT command,min_role FROM command_locks WHERE chat_id=?",
@@ -100,10 +98,11 @@ class CommandLockMiddleware(BaseMiddleware):
         )
         matches = [
             (command, role) for command, role in rows
-            if normalize_command(command) == incoming
+            if incoming == normalize_command(command)
+            or incoming.startswith(normalize_command(command) + " ")
         ]
         if matches:
-            _, role = matches[0]
+            _, role = max(matches, key=lambda item: len(normalize_command(item[0])))
             current_power = await power(event.bot, event.chat.id, event.from_user.id) if event.from_user else 0
             if current_power < ROLE_POWER.get(role, 10**9):
                 await event.reply(f"عذراً، هذا الأمر يخص رتبة <b>{role}</b> وما فوق.")
