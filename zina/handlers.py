@@ -177,6 +177,7 @@ def submenu_keyboard(section, cfg):
     rows.append([InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
+@router.message(Command("panel"))
 @router.message(Command("settings"))
 async def settings(m: Message):
     if m.chat.type == "private":
@@ -188,6 +189,22 @@ async def settings(m: Message):
     await ensure_group(m.chat.id)
     cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(m.chat.id,))
     await m.answer("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",reply_markup=settings_keyboard(cfg))
+
+@router.message(Command("stats"))
+async def stats_command(m: Message):
+    if m.chat.type == "private":
+        await m.answer("إحصائيات المجموعة متاحة داخل المجموعات.")
+        return
+    if not m.from_user or not await can_manage_group(m.bot, m.chat.id, m.from_user.id):
+        await m.answer("عرض إحصائيات المجموعة متاح للمدير والرتب الأعلى.")
+        return
+    row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (m.chat.id,))
+    pts = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (m.chat.id,))
+    await m.answer(
+        f"📊 <b>إحصائيات المجموعة</b>\\nالأعضاء المتفاعلون: {row[0]}\\n"
+        f"الرسائل المسجلة: {row[1]}\\nالنقاط الممنوحة: {pts[0]}"
+    )
+
 
 @router.callback_query(F.data.startswith("zina:"))
 async def settings_callback(q: CallbackQuery):
