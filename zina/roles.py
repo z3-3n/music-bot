@@ -6,6 +6,7 @@ from zina.db import one
 # Higher number = higher authority. The group creator and the two Basic deputies
 # have owner-level moderation powers; only the actual group owner appoints Basic.
 ROLE_POWER = {
+    "استثناء": 50,
     "مميز": 100,
     "ادمن": 200,
     "مدير": 300,
@@ -18,7 +19,7 @@ ROLE_POWER = {
     "مطور": 900,
     "مطور ثانوي": 1000,
 }
-ROLE_NAMES = ("مطور ثانوي", "مطور", "مالك المجموعة", "اساسي", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز")
+ROLE_NAMES = ("مطور ثانوي", "مطور", "مالك المجموعة", "اساسي", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء")
 GLOBAL_DEVELOPER_POWER = ROLE_POWER["مطور"]
 GROUP_OWNER_POWER = ROLE_POWER["مالك المجموعة"]
 BASIC_POWER = ROLE_POWER["اساسي"]
