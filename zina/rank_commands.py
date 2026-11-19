@@ -258,7 +258,7 @@ async def active_members_list(m: Message):
         await m.reply("لا توجد تفاعلات مسجلة بعد.")
         return
     lines = ["👥 <b>الأعضاء المتفاعلون</b>"]
-    lines.extend(f"{i}. <a href=\\"tg://user?id={uid}\\">{uid}</a> — {count} رسالة" for i,(uid,count) in enumerate(rows,1))
+    lines.extend(f'<a href="tg://user?id={uid}">{i}. {uid}</a> — {count} رسالة' for i,(uid,count) in enumerate(rows,1))
     await m.reply("\n".join(lines))
 
 
@@ -282,7 +282,7 @@ async def shortcuts_list(m: Message):
     if custom:
         lines.extend(["", "🧩 <b>اختصارات المجموعة المخصصة</b>"])
         lines.extend(f"• {html.escape(alias)} ← {html.escape(command)}" for alias,command in custom[:50])
-    await m.reply("\\n".join(lines))
+    await m.reply("\n".join(lines))
 
 
 @router.message(Command("shortcuts"))
