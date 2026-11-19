@@ -27,8 +27,8 @@ class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
     async def test_transfer_moves_points_once_between_two_members(self):
         async with aiosqlite.connect(":memory:") as db:
             await db.executescript(SCHEMA)
-            await db.execute("INSERT INTO points(chat_id,user_id,points) VALUES(-100,7,40)")
             await db.execute("BEGIN IMMEDIATE")
+            await db.execute("INSERT INTO points(chat_id,user_id,points) VALUES(-100,7,40)")
             first = await transfer_points_in_transaction(db, -100, 7, 8, 15, "transfer:test")
             duplicate = await transfer_points_in_transaction(db, -100, 7, 8, 15, "transfer:test")
             await db.commit()
