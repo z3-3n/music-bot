@@ -8,6 +8,7 @@ from zina.community import parse_giveaway_payload, parse_quiz_payload
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
 from zina.handlers import contains_link
+from zina.reply_templates import markdown_to_html
 from zina.roles import ROLE_POWER
 
 
@@ -57,6 +58,15 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertTrue(contains_link("t.me/example"))
         self.assertFalse(contains_link("رسالة عادية بدون رابط"))
 
+    def test_markdown_to_html_safe_formatting(self):
+        rendered = markdown_to_html("**bold** *italic* _under_ `code` [site](https://example.com)")
+        self.assertIn("<b>bold</b>", rendered)
+        self.assertIn("<i>italic</i>", rendered)
+        self.assertIn("<code>code</code>", rendered)
+        self.assertIn('<a href="https://example.com">site</a>', rendered)
+        self.assertNotIn("<script>", markdown_to_html("<script>alert(1)</script>"))
+        self.assertIn("&lt;script&gt;", markdown_to_html("<script>alert(1)</script>"))
+
     def test_poll_payload_validation(self):
         question, options = parse_poll_payload("سؤال؟ | نعم | لا")
         self.assertEqual(question, "سؤال؟")
@@ -94,7 +104,7 @@ class ZinaCoreTests(unittest.TestCase):
                 "groups_cfg", "roles", "warns", "filters", "points", "stats",
                 "audit", "votes", "command_locks", "ai_settings",
                 "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
-                "special_replies", "audios", "feature_settings",
+                "special_replies", "markdown_replies", "audios", "feature_settings",
             ):
                 self.assertIn(table, tables)
         finally:
