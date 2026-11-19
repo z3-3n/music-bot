@@ -7,7 +7,7 @@ from aiogram.types import Message
 from aiogram.exceptions import TelegramAPIError
 
 from zina.db import execute, one, all_rows
-from zina.roles import power, ROLE_POWER, ROLE_POWER["مالك اساسي"]
+from zina.roles import power, ROLE_POWER
 from zina.command_locks import CommandLockMiddleware
 
 router = Router()
