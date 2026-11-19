@@ -34,30 +34,6 @@ async def can_admin(m):
     # رتبة المدير وما فوقها تستطيع فتح لوحة التحكم، مثل بقية أوامر الإدارة.
     return bool(m.from_user and (m.from_user.id in OWNER_IDS or await power(m.bot,m.chat.id,m.from_user.id) >= 300))
 
-@router.message(Command("panel"))
-async def panel(m: Message):
-    if m.chat.type == "private":
-        await m.answer("لوحة زينا النصية: أضفني إلى مجموعة ثم استخدم /settings.")
-        return
-    if not await can_admin(m):
-        await m.answer("لوحة التحكم للمخولين فقط.")
-        return
-    cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
-    await m.answer("🖤 <b>لوحة زينا</b>\n"
-      f"الترحيب: {'🟢' if cfg and cfg[0] else '🔴'}\n"
-      f"مكافحة الإغراق: {'🟢' if cfg and cfg[1] else '🔴'}\n"
-      f"منع الروابط: {'🟢' if cfg and cfg[2] else '🔴'}\n"
-      "استخدم /settings لعرض إعدادات المجموعة.")
-
-@router.message(Command("stats"))
-async def stats(m: Message):
-    if m.chat.type == "private":
-        await m.answer("هذا الأمر يعمل داخل المجموعات.")
-        return
-    row = await one("SELECT COUNT(*), COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (m.chat.id,))
-    points = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (m.chat.id,))
-    await m.answer(f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {points[0]}")
-
 @router.message(F.text.regexp(AI_TOGGLE_PATTERN))
 async def ai_toggle(m: Message):
     command = m.text.strip()
