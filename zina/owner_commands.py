@@ -10,6 +10,10 @@ from zina.roles import power, ROLE_POWER
 router = Router()
 OWNER_BASIC_POWER = ROLE_POWER["مالك اساسي"]
 
+NORMAL_REPLY_ADD_PATTERN = r"^\.اضف رد(?:\s|$)"
+NORMAL_REPLY_DELETE_PATTERN = r"^\.(?:حذف رد|مسح رد)(?:\s|$)"
+PURGE_PATTERN = r"^\.(?:امسح|مسح)(?:\s+(\d+))?$"
+
 
 async def require_owner_basic(message: Message) -> bool:
     if not message.from_user or message.chat.type == "private":
@@ -106,7 +110,7 @@ async def list_custom_aliases(message: Message):
     await message.reply("\n".join(lines))
 
 
-@router.message(F.text.regexp(r"^\\.اضف رد(?:\\s|$)"))
+@router.message(F.text.regexp(NORMAL_REPLY_ADD_PATTERN))
 async def add_normal_reply(message: Message):
     if not await require_owner_basic(message):
         return
@@ -126,7 +130,7 @@ async def add_normal_reply(message: Message):
     await message.reply("✅ تم حفظ الرد العادي.")
 
 
-@router.message(F.text.regexp(r"^\\.(حذف رد|مسح رد)(?:\\s|$)"))
+@router.message(F.text.regexp(NORMAL_REPLY_DELETE_PATTERN))
 async def delete_normal_reply(message: Message):
     if not await require_owner_basic(message):
         return
@@ -155,14 +159,14 @@ async def list_normal_replies(message: Message):
         return
     lines = ["💬 <b>الردود العادية</b>"]
     lines.extend(f"• <code>{html.escape(k)}</code> = {html.escape(a[:160])}" for k, a in rows[:50])
-    await message.reply("\\n".join(lines))
+    await message.reply("\n".join(lines))
 
 
-@router.message(F.text.regexp(r"^\\.(امسح|مسح)(?:\\s+(\\d+))?$"))
+@router.message(F.text.regexp(PURGE_PATTERN))
 async def purge_messages(message: Message):
     if not await require_owner_basic(message):
         return
-    match = __import__("re").match(r"^\\.(?:امسح|مسح)(?:\\s+(\\d+))?$", (message.text or "").strip())
+    match = __import__("re").fullmatch(PURGE_PATTERN, (message.text or "").strip())
     if not match:
         return
     count = int(match.group(1) or 1)
