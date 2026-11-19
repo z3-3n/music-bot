@@ -677,6 +677,11 @@ async def text_handler(m: Message):
             if not target:
                 await m.reply("استخدم الأمر بالرد على رسالة العضو.")
                 return
+            actor_power = await power(m.bot, chat_id, uid)
+            target_power = await power(m.bot, chat_id, target.id)
+            if target.id == uid or actor_power <= target_power:
+                await m.reply("لا يمكنك تنفيذ هذا الإجراء على نفسك أو على عضو رتبته مساوية لرتبتك أو أعلى.")
+                return
             try:
                 if action == "ban":
                     await m.bot.ban_chat_member(chat_id, target.id)
