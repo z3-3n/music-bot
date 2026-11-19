@@ -485,6 +485,22 @@ def _schedule_question_timeout(bot,session_id,qno,duration):
     _question_tasks[key]=asyncio.create_task(_question_timeout(bot,session_id,qno,duration))
 
 
+async def restore_contest_timers(bot):
+    """Restore unanswered timed questions after a bot process restart."""
+    rows=await all_rows(
+        "SELECT s.id,s.draft_id,s.current_no,d.duration "
+        "FROM contest_sessions s JOIN contest_drafts d ON d.id=s.draft_id "
+        "WHERE s.status='active' AND s.current_no>0"
+    )
+    for session_id,draft_id,qno,duration in rows:
+        question=await one(
+            "SELECT sent FROM contest_questions WHERE draft_id=? AND question_no=?",
+            (draft_id,qno)
+        )
+        if question and question[0] == 1 and duration:
+            _schedule_question_timeout(bot,session_id,qno,duration)
+
+
 async def _question_timeout(bot,session_id,qno,duration):
     key=(session_id,qno)
     try:
