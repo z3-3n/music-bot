@@ -196,11 +196,14 @@ async def join_giveaway(q: CallbackQuery):
 
 
 async def giveaway_worker(bot: Bot):
-    # Recover interrupted draws once at startup, not on every polling cycle.
-    # Repeating this inside the loop could reclaim a draw another worker is processing.
-    await execute("UPDATE giveaways SET status='active' WHERE status='drawing'")
+    # Recover interrupted draws once at startup. Retry if the database is temporarily
+    # unavailable; an exception here must not silently kill the background worker.
+    recovery_done = False
     while True:
         try:
+            if not recovery_done:
+                await execute("UPDATE giveaways SET status='active' WHERE status='drawing'")
+                recovery_done = True
             due = await all_rows(
                 "SELECT id,chat_id,prize,winners_count FROM giveaways "
                 "WHERE status='active' AND ends_at<=?",
