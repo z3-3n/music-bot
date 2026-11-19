@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS special_replies(
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(chat_id,keyword)
 );
+CREATE TABLE IF NOT EXISTS markdown_replies(
+ chat_id INTEGER NOT NULL,
+ keyword TEXT NOT NULL,
+ answer TEXT NOT NULL,
+ created_by INTEGER NOT NULL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,keyword)
+);
 CREATE TABLE IF NOT EXISTS feature_settings(
  chat_id INTEGER NOT NULL,
  feature TEXT NOT NULL,
