@@ -107,7 +107,7 @@ pending_word_reaction = {}
 
 def settings_keyboard(cfg):
     def state(label, value):
-        return f"{'🟢' if value else '🔴'} {label}: {'تشغيل' if value else 'إيقاف'}"
+        return f"{'🟠 إيقاف' if value else '🩵 تشغيل'} {label}"
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🛡️ إعدادات الحماية",callback_data="zina:security")],
         [InlineKeyboardButton(text="👮 إعدادات الإدارة",callback_data="zina:moderation")],
