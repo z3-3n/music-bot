@@ -1,6 +1,7 @@
 import unittest
 
-from zina.polls import parse_poll_payload, parse_quiz_payload, format_poll_results
+from zina.polls import parse_poll_payload, parse_quiz_payload, format_poll_results, can_close_poll
+from zina.roles import ROLE_POWER
 
 
 class PollPayloadTests(unittest.TestCase):
@@ -37,6 +38,18 @@ class PollPayloadTests(unittest.TestCase):
     def test_long_question_is_rejected(self):
         with self.assertRaises(ValueError):
             parse_poll_payload("س" * 301 + " | نعم | لا")
+
+    def test_poll_creator_can_close_own_poll(self):
+        self.assertTrue(can_close_poll(123, 123, 0))
+
+    def test_manager_can_close_any_poll(self):
+        self.assertTrue(can_close_poll(456, 123, ROLE_POWER["مدير"]))
+
+    def test_regular_member_cannot_close_another_users_poll(self):
+        self.assertFalse(can_close_poll(456, 123, ROLE_POWER["مميز"]))
+
+    def test_poll_without_creator_requires_manager(self):
+        self.assertFalse(can_close_poll(456, None, ROLE_POWER["ادمن"]))
 
     def test_poll_results_escape_user_supplied_html(self):
         result = format_poll_results(
