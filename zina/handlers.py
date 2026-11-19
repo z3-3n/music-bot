@@ -126,13 +126,13 @@ def submenu_keyboard(section, cfg):
     rows = []
     if section == "security":
         rows = [
-            [InlineKeyboardButton(text=f"{'🟢' if cfg[1] else '🔴'} منع التكرار", callback_data="zina:toggle:antiflood")],
-            [InlineKeyboardButton(text=f"{'🟢' if cfg[2] else '🔴'} منع الروابط", callback_data="zina:toggle:anti_links")],
+            [InlineKeyboardButton(text=f"{'🟠 إيقاف' if cfg[1] else '🩵 تشغيل'} منع التكرار", callback_data="zina:toggle:antiflood")],
+            [InlineKeyboardButton(text=f"{'🟠 إيقاف' if cfg[2] else '🩵 تشغيل'} منع الروابط", callback_data="zina:toggle:anti_links")],
         ]
     elif section == "welcome":
-        rows = [[InlineKeyboardButton(text=f"{'🟢' if cfg[0] else '🔴'} الترحيب", callback_data="zina:toggle:welcome")]]
+        rows = [[InlineKeyboardButton(text=f"{'🟠 إيقاف' if cfg[0] else '🩵 تشغيل'} الترحيب", callback_data="zina:toggle:welcome")]]
     elif section == "links":
-        rows = [[InlineKeyboardButton(text=f"{'🟢' if cfg[2] else '🔴'} منع الروابط", callback_data="zina:toggle:anti_links")]]
+        rows = [[InlineKeyboardButton(text=f"{'🟠 إيقاف' if cfg[2] else '🩵 تشغيل'} منع الروابط", callback_data="zina:toggle:anti_links")]]
     elif section == "responses":
         rows = [
             [InlineKeyboardButton(text="➕ إضافة رد للمجموعة", callback_data="zina:add_reply")],
@@ -152,9 +152,9 @@ def submenu_keyboard(section, cfg):
             [InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")],
         ]
     elif section == "ai":
+        ai_row = None
         rows = [
-            [InlineKeyboardButton(text="🟢 تشغيل الذكاء لهذه المجموعة", callback_data="zina:ai_enable")],
-            [InlineKeyboardButton(text="🔴 إيقاف الذكاء لهذه المجموعة", callback_data="zina:ai_disable")],
+            [InlineKeyboardButton(text="🤖 تغيير حالة الذكاء", callback_data="zina:ai_toggle")],
             [InlineKeyboardButton(text="ℹ️ أوامر الذكاء الاصطناعي", callback_data="zina:ai_info")],
         ]
     elif section == "moderation":
@@ -297,11 +297,12 @@ async def settings_callback(q: CallbackQuery):
         )
         await q.answer()
         return
-    if action in ("ai_enable", "ai_disable"):
+    if action == "ai_toggle":
         if await power(q.bot, chat_id, q.from_user.id) < BASIC_POWER:
             await q.answer("إعداد الذكاء لهذه المجموعة لمالك المجموعة والأساسي وما فوق.", show_alert=True)
             return
-        enabled = 1 if action == "ai_enable" else 0
+        current = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
+        enabled = 0 if current and current[0] else 1
         await execute(
             "INSERT INTO ai_settings(chat_id,enabled) VALUES(?,?) "
             "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled",
@@ -310,9 +311,13 @@ async def settings_callback(q: CallbackQuery):
         await q.message.edit_text(
             "🤖 إعدادات الذكاء الاصطناعي\n"
             + ("تم تشغيل الذكاء الاصطناعي لهذه المجموعة." if enabled else "تم إيقاف الذكاء الاصطناعي لهذه المجموعة."),
-            reply_markup=submenu_keyboard("ai", cfg),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"{'🟠 إيقاف' if enabled else '🩵 تشغيل'} الذكاء الاصطناعي", callback_data="zina:ai_toggle")],
+                [InlineKeyboardButton(text="ℹ️ أوامر الذكاء الاصطناعي", callback_data="zina:ai_info")],
+                [InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")],
+            ]),
         )
-        await q.answer("تم حفظ الإعداد.")
+        await q.answer("تم تحديث الحالة.")
         return
     if action.startswith("toggle:"):
         col = action.split(":", 1)[1]
