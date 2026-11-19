@@ -16,7 +16,7 @@ from zina.db import init_db
 from zina.handlers import router as core_router
 from zina.extra import router as extra_router
 from zina.community import router as community_router, giveaway_worker
-from zina.command_locks import CommandTextMiddleware
+from zina.command_locks import CommandTextMiddleware, CommandLockMiddleware
 from zina.rank_commands import router as rank_router
 from zina.media_commands import router as media_router
 from zina.owner_commands import router as owner_router
@@ -31,6 +31,7 @@ async def main():
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
+    dp.message.middleware(CommandLockMiddleware())
     dp.include_router(rank_router)
     dp.include_router(media_router)
     dp.include_router(owner_router)
@@ -45,6 +46,7 @@ async def main():
         BotCommand(command="panel", description="لوحة التحكم"),
         BotCommand(command="stats", description="إحصائيات المجموعة"),
         BotCommand(command="id", description="معرفة الآيدي"),
+        BotCommand(command="shortcuts", description="الاختصارات"),
     ])
     logging.info("ZEENA is starting")
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
