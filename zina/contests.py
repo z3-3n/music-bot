@@ -125,7 +125,21 @@ async def _draft(draft_id):
 
 
 async def _can_control(bot, chat_id, user_id):
-    return await power(bot, chat_id, user_id) >= ROLE_POWER["مالك اساسي"]
+    """Starting and advancing a contest requires Basic Owner or higher."""
+    return can_start_contest_power(await power(bot, chat_id, user_id))
+
+
+def can_start_contest_power(actor_power: int) -> bool:
+    return actor_power >= ROLE_POWER["مالك اساسي"]
+
+
+def can_stop_contest_power(actor_power: int) -> bool:
+    return actor_power >= BASIC_POWER
+
+
+async def _can_stop(bot, chat_id, user_id):
+    """Stopping/pausing a contest is allowed to Group Owner and Basic or higher."""
+    return can_stop_contest_power(await power(bot, chat_id, user_id))
 
 
 async def _private_draft(user_id):
@@ -226,9 +240,9 @@ async def contest_callbacks(q: CallbackQuery):
     if action == "finish":
         session_id=int(parts[2])
         s=await one("SELECT chat_id FROM contest_sessions WHERE id=?",(session_id,))
-        if not s or not await _can_control(q.bot,s[0],user_id):
-            await q.answer("هذا الإجراء للمالك الأساسي والرتب الأعلى.",show_alert=True); return
-        await _finish_contest(q.bot,session_id); await q.answer("انتهت المسابقة."); return
+        if not s or not await _can_stop(q.bot,s[0],user_id):
+            await q.answer("إيقاف المسابقة متاح للمالك والأساسي والرتب الأعلى.",show_alert=True); return
+        await _finish_contest(q.bot,session_id); await q.answer("تم إيقاف المسابقة."); return
 
     if action == "appendquestion":
         draft_id=int(parts[2]); d=await _draft(draft_id)
@@ -317,9 +331,9 @@ async def contest_callbacks(q: CallbackQuery):
                 (draft_id,d[1],user_id,time.time()))
             session=await one("SELECT last_insert_rowid()")
             session_id=session[0]
-            me=await q.bot.get_me()
             kb=_kb([[InlineKeyboardButton(text="🚀 إرسال السؤال الأول",callback_data=f"ct:next:{session_id}")],
-                    [InlineKeyboardButton(text="⏸ إيقاف المسابقة",callback_data=f"ct:pause:{session_id}")]])
+                    [InlineKeyboardButton(text="⏸ إيقاف مؤقت",callback_data=f"ct:pause:{session_id}")],
+                    [InlineKeyboardButton(text="🛑 إنهاء المسابقة",callback_data=f"ct:finish:{session_id}")]])
             intro=await q.bot.send_message(d[1],
                 "🏆 <b>انطلقت مسابقة زينا!</b>\n\n"
                 "استعدوا للتحدي! الأسئلة ستظهر واحداً تلو الآخر، وأول إجابة صحيحة تحصد نقطة السؤال.\n"
@@ -343,8 +357,11 @@ async def contest_callbacks(q: CallbackQuery):
         session_id=int(parts[2])
         s=await one("SELECT id,draft_id,chat_id,creator_id,status,current_no,intro_message_id,question_message_id FROM contest_sessions WHERE id=?",(session_id,))
         if not s: await q.answer("المسابقة غير موجودة.",show_alert=True); return
-        if not await _can_control(q.bot,s[2],user_id):
-            await q.answer("هذا التحكم للمالك الأساسي والرتب الأعلى.",show_alert=True); return
+        if action == "pause":
+            if not await _can_stop(q.bot,s[2],user_id):
+                await q.answer("إيقاف المسابقة متاح للمالك والأساسي والرتب الأعلى.",show_alert=True); return
+        elif not await _can_control(q.bot,s[2],user_id):
+            await q.answer("إرسال الأسئلة واستكمالها للمالك الأساسي والرتب الأعلى.",show_alert=True); return
         if action=="pause":
             await execute("UPDATE contest_sessions SET status='paused' WHERE id=?",(session_id,))
             await q.message.edit_reply_markup(reply_markup=_session_keyboard(session_id,"paused"))
@@ -366,9 +383,11 @@ async def contest_callbacks(q: CallbackQuery):
 
 def _session_keyboard(session_id,status):
     if status=="paused":
-        return _kb([[InlineKeyboardButton(text="▶️ استكمال المسابقة",callback_data=f"ct:resume:{session_id}")]])
+        return _kb([[InlineKeyboardButton(text="▶️ استكمال المسابقة",callback_data=f"ct:resume:{session_id}")],
+                    [InlineKeyboardButton(text="🛑 إنهاء المسابقة",callback_data=f"ct:finish:{session_id}")]])
     return _kb([[InlineKeyboardButton(text="🚀 إرسال السؤال التالي",callback_data=f"ct:next:{session_id}")],
-                [InlineKeyboardButton(text="⏸ إيقاف المسابقة",callback_data=f"ct:pause:{session_id}")]])
+                [InlineKeyboardButton(text="⏸ إيقاف مؤقت",callback_data=f"ct:pause:{session_id}")],
+                [InlineKeyboardButton(text="🛑 إنهاء المسابقة",callback_data=f"ct:finish:{session_id}")]])
 
 
 async def _generate_ai_questions(message,draft_id,pending):
@@ -563,8 +582,7 @@ async def _finish_contest(bot,session_id):
     if not s:return
     await execute("UPDATE contest_sessions SET status='finished',ended_at=? WHERE id=?",(time.time(),session_id))
     rows=await all_rows("SELECT user_id,display_name,points FROM contest_scores WHERE session_id=? ORDER BY points DESC, user_id LIMIT 20",(session_id,))
-    winners=await all_rows("SELECT COUNT(*) FROM contest_winners WHERE session_id=?",(session_id,))
-    lines=["🏆 <b>انتهت المسابقة!</b>","",f"عدد الأسئلة التي حُسمت: {winners[0][0] if winners else 0}","<b>الترتيب النهائي:</b>"]
+    lines=["🏁 <b>انتهت المسابقة!</b>","", "<b>النتيجة النهائية:</b>"]
     if rows:
         medals=("🥇","🥈","🥉")
         for i,(_,name,points) in enumerate(rows,1):
