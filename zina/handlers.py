@@ -7,6 +7,7 @@ from aiogram.exceptions import TelegramAPIError
 from zina.db import execute, one, all_rows, ensure_group
 from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER
 from zina.config import OWNER_IDS
+from zina.reply_templates import render_reply_template
 
 router = Router()
 flood = defaultdict(lambda: deque(maxlen=8))
@@ -796,7 +797,8 @@ async def text_handler(m: Message):
     if not text.startswith("."):
         row = await one("SELECT answer FROM filters WHERE chat_id=? AND keyword=?", (chat_id,text.lower()))
         if row:
-            await m.reply(html.escape(row[0]))
+            rendered = await render_reply_template(m.bot, chat_id, m.from_user, row[0])
+            await m.reply(rendered)
             return
         special_rows = await all_rows(
             "SELECT keyword,answer FROM special_replies WHERE chat_id=? ORDER BY LENGTH(keyword) DESC",
@@ -805,7 +807,8 @@ async def text_handler(m: Message):
         lowered = text.casefold()
         for keyword, answer in special_rows:
             if keyword and keyword.casefold() in lowered:
-                await m.reply(html.escape(answer))
+                rendered = await render_reply_template(m.bot, chat_id, m.from_user, answer)
+                await m.reply(rendered)
                 return
 
 @router.my_chat_member()
