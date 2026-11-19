@@ -115,6 +115,53 @@ async def create_giveaway(m: Message):
     )
 
 
+
+@router.message(F.text == ".السحوبات")
+async def list_giveaways(m: Message):
+    rows = await all_rows(
+        "SELECT g.id,g.prize,g.winners_count,g.ends_at,COUNT(e.user_id) "
+        "FROM giveaways g LEFT JOIN giveaway_entries e ON e.giveaway_id=g.id "
+        "WHERE g.chat_id=? AND g.status='active' "
+        "GROUP BY g.id ORDER BY g.ends_at ASC LIMIT 20",
+        (m.chat.id,),
+    )
+    if not rows:
+        await m.reply("لا توجد سحوبات نشطة في هذه المجموعة.")
+        return
+    now = time.time()
+    lines = ["🎁 <b>السحوبات النشطة</b>"]
+    for giveaway_id, prize, winners, ends_at, entries in rows:
+        remaining = max(0, int((ends_at - now + 59) // 60))
+        lines.append(
+            f"#{giveaway_id} — {html.escape(prize)} | "
+            f"الفائزون: {winners} | المشاركون: {entries} | المتبقي: {remaining} د"
+        )
+    await m.reply("\\n".join(lines))
+
+
+@router.message(F.text.startswith(".الغاء السحب "))
+async def cancel_giveaway(m: Message):
+    if not m.from_user or await power(m.bot, m.chat.id, m.from_user.id) < ROLE_POWER["مدير"]:
+        await m.reply("إلغاء السحوبات للمدير والرتب الأعلى فقط.")
+        return
+    try:
+        giveaway_id = int((m.text or "").split(maxsplit=2)[2])
+        if giveaway_id < 1:
+            raise ValueError
+    except (ValueError, IndexError):
+        await m.reply("الصيغة: الغاء السحب رقم")
+        return
+    result = await execute(
+        "UPDATE giveaways SET status='cancelled' "
+        "WHERE id=? AND chat_id=? AND status='active'",
+        (giveaway_id, m.chat.id),
+    )
+    if result.rowcount:
+        await m.reply(f"تم إلغاء السحب #{giveaway_id}.")
+    else:
+        await m.reply("السحب غير موجود أو انتهى أو سبق إلغاؤه.")
+
+
 @router.callback_query(F.data.startswith("zn:join:"))
 async def join_giveaway(q: CallbackQuery):
     if not q.message or q.message.chat.type == "private" or not q.from_user or q.from_user.is_bot:
