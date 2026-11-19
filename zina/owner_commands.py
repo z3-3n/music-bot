@@ -3,11 +3,10 @@ import html
 from aiogram import Router, F
 from aiogram.types import Message
 
-from zina.db import execute, one, all_rows
+from zina.db import execute, all_rows
 from zina.roles import power, ROLE_POWER
 
 router = Router()
-
 OWNER_BASIC_POWER = ROLE_POWER["مالك اساسي"]
 
 
@@ -21,7 +20,7 @@ async def require_owner_basic(message: Message) -> bool:
     return True
 
 
-@router.message(F.text.regexp(r"^\\.اضف رد مميز(?:\\s|$)"))
+@router.message(F.text.regexp(r"^\.اضف رد مميز(?:\s|$)"))
 async def add_special_reply(message: Message):
     if not await require_owner_basic(message):
         return
@@ -41,7 +40,7 @@ async def add_special_reply(message: Message):
     await message.reply("✅ تم حفظ الرد المميز.")
 
 
-@router.message(F.text.regexp(r"^\\.مسح رد مميز(?:\\s|$)"))
+@router.message(F.text.regexp(r"^\.مسح رد مميز(?:\s|$)"))
 async def delete_special_reply(message: Message):
     if not await require_owner_basic(message):
         return
@@ -70,4 +69,4 @@ async def list_special_replies(message: Message):
         return
     lines = ["✨ <b>الردود المميزة</b>"]
     lines.extend(f"• <code>{html.escape(keyword)}</code> = {html.escape(answer[:180])}" for keyword, answer in rows[:50])
-    await message.reply("\\n".join(lines))
+    await message.reply("\n".join(lines))
