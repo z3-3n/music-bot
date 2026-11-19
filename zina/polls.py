@@ -6,6 +6,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, PollAnswer
 
 from zina.db import execute, one, all_rows
+from zina.roles import power, ROLE_POWER
 
 router = Router()
 
@@ -124,6 +125,46 @@ async def record_poll_answer(answer: PollAnswer):
         (poll[0], answer.poll_id, answer.user.id, answer.option_ids[0]),
     )
 
+
+
+@router.message(F.text.in_({".اغلاق التصويت", ".إنهاء التصويت", ".انهاء التصويت"}))
+async def close_poll(message: Message):
+    if not message.reply_to_message or not message.reply_to_message.poll:
+        await message.reply("استخدم الأمر بالرد على رسالة التصويت أو المسابقة.")
+        return
+    poll_id = message.reply_to_message.poll.id
+    record = await one(
+        "SELECT created_by FROM poll_registry WHERE poll_id=? AND chat_id=?",
+        (poll_id, message.chat.id),
+    )
+    if not record:
+        await message.reply("لا توجد بيانات محفوظة لهذا التصويت.")
+        return
+    actor_id = message.from_user.id if message.from_user else 0
+    is_creator = record[0] is not None and record[0] == actor_id
+    if not is_creator and await power(message.bot, message.chat.id, actor_id) < ROLE_POWER["مدير"]:
+        await message.reply("إنهاء التصويت متاح لمنشئه أو المدير والرتب الأعلى.")
+        return
+    try:
+        stopped = await message.bot.stop_poll(
+            chat_id=message.chat.id,
+            message_id=message.reply_to_message.message_id,
+        )
+    except TelegramAPIError:
+        await message.reply("تعذر إنهاء التصويت؛ ربما انتهى مسبقاً أو لا يملك البوت الصلاحية.")
+        return
+    counts = {index: option.voter_count for index, option in enumerate(stopped.options)}
+    total = sum(counts.values())
+    await message.reply(
+        format_poll_results(
+            stopped.question,
+            [option.text for option in stopped.options],
+            stopped.type,
+            stopped.correct_option_id,
+            counts,
+            total,
+        )
+    )
 
 @router.message(F.text == ".نتائج التصويت")
 async def poll_results(message: Message):
