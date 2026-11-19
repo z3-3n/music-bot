@@ -10,7 +10,7 @@ from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
 from zina.handlers import contains_link
 from zina.reply_templates import markdown_to_html
-from zina.roles import ROLE_POWER, can_unlock_command
+from zina.roles import ROLE_POWER, can_unlock_command, can_change_group_role
 
 
 class ZinaCoreTests(unittest.TestCase):
@@ -23,6 +23,15 @@ class ZinaCoreTests(unittest.TestCase):
                     self.assertEqual(ROLE_POWER[higher], ROLE_POWER[lower])
                 else:
                     self.assertGreater(ROLE_POWER[higher], ROLE_POWER[lower])
+
+    def test_original_group_creator_can_assign_and_manage_basic_rank(self):
+        self.assertTrue(can_change_group_role(800, 0, "اساسي", True, False))
+        self.assertTrue(can_change_group_role(800, 800, "مدير", True, True))
+        self.assertFalse(can_change_group_role(800, 800, "اساسي", True, True))
+
+    def test_non_creator_cannot_assign_basic_even_with_higher_power(self):
+        self.assertFalse(can_change_group_role(1100, 0, "اساسي", False, False))
+        self.assertFalse(can_change_group_role(800, 800, "مدير", False, True))
 
     def test_unlock_requires_locked_role_or_higher(self):
         self.assertTrue(can_unlock_command(ROLE_POWER["مالك المجموعة"], "مالك المجموعة"))
