@@ -1,0 +1,147 @@
+import json
+
+from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import Message, PollAnswer
+
+from zina.db import execute, one
+
+router = Router()
+
+
+def _parse_options(payload: str, minimum: int):
+    parts = [part.strip() for part in payload.split("|")]
+    if len(parts) < minimum + 1 or not parts[0]:
+        raise ValueError("أدخل السؤال والخيارات المطلوبة مفصولة بالرمز |.")
+    question = parts[0]
+    options = parts[1:]
+    if len(options) > 10 or any(not option for option in options):
+        raise ValueError("يجب إدخال من خيارين إلى 10 خيارات، دون ترك خيار فارغ.")
+    if len(question) > 300 or any(len(option) > 100 for option in options):
+        raise ValueError("الحد الأقصى للسؤال 300 حرف ولكل خيار 100 حرف.")
+    if len({option.casefold() for option in options}) != len(options):
+        raise ValueError("لا تكرر خيارات التصويت.")
+    return question, options
+
+
+def parse_poll_payload(payload: str):
+    return _parse_options(payload, 2)
+
+
+def parse_quiz_payload(payload: str):
+    return _parse_options(payload, 3)
+
+
+async def _publish_poll(message: Message, question: str, options: list[str], poll_type: str):
+    if message.chat.type not in ("group", "supergroup"):
+        await message.reply("هذه الميزة متاحة داخل المجموعات فقط.")
+        return
+    kwargs = {
+        "chat_id": message.chat.id,
+        "question": question,
+        "options": options,
+        "type": poll_type,
+        "is_anonymous": False,
+    }
+    correct_option_id = 0 if poll_type == "quiz" else None
+    if poll_type == "quiz":
+        kwargs.update(correct_option_id=correct_option_id, open_period=300)
+    try:
+        sent = await message.bot.send_poll(**kwargs)
+    except TelegramAPIError:
+        await message.reply("تعذر إنشاء التصويت. تحقق من صلاحيات البوت وحاول مجدداً.")
+        return
+    await execute(
+        "INSERT OR REPLACE INTO poll_registry"
+        "(poll_id,chat_id,message_id,question,options_json,poll_type,correct_option_id,created_by) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (
+            sent.poll.id,
+            message.chat.id,
+            sent.message_id,
+            question,
+            json.dumps(options, ensure_ascii=False),
+            poll_type,
+            correct_option_id,
+            message.from_user.id if message.from_user else None,
+        ),
+    )
+
+
+@router.message(F.text.startswith(".تصويت "))
+async def create_poll(message: Message):
+    try:
+        question, options = parse_poll_payload(message.text[len(".تصويت "):].strip())
+    except ValueError as error:
+        await message.reply(f"{error}\nالصيغة: تصويت السؤال | خيار 1 | خيار 2")
+        return
+    await _publish_poll(message, question, options, "regular")
+
+
+@router.message(F.text.startswith(".مسابقة "))
+async def create_quiz(message: Message):
+    try:
+        question, options = parse_quiz_payload(message.text[len(".مسابقة "):].strip())
+    except ValueError as error:
+        await message.reply(
+            f"{error}\nالصيغة: مسابقة السؤال | الإجابة الصحيحة | خيار خاطئ 1 | خيار خاطئ 2"
+        )
+        return
+    await _publish_poll(message, question, options, "quiz")
+
+
+@router.poll_answer()
+async def record_poll_answer(answer: PollAnswer):
+    if not answer.user or answer.user.is_bot:
+        return
+    poll = await one(
+        "SELECT chat_id FROM poll_registry WHERE poll_id=?",
+        (answer.poll_id,),
+    )
+    if not poll:
+        return
+    if not answer.option_ids:
+        await execute(
+            "DELETE FROM votes WHERE chat_id=? AND poll_id=? AND user_id=?",
+            (poll[0], answer.poll_id, answer.user.id),
+        )
+        return
+    # ZINA polls are single-choice; Telegram may send an empty list when a vote is withdrawn.
+    await execute(
+        "INSERT INTO votes(chat_id,poll_id,user_id,option_id) VALUES(?,?,?,?) "
+        "ON CONFLICT(chat_id,poll_id,user_id) DO UPDATE SET option_id=excluded.option_id",
+        (poll[0], answer.poll_id, answer.user.id, answer.option_ids[0]),
+    )
+
+
+@router.message(F.text == ".نتائج التصويت")
+async def poll_results(message: Message):
+    if not message.reply_to_message or not message.reply_to_message.poll:
+        await message.reply("استخدم الأمر بالرد على رسالة التصويت أو المسابقة.")
+        return
+    poll_id = message.reply_to_message.poll.id
+    record = await one(
+        "SELECT chat_id,question,options_json,poll_type,correct_option_id "
+        "FROM poll_registry WHERE poll_id=?",
+        (poll_id,),
+    )
+    if not record or record[0] != message.chat.id:
+        await message.reply("لا توجد بيانات محفوظة لهذا التصويت.")
+        return
+    rows = await one(
+        "SELECT COUNT(*) FROM votes WHERE chat_id=? AND poll_id=?",
+        (message.chat.id, poll_id),
+    )
+    counts = await __import__("zina.db", fromlist=["all_rows"]).all_rows(
+        "SELECT option_id,COUNT(*) FROM votes WHERE chat_id=? AND poll_id=? "
+        "GROUP BY option_id ORDER BY option_id",
+        (message.chat.id, poll_id),
+    )
+    tally = {int(option_id): int(count) for option_id, count in counts}
+    options = json.loads(record[2])
+    lines = [f"📊 <b>نتائج: {record[1]}</b>"]
+    for index, option in enumerate(options):
+        marker = " ✅" if record[3] == "quiz" and index == record[4] else ""
+        lines.append(f"{index + 1}. {option}{marker} — {tally.get(index, 0)} صوت")
+    lines.append(f"إجمالي المصوتين المسجلين: {rows[0]}")
+    await message.reply("\n".join(lines))
