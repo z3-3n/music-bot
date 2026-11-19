@@ -7,6 +7,7 @@ from aiogram.exceptions import TelegramAPIError
 from zina.db import execute, one, all_rows, ensure_group
 from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER, can_unlock_command
 from zina.config import OWNER_IDS
+from zina.bank import apply_points
 from zina.reply_templates import render_reply_template
 
 router = Router()
@@ -73,7 +74,7 @@ async def help_command(m: Message):
         "<b>الرتب:</b> بالرد على العضو: رفع اسم الرتبة / تنزيل اسم الرتبة\n"
         "<b>قفل الأوامر:</b> قفل امر ثم أرسل اسم الأمر واختر الرتبة، وفتح امر ثم أرسل اسم الأمر\n"
         "<b>الترفيه:</b> نكتة ، حقيقة ، تحدي ، لغز ، تصويت السؤال | خيار 1 | خيار 2\n"
-        "<b>النقاط والبنك:</b> نقاطي ، سمعتي ، رصيدي ، كشف حساب ، سجل البنك ، المتصدرين ، متصدرين البنك\n"        "<b>الألعاب:</b> الألعاب ، لغز ، رياضيات ، عواصم ، أعلام ، إنجليزي ، إيموجي ، دين ، عامة ، كلمات ، حروف ، المختلف ، العكس ، أمثلة ، الأسرع ، ترتيب ، تفكيك ، كتابة ، اسألني\n"
+        "<b>النقاط والبنك:</b> نقاطي ، سمعتي ، رصيدي ، كشف حساب ، سجل البنك ، متصدرين البنك ، تحويل (بالرد) ، مكافأتي ، اضف نقاط ، خصم نقاط\n"        "<b>الألعاب:</b> الألعاب ، لغز ، رياضيات ، عواصم ، أعلام ، إنجليزي ، إيموجي ، دين ، عامة ، كلمات ، حروف ، المختلف ، العكس ، أمثلة ، الأسرع ، ترتيب ، تفكيك ، كتابة ، اسألني\n"
         "<b>المجتمع:</b> بالرد على العضو: همس نص الرسالة ، مسابقة السؤال | الصحيح | خطأ 1 | خطأ 2 ، سحب الجائزة | الدقائق | عدد الفائزين\n"
         "<b>أوامر المالك الأساسي:</b> اضف رد مميز الكلمة = الرد، مسح رد مميز الكلمة، الردود المميزة.\n"
         "<b>الصوتيات:</b> الصوتيات ، اضف صوت الاسم ثم أرسل الملف، مسح صوت الاسم، مسح الصوتيات (للمالك الأساسي وما فوق)\n"
@@ -563,7 +564,7 @@ async def text_handler(m: Message):
         except TelegramAPIError:
             logging.info("Reaction %s is not available in chat %s", selected_emoji, chat_id)
         await execute("INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1", (chat_id,uid))
-        await execute("INSERT INTO points(chat_id,user_id,points) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+1", (chat_id,uid))
+        await apply_points(chat_id, uid, 1, "مشاركة برسالة", f"message:{chat_id}:{m.message_id}")
 
     if text == ".قفل امر" or text.startswith(".قفل امر "):
         if not m.from_user or await power(m.bot, chat_id, uid) < BASIC_POWER:
