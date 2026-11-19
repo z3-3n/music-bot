@@ -206,7 +206,7 @@ async def giveaway_worker(bot: Bot):
                     (giveaway_id,),
                 )
                 participants = [row[0] for row in entries]
-                winners = random.sample(participants, min(winners_count, len(participants)))
+                winners = random.SystemRandom().sample(participants, min(winners_count, len(participants)))
                 if winners:
                     winner_lines = [
                         f"• <a href=\"tg://user?id={user_id}\">الفائز {index}</a>"
@@ -226,6 +226,13 @@ async def giveaway_worker(bot: Bot):
                     await bot.send_message(chat_id, message)
                 except TelegramAPIError:
                     logging.exception("Could not publish giveaway result for %s", giveaway_id)
+                    # Keep it retryable instead of silently closing a giveaway
+                    # whose result was never delivered to the group.
+                    await execute(
+                        "UPDATE giveaways SET status='active' WHERE id=?",
+                        (giveaway_id,),
+                    )
+                    continue
                 await execute(
                     "UPDATE giveaways SET status='ended' WHERE id=?",
                     (giveaway_id,),
