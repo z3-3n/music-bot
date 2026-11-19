@@ -71,18 +71,3 @@ async def list_special_replies(message: Message):
     lines = ["✨ <b>الردود المميزة</b>"]
     lines.extend(f"• <code>{html.escape(keyword)}</code> = {html.escape(answer[:180])}" for keyword, answer in rows[:50])
     await message.reply("\\n".join(lines))
-
-
-@router.message(F.text)
-async def match_special_reply(message: Message):
-    if message.chat.type == "private" or not message.text or message.text.startswith((".", "/", "!")):
-        return
-    text = message.text.casefold()
-    rows = await all_rows(
-        "SELECT keyword,answer FROM special_replies WHERE chat_id=? ORDER BY LENGTH(keyword) DESC",
-        (message.chat.id,),
-    )
-    for keyword, answer in rows:
-        if keyword and keyword.casefold() in text:
-            await message.reply(html.escape(answer))
-            return
