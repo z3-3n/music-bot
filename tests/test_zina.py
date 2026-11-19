@@ -83,7 +83,8 @@ class ZinaCoreTests(unittest.TestCase):
             for table in (
                 "groups_cfg", "roles", "warns", "filters", "points", "stats",
                 "audit", "votes", "command_locks", "ai_settings",
-                "giveaways", "giveaway_entries", "command_aliases", "word_reactions",\n                "special_replies", "audios", "feature_settings",
+                "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
+                "special_replies", "audios", "feature_settings",
             ):
                 self.assertIn(table, tables)
         finally:
