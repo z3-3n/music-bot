@@ -234,3 +234,51 @@ async def record_added_members(m: Message):
             "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
             (m.chat.id, member.id, actor.id),
         )
+
+
+@router.message(F.text.in_({".ايدي", "ايدي"}))
+async def text_id_command(m: Message):
+    user = m.reply_to_message.from_user if m.reply_to_message and m.reply_to_message.from_user else m.from_user
+    if not user:
+        return
+    await m.reply(f"🆔 آيدي الحساب: <code>{user.id}</code>\\n🆔 آيدي المجموعة: <code>{m.chat.id}</code>")
+
+
+@router.message(F.text.in_({".المتفاعلين", "المتفاعلين"}))
+async def active_members_list(m: Message):
+    if m.chat.type == "private":
+        await m.reply("قائمة المتفاعلين متاحة داخل المجموعة.")
+        return
+    rows = await all_rows(
+        "SELECT user_id,messages FROM stats WHERE chat_id=? ORDER BY messages DESC LIMIT 100",
+        (m.chat.id,),
+    )
+    if not rows:
+        await m.reply("لا توجد تفاعلات مسجلة بعد.")
+        return
+    lines = ["👥 <b>الأعضاء المتفاعلون</b>"]
+    lines.extend(f"{i}. <a href=\\"tg://user?id={uid}\\">{uid}</a> — {count} رسالة" for i,(uid,count) in enumerate(rows,1))
+    await m.reply("\\n".join(lines))
+
+
+@router.message(F.text.in_({".الاختصارات", "الاختصارات"}))
+async def shortcuts_list(m: Message):
+    custom = await all_rows(
+        "SELECT alias,command FROM command_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE",
+        (m.chat.id,),
+    ) if m.chat.type != "private" else []
+    lines = [
+        "⚡ <b>اختصارات زينا</b>",
+        "مت — المتفاعلين",
+        "ا — ايدي",
+        "اا / افتاري / صورتي — افتار",
+        "ت / ث — تثبيت (بالرد على الرسالة)",
+        "ما — رفع مالك (بالرد على العضو)",
+        "اس — رفع مالك اساسي (بالرد على العضو)",
+        "",
+        "كت — كت تويت (سيُفعّل مع مرحلة التسلية والترفيه).",
+    ]
+    if custom:
+        lines.extend(["", "🧩 <b>اختصارات المجموعة المخصصة</b>"])
+        lines.extend(f"• {html.escape(alias)} ← {html.escape(command)}" for alias,command in custom[:50])
+    await m.reply("\\n".join(lines))
