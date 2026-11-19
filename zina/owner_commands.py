@@ -2,6 +2,7 @@ import html
 
 from aiogram import Router, F
 from aiogram.types import Message
+from aiogram.exceptions import TelegramAPIError
 
 from zina.db import execute, all_rows
 from zina.roles import power, ROLE_POWER
@@ -103,3 +104,89 @@ async def list_custom_aliases(message: Message):
     lines = ["🧩 <b>الأوامر المضافة</b>"]
     lines.extend(f"• {html.escape(alias)} ← {html.escape(command)}" for alias, command in rows[:50])
     await message.reply("\n".join(lines))
+
+
+@router.message(F.text.regexp(r"^\\.اضف رد(?:\\s|$)"))
+async def add_normal_reply(message: Message):
+    if not await require_owner_basic(message):
+        return
+    payload = (message.text or "").split(maxsplit=2)
+    if len(payload) < 3 or "=" not in payload[2]:
+        await message.reply("الصيغة: اضف رد الكلمة = الرد")
+        return
+    keyword, answer = (part.strip() for part in payload[2].split("=", 1))
+    if not keyword or not answer or len(keyword) > 80 or len(answer) > 1500:
+        await message.reply("تحقق من الكلمة والرد؛ الحد 80 حرفاً للكلمة و1500 للرد.")
+        return
+    await execute(
+        "INSERT INTO filters(chat_id,keyword,answer) VALUES(?,?,?) "
+        "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer",
+        (message.chat.id, keyword.casefold(), answer),
+    )
+    await message.reply("✅ تم حفظ الرد العادي.")
+
+
+@router.message(F.text.regexp(r"^\\.(حذف رد|مسح رد)(?:\\s|$)"))
+async def delete_normal_reply(message: Message):
+    if not await require_owner_basic(message):
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 3 or not parts[2].strip():
+        await message.reply("الصيغة: حذف رد الكلمة")
+        return
+    cur = await execute(
+        "DELETE FROM filters WHERE chat_id=? AND keyword=?",
+        (message.chat.id, parts[2].strip().casefold()),
+    )
+    await message.reply("🗑 تم حذف الرد." if cur.rowcount else "لم أجد رداً بهذه الكلمة.")
+
+
+@router.message(F.text.in_({".الردود", "الردود"}))
+async def list_normal_replies(message: Message):
+    if message.chat.type == "private":
+        await message.reply("قائمة الردود تظهر داخل المجموعة.")
+        return
+    rows = await all_rows(
+        "SELECT keyword,answer FROM filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
+        (message.chat.id,),
+    )
+    if not rows:
+        await message.reply("لا توجد ردود عادية محفوظة.")
+        return
+    lines = ["💬 <b>الردود العادية</b>"]
+    lines.extend(f"• <code>{html.escape(k)}</code> = {html.escape(a[:160])}" for k, a in rows[:50])
+    await message.reply("\\n".join(lines))
+
+
+@router.message(F.text.regexp(r"^\\.(امسح|مسح)(?:\\s+(\\d+))?$"))
+async def purge_messages(message: Message):
+    if not await require_owner_basic(message):
+        return
+    match = __import__("re").match(r"^\\.(?:امسح|مسح)(?:\\s+(\\d+))?$", (message.text or "").strip())
+    if not match:
+        return
+    count = int(match.group(1) or 1)
+    if not 1 <= count <= 100:
+        await message.reply("العدد المسموح من 1 إلى 100 رسالة.")
+        return
+    if not message.reply_to_message and count == 1:
+        await message.reply("استخدم الأمر بالرد على الرسالة المراد حذفها، أو اكتب: مسح 20")
+        return
+    ids = [message.message_id]
+    if message.reply_to_message:
+        ids.append(message.reply_to_message.message_id)
+    else:
+        ids.extend(range(max(1, message.message_id-count), message.message_id))
+    deleted = 0
+    for start in range(0, len(ids), 100):
+        try:
+            await message.bot.delete_messages(message.chat.id, ids[start:start+100])
+            deleted += len(ids[start:start+100])
+        except TelegramAPIError:
+            for mid in ids[start:start+100]:
+                try:
+                    await message.bot.delete_message(message.chat.id, mid)
+                    deleted += 1
+                except TelegramAPIError:
+                    pass
+    # No confirmation message: keep the cleanup clean.
