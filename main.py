@@ -24,7 +24,7 @@ from zina.owner_commands import router as owner_router
 from zina.bank import router as bank_router
 from zina.games import router as games_router
 from zina.developers import router as developers_router
-from zina.contests import router as contests_router, init_contests_db
+from zina.contests import router as contests_router, init_contests_db, restore_contest_timers
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
@@ -35,6 +35,7 @@ async def main():
     await init_db()
     await init_contests_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    await restore_contest_timers(bot)
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
     dp.message.middleware(CommandLockMiddleware())
