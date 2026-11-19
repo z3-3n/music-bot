@@ -65,7 +65,7 @@ async def start(m: Message):
 async def help_command(m: Message):
     await m.answer(
         "🖤 <b>قائمة أوامر زينا | ZEENA</b>\n\n"
-        "<b>الأساسيات:</b> /start ، /help ، /id ، /settings ، /panel ، /stats\n"
+        "<b>الأساسيات:</b> /start ، /help ، /id ، /settings ، /panel ، /stats ، /shortcuts\n"
         "<b>الإدارة:</b> حظر ، فك حظر ، طرد ، كتم ، فك كتم ، تحذير ، مسح ، تثبيت\n"
         "<b>الحماية:</b> ترحيب تشغيل/ايقاف ، منع الروابط تشغيل/ايقاف ، منع التكرار تشغيل/ايقاف\n"
         "<b>القوانين والردود:</b> قوانين ، اضف قوانين النص ، اضف رد الكلمة = الرد ، حذف رد الكلمة\n"
