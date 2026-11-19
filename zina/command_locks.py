@@ -43,6 +43,11 @@ class CommandTextMiddleware(BaseMiddleware):
                 "last_name=excluded.last_name,last_seen_chat=excluded.last_seen_chat,updated_at=CURRENT_TIMESTAMP",
                 (event.from_user.id,event.from_user.username,event.from_user.first_name,event.from_user.last_name,event.chat.id),
             )
+            await execute(
+                "INSERT INTO user_group_directory(chat_id,user_id,username) VALUES(?,?,?) "
+                "ON CONFLICT(chat_id,user_id) DO UPDATE SET username=excluded.username,updated_at=CURRENT_TIMESTAMP",
+                (event.chat.id,event.from_user.id,event.from_user.username),
+            )
         if not event.text or event.chat.type == "private":
             return await handler(event, data)
         text = event.text.strip()
