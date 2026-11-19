@@ -5,7 +5,7 @@ import aiosqlite
 from zina.bank import apply_points_in_transaction
 
 from zina.db import SCHEMA
-from zina.games import normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES, format_game_prompt
+from zina.games import normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES, format_game_prompt, SAFE_ENTERTAINMENT
 
 
 
@@ -77,6 +77,10 @@ class SharedBankAndGamesTests(unittest.TestCase):
         self.assertIn("\\n", prompt)
         self.assertNotIn("\\\\n", prompt)
         self.assertIn("&lt;اختبار&gt;", prompt)
+
+    def test_safe_entertainment_commands_are_registered(self):
+        self.assertTrue({".روليت", ".أحكام", ".عقاب", ".كت تويت", ".زووم"}.issubset(SAFE_ENTERTAINMENT))
+        self.assertTrue(all(SAFE_ENTERTAINMENT.values()))
 
     def test_initial_game_catalog_and_aliases(self):
         self.assertGreaterEqual(len(GAME_PACK), 10)
