@@ -498,11 +498,22 @@ async def _publish_next_locked(bot,session_id):
         keyboard=_kb(rows)
     else:
         keyboard=None
-    sent_message=await bot.send_message(chat_id,
-        f"🏆 <b>المسابقة — السؤال {qno}</b>\n\n{html.escape(text)}\n\n"+
-        "\n".join(f"{LETTERS[i]} ) {html.escape(display[i])}" for i in range(4))+
-        (f"\n\n⏱ الوقت: {draft[1]} ثانية" if draft[1] else "\n\n🔢 أرسل رقم الإجابة الصحيحة (1–4)."),
-        reply_markup=keyboard)
+    try:
+        sent_message=await bot.send_message(chat_id,
+            f"🏆 <b>المسابقة — السؤال {qno}</b>\n\n{html.escape(text)}\n\n"+
+            "\n".join(f"{LETTERS[i]} ) {html.escape(display[i])}" for i in range(4))+
+            (f"\n\n⏱ الوقت: {draft[1]} ثانية" if draft[1] else "\n\n🔢 أرسل رقم الإجابة الصحيحة (1–4)."),
+            reply_markup=keyboard)
+    except TelegramAPIError:
+        # Roll back the reservation so the controller can retry this same question.
+        await execute("UPDATE contest_questions SET sent=0 WHERE draft_id=? AND question_no=? AND sent=1",
+            (draft_id,qno))
+        await execute("UPDATE contest_sessions SET current_no=? WHERE id=? AND current_no=?",
+            (current_no,session_id,qno))
+        await execute("DELETE FROM contest_question_orders WHERE session_id=? AND question_no=?",
+            (session_id,qno))
+        log.exception("Could not publish contest question %s for session %s",qno,session_id)
+        return False
     await execute("UPDATE contest_sessions SET question_message_id=? WHERE id=?",(sent_message.message_id,session_id))
     if draft[1]:
         _schedule_question_timeout(bot,session_id,qno,draft[1])
