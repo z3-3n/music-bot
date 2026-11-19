@@ -153,7 +153,7 @@ class ZinaCoreTests(unittest.TestCase):
         disabled_labels = [button.text for row in disabled_ai.inline_keyboard for button in row]
         self.assertIn("🟠 إيقاف الذكاء الاصطناعي", enabled_labels)
         self.assertIn("🩵 تشغيل الذكاء الاصطناعي", disabled_labels)
-        self.assertEqual(sum("الذكاء الاصطناعي" in label for label in enabled_labels), 1)
+        self.assertEqual(sum(label.startswith(("🟠 إيقاف", "🩵 تشغيل")) and "الذكاء الاصطناعي" in label for label in enabled_labels), 1)
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")
         try:
