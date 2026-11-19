@@ -257,6 +257,28 @@ async def clear_interaction_counts(message: Message):
     await message.reply(f"🧹 تم تصفير سجل تفاعل الرسائل لهذه المجموعة. السجلات المحذوفة: {cur.rowcount}. لم تُمسح النقاط أو بيانات المجموعات الأخرى.")
 
 
+
+@router.message(F.text == ".مسح الميديا")
+async def delete_replied_media(message: Message):
+    if not await require_owner_basic(message):
+        return
+    target = message.reply_to_message
+    if not target:
+        await message.reply("استخدم «مسح الميديا» بالرد على صورة أو فيديو أو ملف أو رسالة صوتية.")
+        return
+    is_media = bool(
+        target.photo or target.video or target.animation or target.document
+        or target.audio or target.voice or target.video_note or target.sticker
+    )
+    if not is_media:
+        await message.reply("الرسالة التي رددت عليها لا تحتوي على وسائط.")
+        return
+    try:
+        await message.bot.delete_messages(message.chat.id, [message.message_id, target.message_id])
+    except TelegramAPIError:
+        await message.reply("تعذر حذف الوسائط. تأكد من صلاحية زينا في حذف الرسائل وأن الرسالة قابلة للحذف.")
+
+
 CLEARABLE_LISTS = {
     "المالكين الأساسيين": ("roles", "role", "مالك اساسي"),
     "المالكين": ("roles", "role", "مالك"),
