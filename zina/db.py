@@ -1,3 +1,4 @@
+import os
 import aiosqlite
 from zina.config import DB_PATH
 
@@ -136,6 +137,11 @@ CREATE INDEX IF NOT EXISTS idx_game_sessions_chat_status
 """
 
 async def init_db():
+    # Persistent-volume mount points may not exist until the service starts.
+    # Create the parent directory before SQLite attempts to open the database.
+    if DB_PATH != ":memory:":
+        parent = os.path.dirname(os.path.abspath(DB_PATH))
+        os.makedirs(parent, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript(SCHEMA)
         await db.commit()
