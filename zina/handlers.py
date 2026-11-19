@@ -403,7 +403,7 @@ async def text_handler(m: Message):
             pending_lock_role.pop((chat_id, uid), None)
             await m.reply("هذا الإجراء لمالك المجموعة والأساسي وما فوق.")
             return
-        role_options = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
+        role_options = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء"]
         choice = text.strip()
         try:
             index = int(choice) - 1
@@ -411,7 +411,7 @@ async def text_handler(m: Message):
         except ValueError:
             role_name = next((r for r in role_options if choice.casefold() == r.casefold()), None)
         if not role_name:
-            await m.reply("أرسل رقم الرتبة من 1 إلى 7.")
+            await m.reply("أرسل رقم الرتبة من 1 إلى 8.")
             return
         if await power(m.bot, chat_id, uid) < ROLE_POWER[role_name]:
             await m.reply("لا يمكنك تخصيص الأمر لرتبة أعلى من رتبتك.")
@@ -567,7 +567,7 @@ async def text_handler(m: Message):
         await m.reply(
             f"• حسناً عزيزي، اختر نوع الرتبه للأمر ({html.escape(command_name)}):\n\n"
             "1- مالك المجموعة\n2- مالك اساسي\n3- مالك\n4- منشئ\n"
-            "5- مدير\n6- ادمن\n7- مميز\n\n"
+            "5- مدير\n6- ادمن\n7- مميز\n8- استثناء\n\n"
             "سيتم السماح للرتبة المختارة وما فوقها فقط. أرسل رقم الرتبة."
         )
         return
