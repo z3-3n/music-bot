@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from zina.command_locks import normalize_command
 from zina.owner_commands import CLEARABLE_LISTS, NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN, parse_active_members_limit, parse_purge_default_count
 from zina.community import parse_giveaway_payload
-from zina.polls import parse_quiz_payload
+from zina.polls import parse_quiz_payload, parse_poll_payload
 from zina.db import SCHEMA
-from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
+from zina.extra import AI_TOGGLE_PATTERN
 from zina.handlers import contains_link
 from zina.reply_templates import markdown_to_html
 from zina.roles import ROLE_POWER, can_unlock_command, can_change_group_role
