@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from zina.command_locks import normalize_command
-from zina.owner_commands import CLEARABLE_LISTS, NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN, parse_active_members_limit
+from zina.owner_commands import CLEARABLE_LISTS, NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN, parse_active_members_limit, parse_purge_default_count
 from zina.community import parse_giveaway_payload, parse_quiz_payload
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
@@ -48,6 +48,16 @@ class ZinaCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_active_members_limit(".ضع عدد المتفاعلين كثير")
 
+    def test_purge_default_count_validation(self):
+        self.assertEqual(parse_purge_default_count(".ضع عدد المسح 20"), 20)
+        self.assertEqual(parse_purge_default_count(".ضع عدد المسح 1"), 1)
+        self.assertEqual(parse_purge_default_count(".ضع عدد المسح 100"), 100)
+        for value in (0, 101, -1):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    parse_purge_default_count(f".ضع عدد المسح {value}")
+        with self.assertRaises(ValueError):
+            parse_purge_default_count(".ضع عدد المسح كثير")
     def test_owner_reply_and_purge_command_patterns(self):
         import re
         self.assertIsNotNone(re.match(NORMAL_REPLY_ADD_PATTERN, ".اضف رد مرحبا = أهلاً"))
