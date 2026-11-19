@@ -30,7 +30,8 @@ def parse_poll_payload(payload: str):
 
 
 def parse_quiz_payload(payload: str):
-    return _parse_options(payload, 3)
+    # Telegram quiz polls support two or more answer options.
+    return _parse_options(payload, 2)
 
 
 def format_poll_results(question, options, poll_type, correct_option_id, tally, total):
