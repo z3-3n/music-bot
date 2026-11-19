@@ -162,6 +162,59 @@ async def list_normal_replies(message: Message):
     await message.reply("\n".join(lines))
 
 
+
+@router.message(F.text.regexp(r"^\\.اضف رد ماركداون(?:\\s|$)"))
+async def add_markdown_reply(message: Message):
+    if not await require_owner_basic(message):
+        return
+    payload = (message.text or "").split(maxsplit=3)
+    if len(payload) < 4 or "=" not in payload[3]:
+        await message.reply("الصيغة: اضف رد ماركداون الكلمة = النص")
+        return
+    keyword, answer = (part.strip() for part in payload[3].split("=", 1))
+    if not keyword or not answer or len(keyword) > 80 or len(answer) > 1500:
+        await message.reply("تحقق من الكلمة والنص؛ الحد 80 حرفاً للكلمة و1500 للنص.")
+        return
+    await execute(
+        "INSERT INTO markdown_replies(chat_id,keyword,answer,created_by) VALUES(?,?,?,?) "
+        "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,created_by=excluded.created_by",
+        (message.chat.id, keyword.casefold(), answer, message.from_user.id),
+    )
+    await message.reply("✅ تم حفظ رد الماركداون.")
+
+
+@router.message(F.text.regexp(r"^\\.مسح رد ماركداون(?:\\s|$)"))
+async def delete_markdown_reply(message: Message):
+    if not await require_owner_basic(message):
+        return
+    parts = (message.text or "").split(maxsplit=3)
+    if len(parts) < 4 or not parts[3].strip():
+        await message.reply("الصيغة: مسح رد ماركداون الكلمة")
+        return
+    cur = await execute(
+        "DELETE FROM markdown_replies WHERE chat_id=? AND keyword=?",
+        (message.chat.id, parts[3].strip().casefold()),
+    )
+    await message.reply("🗑 تم حذف رد الماركداون." if cur.rowcount else "لم أجد رداً بهذا الاسم.")
+
+
+@router.message(F.text.in_({".ردود الماركداون", "ردود الماركداون"}))
+async def list_markdown_replies(message: Message):
+    if message.chat.type == "private":
+        await message.reply("قائمة ردود الماركداون تظهر داخل المجموعة.")
+        return
+    rows = await all_rows(
+        "SELECT keyword,answer FROM markdown_replies WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
+        (message.chat.id,),
+    )
+    if not rows:
+        await message.reply("لا توجد ردود ماركداون محفوظة.")
+        return
+    lines = ["📝 <b>ردود الماركداون</b>"]
+    lines.extend(f"• <code>{html.escape(k)}</code> = {html.escape(a[:160])}" for k, a in rows[:50])
+    await message.reply("\\n".join(lines))
+
+
 @router.message(F.text.regexp(PURGE_PATTERN))
 async def purge_messages(message: Message):
     if not await require_owner_basic(message):
