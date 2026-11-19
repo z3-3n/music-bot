@@ -44,6 +44,13 @@ async def require_moderator(m):
         return False
     return True
 
+
+async def require_owner_basic(m):
+    if not m.from_user or m.chat.type == "private" or await power(m.bot, m.chat.id, m.from_user.id) < ROLE_POWER["مالك اساسي"]:
+        await m.reply("هذا الأمر للمالك الأساسي والرتب الأعلى فقط.")
+        return False
+    return True
+
 @router.message(Command("start"))
 async def start(m: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -589,7 +596,7 @@ async def text_handler(m: Message):
         return
 
     if text == ".اضف امر":
-        if not await require_admin(m):
+        if not await require_owner_basic(m):
             return
         pending_custom_command[(chat_id, uid)] = ("old", "", time.monotonic() + 300)
         await m.reply("أرسل الأمر القديم الذي تريد إنشاء اسم بديل له.")
@@ -769,7 +776,7 @@ async def text_handler(m: Message):
         await m.reply("\n".join(lines))
         return
     if text.startswith(".اضف رد "):
-        if not await require_admin(m):
+        if not await require_owner_basic(m):
             return
         payload = after(text, ".اضف رد ")
         if "=" not in payload:
@@ -783,7 +790,7 @@ async def text_handler(m: Message):
         await m.reply("تم حفظ الرد.")
         return
     if text.startswith(".حذف رد "):
-        if not await require_admin(m):
+        if not await require_owner_basic(m):
             return
         await execute("DELETE FROM filters WHERE chat_id=? AND keyword=?", (chat_id,after(text, ".حذف رد ").lower()))
         await m.reply("تم حذف الرد إن كان موجوداً.")
