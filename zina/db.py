@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS feature_settings(
  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(chat_id,feature)
 );
+CREATE TABLE IF NOT EXISTS contact_additions(
+ chat_id INTEGER NOT NULL,
+ added_user_id INTEGER NOT NULL,
+ added_by INTEGER NOT NULL,
+ added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,added_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_contact_additions_actor ON contact_additions(chat_id,added_by);
 CREATE TABLE IF NOT EXISTS user_group_directory(
  chat_id INTEGER NOT NULL,
  user_id INTEGER NOT NULL,
