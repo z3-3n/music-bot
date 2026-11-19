@@ -202,3 +202,35 @@ async def member_avatar(m: Message):
         await m.answer_photo(file_id, caption=caption)
     except Exception:
         await m.reply("تعذر جلب صورة الملف الشخصي لهذا الحساب.")
+
+
+@router.message(F.text.in_({".جهاتي", "جهاتي"}))
+async def my_contacts(m: Message):
+    if m.chat.type == "private" or not m.from_user:
+        await m.reply("هذا الأمر متاح داخل المجموعة.")
+        return
+    row = await one(
+        "SELECT COUNT(*) FROM contact_additions WHERE chat_id=? AND added_by=?",
+        (m.chat.id, m.from_user.id),
+    )
+    count = row[0] if row else 0
+    await m.reply(
+        f"👥 <b>جهاتي</b>\\n"
+        f"عدد الأعضاء الذين أضفتهم إلى هذه المجموعة: <b>{count}</b>"
+    )
+
+
+@router.message(F.new_chat_members)
+async def record_added_members(m: Message):
+    # Attribute additions only when another member performed the add action.
+    # Joining via one's own invite link/self-join is not counted as an addition.
+    actor = m.from_user
+    if not actor or actor.is_bot or m.chat.type == "private":
+        return
+    for member in (m.new_chat_members or []):
+        if member.is_bot or member.id == actor.id:
+            continue
+        await execute(
+            "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
+            (m.chat.id, member.id, actor.id),
+        )
