@@ -24,12 +24,13 @@ ROLE_ALIASES = {
     "المستثنين": ("استثناء",),
 }
 
-@router.message(F.text.in_(set(ROLE_ALIASES)))
+@router.message(F.text.in_(set(ROLE_ALIASES) | {f".{name}" for name in ROLE_ALIASES}))
 async def role_list(m: Message):
     if m.chat.type == "private":
         await m.reply("قوائم الرتب تظهر داخل المجموعة.")
         return
-    names = ROLE_ALIASES[m.text.strip()]
+    command_name = (m.text or "").strip().lstrip(".")
+    names = ROLE_ALIASES[command_name]
     placeholders = ",".join("?" for _ in names)
     rows = await all_rows(
         f"SELECT user_id, role FROM roles WHERE chat_id=? AND role IN ({placeholders})",
