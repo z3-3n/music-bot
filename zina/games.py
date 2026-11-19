@@ -113,6 +113,11 @@ GAME_ALIASES = {
 }
 
 
+def format_game_prompt(game_name: str, question: str, reward: int, duration_label: str) -> str:
+    return (f"🎮 <b>لعبة {html.escape(game_name)}</b>\\n{html.escape(question)}\\n"
+            f"🏆 الجائزة: {reward} نقاط\\n⏳ الوقت: {duration_label}\\nأرسل الإجابة برسالة عادية.")
+
+
 def normalize_answer(value: str) -> str:
     value = (value or "").strip().casefold()
     value = re.sub(r"[\u064b-\u065f\u0670ـ]", "", value)
@@ -178,11 +183,14 @@ async def start_game(m: Message, game_name: str):
     except aiosqlite.IntegrityError:
         await m.answer("هناك لعبة نشطة حالياً في هذه المجموعة. أكملوا السؤال الحالي أولاً.")
         return
-    await m.answer(
-        f"🎮 <b>لعبة {canonical}</b>\\n{question}\\n"
-        f"🏆 الجائزة: {REWARD_POINTS} نقاط\\n"
-        f"⏳ الوقت: {duration_label}\\nأرسل الإجابة برسالة عادية."
-    )
+    await m.answer(format_game_prompt(canonical, question, REWARD_POINTS, duration_label))
+
+
+@router.message(F.text.in_({".الألعاب", ".العاب", ".قائمة الألعاب"}))
+async def games_list_command(m: Message):
+    names = "، ".join(GAME_PACK.keys())
+    aliases = "، ".join(f"{alias} ← {target}" for alias, target in GAME_ALIASES.items())
+    await m.answer(f"🎮 <b>ألعاب زينا</b>\\n{html.escape(names)}\\n<b>اختصارات:</b> {html.escape(aliases)}\\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.")
 
 
 @router.message(F.text.regexp(
