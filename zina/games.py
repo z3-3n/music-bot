@@ -114,8 +114,8 @@ GAME_ALIASES = {
 
 
 def format_game_prompt(game_name: str, question: str, reward: int, duration_label: str) -> str:
-    return (f"🎮 <b>لعبة {html.escape(game_name)}</b>\\n{html.escape(question)}\\n"
-            f"🏆 الجائزة: {reward} نقاط\\n⏳ الوقت: {duration_label}\\nأرسل الإجابة برسالة عادية.")
+    return (f"🎮 <b>لعبة {html.escape(game_name)}</b>\n{html.escape(question)}\n"
+            f"🏆 الجائزة: {reward} نقاط\n⏳ الوقت: {duration_label}\nأرسل الإجابة برسالة عادية.")
 
 
 def normalize_answer(value: str) -> str:
@@ -190,7 +190,7 @@ async def start_game(m: Message, game_name: str):
 async def games_list_command(m: Message):
     names = "، ".join(GAME_PACK.keys())
     aliases = "، ".join(f"{alias} ← {target}" for alias, target in GAME_ALIASES.items())
-    await m.answer(f"🎮 <b>ألعاب زينا</b>\\n{html.escape(names)}\\n<b>اختصارات:</b> {html.escape(aliases)}\\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.")
+    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.")
 
 
 @router.message(F.text.regexp(
@@ -242,6 +242,6 @@ async def game_answer_handler(m: Message):
         )
         await db.commit()
     await m.reply(
-        f"🎉 إجابة صحيحة! الفائز: <a href=\"tg://user?id={m.from_user.id}\">{html.escape(m.from_user.full_name)}</a>\\n"
+        f"🎉 إجابة صحيحة! الفائز: <a href=\"tg://user?id={m.from_user.id}\">{html.escape(m.from_user.full_name)}</a>\n"
         f"أضيف إلى رصيدك {int(session['reward'])} نقاط في بنك زينا."
     )
