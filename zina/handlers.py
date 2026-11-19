@@ -121,8 +121,8 @@ def settings_keyboard(cfg):
         [InlineKeyboardButton(text="⭐ إعدادات النقاط",callback_data="zina:points")],
         [InlineKeyboardButton(text="🔒 إعدادات قفل الأوامر",callback_data="zina:locks")],
         [InlineKeyboardButton(text="📊 إعدادات الإحصائيات",callback_data="zina:stats")],
-        [InlineKeyboardButton(text=state("الترحيب",cfg[0]),callback_data="zina:toggle:welcome"),
-         InlineKeyboardButton(text=state("منع التكرار",cfg[1]),callback_data="zina:toggle:antiflood")],
+        [InlineKeyboardButton(text=state("الترحيب",cfg[0]),callback_data="zina:toggle:welcome")],
+        [InlineKeyboardButton(text=state("منع التكرار",cfg[1]),callback_data="zina:toggle:antiflood")],
         [InlineKeyboardButton(text=state("منع الروابط",cfg[2]),callback_data="zina:toggle:anti_links")],
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
