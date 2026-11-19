@@ -5,7 +5,7 @@ from aiogram.filters import Command
 from aiogram.types import Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatPermissions
 from aiogram.exceptions import TelegramAPIError
 from zina.db import execute, one, all_rows, ensure_group
-from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER
+from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER, can_unlock_command
 from zina.config import OWNER_IDS
 from zina.reply_templates import render_reply_template
 
@@ -590,8 +590,24 @@ async def text_handler(m: Message):
         if not command_name:
             await m.reply("اكتب: فتح امر ثم اسم الأمر.")
             return
-        cur = await execute("DELETE FROM command_locks WHERE chat_id=? AND command=?", (chat_id, command_name))
-        await m.reply("تم فتح الأمر للجميع." if cur.rowcount else "هذا الأمر غير مقفل.")
+        lock = await one(
+            "SELECT min_role FROM command_locks WHERE chat_id=? AND command=?",
+            (chat_id, command_name),
+        )
+        if not lock:
+            await m.reply("هذا الأمر غير مقفل.")
+            return
+        actor_power = await power(m.bot, chat_id, uid)
+        if not can_unlock_command(actor_power, lock[0]):
+            await m.reply(
+                f"لا يمكنك فتح هذا الأمر؛ فتحه يتطلب رتبة <b>{html.escape(lock[0])}</b> أو رتبة أعلى."
+            )
+            return
+        await execute(
+            "DELETE FROM command_locks WHERE chat_id=? AND command=?",
+            (chat_id, command_name),
+        )
+        await m.reply("تم فتح الأمر للجميع.")
         return
 
     if text == ".اضف امر":
