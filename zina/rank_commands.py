@@ -1,0 +1,161 @@
+import html
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from aiogram import Router, F
+from aiogram.types import Message
+
+from zina.db import all_rows, one
+from zina.roles import ROLE_NAMES, ROLE_POWER, power, get_role
+
+router = Router()
+YEMEN_TZ = ZoneInfo("Asia/Aden")
+
+ROLE_ALIASES = {
+    "الأساسيين": ("اساسي", "أساسي"),
+    "الأساسي": ("اساسي", "أساسي"),
+    "المالك الأساسيين": ("مالك اساسي",),
+    "المالكين الأساسيين": ("مالك اساسي",),
+    "المالكين": ("مالك",),
+    "المدراء": ("مدير",),
+    "الأدمنية": ("ادمن",),
+    "الادمنية": ("ادمن",),
+    "المميزين": ("مميز",),
+    "المستثنين": ("استثناء",),
+}
+
+@router.message(F.text.in_(set(ROLE_ALIASES)))
+async def role_list(m: Message):
+    if m.chat.type == "private":
+        await m.reply("قوائم الرتب تظهر داخل المجموعة.")
+        return
+    names = ROLE_ALIASES[m.text.strip()]
+    placeholders = ",".join("?" for _ in names)
+    rows = await all_rows(
+        f"SELECT user_id, role FROM roles WHERE chat_id=? AND role IN ({placeholders})",
+        (m.chat.id, *names),
+    )
+    rows.sort(key=lambda row: row[0])
+    title = html.escape(m.text.strip())
+    lines = [f"👑 <b>{title} في المجموعة</b>"]
+    for index, (user_id, role) in enumerate(rows, 1):
+        lines.append(f"{index}. <a href=\"tg://user?id={user_id}\">{user_id}</a> — {html.escape(role)}")
+    if not rows:
+        lines.append("لا يوجد أعضاء بهذه الرتبة حالياً.")
+    await m.reply("\n".join(lines))
+
+@router.message(F.text.in_({".رتبتي", "رتبتي", ".صلاحياتي", "صلاحياتي"}))
+async def my_rank(m: Message):
+    if not m.from_user:
+        return
+    role = await get_role(m.chat.id, m.from_user.id) if m.chat.type != "private" else None
+    current = await power(m.bot, m.chat.id, m.from_user.id) if m.chat.type != "private" else 0
+    if m.chat.type != "private":
+        try:
+            member = await m.bot.get_chat_member(m.chat.id, m.from_user.id)
+            if member.status == "creator":
+                role_label = "مالك المجموعة (من تيليجرام)"
+            elif role:
+                role_label = role
+            elif member.status == "administrator":
+                role_label = "مدير (مشرف تيليجرام)"
+            else:
+                role_label = "عضو"
+        except Exception:
+            role_label = role or "عضو"
+    else:
+        role_label = "لا توجد رتبة مجموعة في الخاص"
+    await m.reply(f"👤 {html.escape(m.from_user.full_name)}\n🆔 <code>{m.from_user.id}</code>\n👑 الرتبة: <b>{html.escape(role_label)}</b>\n⚖️ مستوى الصلاحية: <code>{current}</code>")
+
+@router.message(F.text.in_({".تعديلاتي", "تعديلاتي"}))
+async def my_changes(m: Message):
+    if not m.from_user or m.chat.type == "private":
+        await m.reply("هذا الأمر متاح داخل المجموعة.")
+        return
+    rows = await all_rows(
+        "SELECT action,target,created_at FROM audit WHERE chat_id=? AND actor=? ORDER BY id DESC LIMIT 10",
+        (m.chat.id, m.from_user.id),
+    )
+    if not rows:
+        await m.reply("لا توجد تعديلات إدارية مسجلة باسمك في هذه المجموعة.")
+        return
+    lines = ["🧾 <b>آخر تعديلاتك الإدارية</b>"]
+    for action, target, created_at in rows:
+        lines.append(f"• {html.escape(action)} — <code>{target}</code> — {html.escape(str(created_at))}")
+    await m.reply("\n".join(lines))
+
+@router.message(F.text.in_({".الساعة", "الساعة", ".الوقت", "الوقت", ".التاريخ", "التاريخ"}))
+async def yemen_time(m: Message):
+    now = datetime.now(YEMEN_TZ)
+    if "التاريخ" in (m.text or ""):
+        value = now.strftime("%Y-%m-%d")
+        label = "تاريخ اليوم"
+    else:
+        value = now.strftime("%H:%M:%S")
+        label = "الوقت بتوقيت اليمن"
+    await m.reply(f"🕒 {label}: <b>{value}</b>")
+
+@router.message(F.text.in_({".اسمي", "اسمي", ".لقبي", "لقبي"}))
+async def my_name(m: Message):
+    if not m.from_user:
+        return
+    user = m.from_user
+    if "لقبي" in (m.text or ""):
+        value = user.last_name or "لا يوجد لقب مسجل"
+        label = "اللقب"
+    else:
+        value = user.first_name or "غير معروف"
+        label = "الاسم"
+    await m.reply(f"👤 {label}: <b>{html.escape(value)}</b>")
+
+@router.message(F.text.startswith((".كشف", "كشف")))
+async def inspect_member(m: Message):
+    if m.chat.type == "private":
+        await m.reply("استخدم كشف داخل المجموعة بالرد على العضو أو بكتابة آيديه.")
+        return
+    target_id = None
+    target_user = None
+    if m.reply_to_message and m.reply_to_message.from_user:
+        target_user = m.reply_to_message.from_user
+        target_id = target_user.id
+    else:
+        parts = (m.text or "").split(maxsplit=1)
+        if len(parts) == 2:
+            raw = parts[1].strip().lstrip("@")
+            if raw.isdigit():
+                target_id = int(raw)
+            else:
+                try:
+                    target = await m.bot.get_chat("@" + raw)
+                    target_id = target.id
+                    target_user = target
+                except Exception:
+                    pass
+    if not target_id:
+        await m.reply("الصيغة: كشف بالرد على العضو، أو كشف آيدي/يوزر.")
+        return
+    try:
+        member = await m.bot.get_chat_member(m.chat.id, target_id)
+    except Exception:
+        await m.reply("لم أتمكن من العثور على هذا العضو داخل المجموعة.")
+        return
+    role = await get_role(m.chat.id, target_id)
+    status = getattr(member, "status", "unknown")
+    if status == "creator":
+        role_label = "مالك المجموعة"
+    elif role:
+        role_label = role
+    elif status == "administrator":
+        role_label = "مشرف تيليجرام"
+    else:
+        role_label = "عضو"
+    name = target_user.full_name if target_user and hasattr(target_user, "full_name") else str(target_id)
+    username = ("@" + target_user.username) if target_user and getattr(target_user, "username", None) else "غير متوفر"
+    await m.reply(
+        "🔎 <b>كشف العضو</b>\n"
+        f"الاسم: {html.escape(name)}\n"
+        f"المعرف: {html.escape(username)}\n"
+        f"الآيدي: <code>{target_id}</code>\n"
+        f"الرتبة: <b>{html.escape(role_label)}</b>\n"
+        f"الحالة: <code>{html.escape(status)}</code>"
+    )
