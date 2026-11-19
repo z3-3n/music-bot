@@ -88,6 +88,34 @@ CREATE TABLE IF NOT EXISTS user_group_directory(
  PRIMARY KEY(chat_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_user_group_username ON user_group_directory(chat_id,username);
+CREATE TABLE IF NOT EXISTS points_ledger(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ delta INTEGER NOT NULL,
+ reason TEXT NOT NULL,
+ tx_key TEXT NOT NULL UNIQUE,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_points_ledger_user ON points_ledger(chat_id,user_id,id DESC);
+CREATE TABLE IF NOT EXISTS game_sessions(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ chat_id INTEGER NOT NULL,
+ game_name TEXT NOT NULL,
+ question TEXT NOT NULL,
+ answer TEXT NOT NULL,
+ created_by INTEGER NOT NULL,
+ winner_id INTEGER,
+ reward INTEGER NOT NULL DEFAULT 5,
+ status TEXT NOT NULL DEFAULT 'active',
+ expires_at REAL NOT NULL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ completed_at DATETIME
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_game_per_group
+ ON game_sessions(chat_id) WHERE status='active';
+CREATE INDEX IF NOT EXISTS idx_game_sessions_chat_status
+ ON game_sessions(chat_id,status,expires_at);
 """
 
 async def init_db():
