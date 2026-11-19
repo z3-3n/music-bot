@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Router, F
 from aiogram.types import Message
+from aiogram.filters import Command
 
 from zina.db import all_rows, one, execute
 from zina.roles import ROLE_NAMES, ROLE_POWER, power, get_role
@@ -282,3 +283,8 @@ async def shortcuts_list(m: Message):
         lines.extend(["", "🧩 <b>اختصارات المجموعة المخصصة</b>"])
         lines.extend(f"• {html.escape(alias)} ← {html.escape(command)}" for alias,command in custom[:50])
     await m.reply("\\n".join(lines))
+
+
+@router.message(Command("shortcuts"))
+async def shortcuts_slash_command(m: Message):
+    await shortcuts_list(m)
