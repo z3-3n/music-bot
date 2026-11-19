@@ -255,3 +255,47 @@ async def clear_interaction_counts(message: Message):
         return
     cur = await execute("DELETE FROM stats WHERE chat_id=?", (message.chat.id,))
     await message.reply(f"🧹 تم تصفير سجل تفاعل الرسائل لهذه المجموعة. السجلات المحذوفة: {cur.rowcount}. لم تُمسح النقاط أو بيانات المجموعات الأخرى.")
+
+
+CLEARABLE_LISTS = {
+    "المالكين الأساسيين": ("roles", "role", "مالك اساسي"),
+    "المالكين": ("roles", "role", "مالك"),
+    "المدراء": ("roles", "role", "مدير"),
+    "الأدمنية": ("roles", "role", "ادمن"),
+    "الادمنية": ("roles", "role", "ادمن"),
+    "المميزين": ("roles", "role", "مميز"),
+    "الأساسيين": ("roles", "role", "اساسي"),
+    "الاساسيين": ("roles", "role", "اساسي"),
+    "الردود": ("filters", None, None),
+    "ردود الماركداون": ("markdown_replies", None, None),
+    "الردود المميزة": ("special_replies", None, None),
+    "الأوامر المضافة": ("command_aliases", None, None),
+    "الصوتيات": ("audios", None, None),
+    "المتفاعلين": ("stats", None, None),
+}
+
+
+@router.message(F.text.regexp(r"^\\.مسح\\s+(.+)$"))
+async def clear_named_list(message: Message):
+    if not await require_owner_basic(message):
+        return
+    name = (message.text or "").strip()[len(".مسح"):].strip()
+    spec = CLEARABLE_LISTS.get(name)
+    if not spec:
+        await message.reply(
+            "هذه القائمة غير قابلة للمسح بهذا الأمر، أو أن بياناتها غير محفوظة في قاعدة زينا. "
+            "استخدم اسماً من القوائم المدعومة: المالكون الأساسيون، المالكون، المدراء، الأدمنية، "
+            "المميزون، الأساسيون، الردود، ردود الماركداون، الردود المميزة، الأوامر المضافة، الصوتيات، المتفاعلون."
+        )
+        return
+    table, column, value = spec
+    if column:
+        cur = await execute(
+            f"DELETE FROM {table} WHERE chat_id=? AND {column}=?",
+            (message.chat.id, value),
+        )
+    else:
+        cur = await execute(f"DELETE FROM {table} WHERE chat_id=?", (message.chat.id,))
+    await message.reply(
+        f"🧹 تم مسح قائمة {html.escape(name)} لهذه المجموعة. السجلات المحذوفة: {cur.rowcount}."
+    )
