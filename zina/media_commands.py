@@ -57,8 +57,14 @@ async def send_private_message(m: Message):
         return
     try:
         if target_ref.startswith("@"):
-            target = await m.bot.get_chat(target_ref)
-            target_id = target.id
+            target_row = await one(
+                "SELECT user_id FROM user_directory WHERE username=? COLLATE NOCASE",
+                (target_ref[1:],),
+            )
+            if not target_row:
+                await m.reply("لم أجد هذا اليوزر ضمن المستخدمين الذين رصدهم زينا في المجموعات. يجب أن يظهر العضو برسالة واحدة على الأقل أولاً.")
+                return
+            target_id = target_row[0]
         elif target_ref.isdigit():
             target_id = int(target_ref)
         else:
