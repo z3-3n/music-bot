@@ -38,11 +38,12 @@ async def _group_admin(m: Message, minimum: int = ROLE_POWER["مدير"]) -> boo
 async def send_private_message(m: Message):
     if not await _group_admin(m):
         return
-    parts = (m.text or "").split(maxsplit=2)
-    if len(parts) < 3 or not parts[2].strip():
+    payload = (m.text or "")[len(".أرسل خاص"):].strip() if (m.text or "").startswith(".أرسل خاص") else (m.text or "")[len(".ارسل خاص"):].strip()
+    parts = payload.split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
         await m.reply("الصيغة: أرسل خاص @username أو الآيدي ثم نص الرسالة.")
         return
-    target_ref, body = parts[1].strip(), parts[2].strip()
+    target_ref, body = parts[0].strip(), parts[1].strip()
     if len(body) > 3500:
         await m.reply("الرسالة طويلة؛ الحد الأقصى 3500 حرف.")
         return
@@ -79,6 +80,9 @@ async def add_audio_start(m: Message):
         return
     parts = (m.text or "").split(maxsplit=2)
     name = parts[2].strip() if len(parts) > 2 else ""
+    if not name:
+        await m.reply("اكتب اسم الصوت مع الأمر. مثال: اضف صوت نشيد")
+        return
     if len(name) > 60:
         await m.reply("اسم الصوت يجب ألا يتجاوز 60 حرفاً.")
         return
@@ -114,11 +118,7 @@ async def save_audio_file(m: Message):
     if not file_id:
         await m.reply("أرسل ملفاً صوتياً أو رسالة صوتية فقط.")
         return
-    if not name:
-        _pending_audio[(m.chat.id, m.from_user.id)] = ("", time.monotonic() + 300)
-        await m.reply("اكتب اسم الصوت برسالة منفصلة خلال 5 دقائق.")
-        return
-    if len(name) > 60:
+        if len(name) > 60:
         await m.reply("اسم الصوت يجب ألا يتجاوز 60 حرفاً.")
         return
     await execute(
