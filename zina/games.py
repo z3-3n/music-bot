@@ -1,0 +1,194 @@
+import random
+import re
+import time
+import aiosqlite
+from aiogram import Router, F
+from aiogram.filters import BaseFilter
+from aiogram.types import Message
+from zina.config import DB_PATH
+from zina.bank import apply_points_in_transaction
+
+router = Router()
+REWARD_POINTS = 5
+GAME_DURATION_SECONDS = 180
+
+# First playable pack. Every game awards into the same group-scoped ZEENA bank.
+GAME_PACK = {
+    "لغز": [
+        ("ما الشيء الذي كلما أخذت منه كبر؟", "الحفرة"),
+        ("له أوراق وليس نباتاً، وله جلد وليس حيواناً؟", "الكتاب"),
+        ("ما الذي يمشي بلا أرجل؟", "الوقت"),
+    ],
+    "رياضيات": [
+        ("كم يساوي 12 × 8؟", "96"),
+        ("ما ناتج 144 ÷ 12؟", "12"),
+        ("كم يساوي 25 + 37؟", "62"),
+    ],
+    "عواصم": [
+        ("ما عاصمة اليمن؟", "صنعاء"),
+        ("ما عاصمة مصر؟", "القاهرة"),
+        ("ما عاصمة السعودية؟", "الرياض"),
+    ],
+    "أعلام": [
+        ("أي دولة علمها أحمر وأبيض وفي وسطه ورقة قيقب؟", "كندا"),
+        ("أي دولة علمها أبيض وفي وسطه دائرة حمراء؟", "اليابان"),
+        ("أي دولة علمها أخضر وأبيض وبرتقالي؟", "الهند"),
+    ],
+    "إنجليزي": [
+        ("ما معنى كلمة Apple بالعربية؟", "تفاح"),
+        ("ترجم كلمة Book إلى العربية.", "كتاب"),
+        ("ما جمع كلمة Child؟", "Children"),
+    ],
+    "إيموجي": [
+        ("خمن الشيء: 🌧️☂️", "مطر"),
+        ("خمن الحيوان: 👑🦁", "أسد"),
+        ("خمن الفاكهة: 🍌", "موز"),
+    ],
+    "دين": [
+        ("كم عدد أركان الإسلام؟", "خمسة"),
+        ("ما اسم الشهر الذي يصوم فيه المسلمون؟", "رمضان"),
+        ("ما قبلة المسلمين؟", "الكعبة"),
+    ],
+    "عامة": [
+        ("ما أكبر كوكب في المجموعة الشمسية؟", "المشتري"),
+        ("كم عدد قارات العالم؟", "سبع"),
+        ("ما الغاز الذي تحتاجه النباتات في البناء الضوئي؟", "ثاني أكسيد الكربون"),
+    ],
+    "كلمات": [
+        ("اذكر عكس كلمة طويل.", "قصير"),
+        ("ما مفرد كلمة كتب؟", "كتاب"),
+        ("ما جمع كلمة قلم؟", "أقلام"),
+    ],
+    "حروف": [
+        ("اذكر دولة تبدأ بحرف م.", "مصر"),
+        ("اذكر حيواناً يبدأ بحرف ف.", "فيل"),
+        ("اذكر فاكهة تبدأ بحرف ت.", "تفاح"),
+    ],
+}
+
+GAME_ALIASES = {
+    "حزورة": "لغز",
+    "أسئلة": "عامة",
+    "سؤال": "عامة",
+    "خمن": "إيموجي",
+    "معاني": "إنجليزي",
+}
+
+
+def normalize_answer(value: str) -> str:
+    value = (value or "").strip().casefold()
+    value = re.sub(r"[\\u064b-\\u065f\\u0670ـ]", "", value)
+    for char in ("أ", "إ", "آ"):
+        value = value.replace(char, "ا")
+    value = value.replace("ى", "ي")
+    return " ".join(value.split())
+
+
+class ActiveGameFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.text or message.chat.type == "private" or not message.from_user:
+            return False
+        if message.from_user.is_bot or message.text.strip().startswith((".", "/", "!")):
+            return False
+        row = await _active_game(message.chat.id)
+        return row is not None
+
+
+async def _active_game(chat_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT id FROM game_sessions WHERE chat_id=? AND status='active' "
+            "AND expires_at>? ORDER BY id DESC LIMIT 1",
+            (chat_id, time.time()),
+        )
+        return await cur.fetchone()
+
+
+async def start_game(m: Message, game_name: str):
+    if m.chat.type == "private" or not m.from_user:
+        await m.answer("الألعاب تعمل داخل المجموعات.")
+        return
+    canonical = GAME_ALIASES.get(game_name, game_name)
+    questions = GAME_PACK.get(canonical)
+    if not questions:
+        await m.answer("هذه اللعبة لم تُفعّل في حزمة الألعاب الحالية.")
+        return
+    question, answer = random.choice(questions)
+    now = time.time()
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            await db.execute(
+                "UPDATE game_sessions SET status='expired' WHERE chat_id=? "
+                "AND status='active' AND expires_at<=?",
+                (m.chat.id, now),
+            )
+            await db.execute(
+                "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (m.chat.id, canonical, question, answer, m.from_user.id,
+                 REWARD_POINTS, now + GAME_DURATION_SECONDS),
+            )
+            await db.commit()
+    except aiosqlite.IntegrityError:
+        await m.answer("هناك لعبة نشطة حالياً في هذه المجموعة. أكملوا السؤال الحالي أولاً.")
+        return
+    await m.answer(
+        f"🎮 <b>لعبة {canonical}</b>\\n{question}\\n"
+        f"🏆 الجائزة: {REWARD_POINTS} نقاط\\n"
+        "⏳ الوقت: 3 دقائق\\nأرسل الإجابة برسالة عادية."
+    )
+
+
+@router.message(F.text.regexp(
+    r"^\\.(لغز|حزورة|رياضيات|عواصم|أعلام|إنجليزي|ايموجي|إيموجي|دين|عامة|أسئلة|سؤال|خمن|معاني|كلمات|حروف)$"
+))
+async def game_start_command(m: Message):
+    name = m.text.strip()[1:]
+    if name == "ايموجي":
+        name = "إيموجي"
+    await start_game(m, name)
+
+
+@router.message(ActiveGameFilter())
+async def game_answer_handler(m: Message):
+    now = time.time()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute(
+            "SELECT * FROM game_sessions WHERE chat_id=? AND status='active' ORDER BY id DESC LIMIT 1",
+            (m.chat.id,),
+        )
+        session = await cur.fetchone()
+        if not session:
+            await db.rollback()
+            return
+        if now >= session["expires_at"]:
+            await db.execute(
+                "UPDATE game_sessions SET status='expired' WHERE id=? AND status='active'",
+                (session["id"],),
+            )
+            await db.commit()
+            await m.reply("انتهى وقت اللعبة. ابدأ لعبة جديدة.")
+            return
+        if normalize_answer(m.text) != normalize_answer(session["answer"]):
+            await db.rollback()
+            return
+        changed = await db.execute(
+            "UPDATE game_sessions SET status='completed',winner_id=?,completed_at=CURRENT_TIMESTAMP "
+            "WHERE id=? AND status='active'",
+            (m.from_user.id, session["id"]),
+        )
+        if changed.rowcount != 1:
+            await db.rollback()
+            return
+        await apply_points_in_transaction(
+            db, m.chat.id, m.from_user.id, int(session["reward"]),
+            f"الفوز بلعبة {session['game_name']}", f"game:{session['id']}:{m.from_user.id}",
+        )
+        await db.commit()
+    await m.reply(
+        f"🎉 إجابة صحيحة! الفائز: <a href=\"tg://user?id={m.from_user.id}\">{m.from_user.full_name}</a>\\n"
+        f"أضيف إلى رصيدك {int(session['reward'])} نقاط في بنك زينا."
+    )
