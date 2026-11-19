@@ -74,8 +74,8 @@ class SharedBankAndGamesTests(unittest.TestCase):
 
     def test_game_prompt_uses_real_line_breaks_and_escapes_html(self):
         prompt = format_game_prompt("لغز<&", "سؤال <اختبار>", 5, "3 دقائق")
-        self.assertIn("\\n", prompt)
-        self.assertNotIn("\\\\n", prompt)
+        self.assertIn("\n", prompt)
+        self.assertNotIn("\\n", prompt)
         self.assertIn("&lt;اختبار&gt;", prompt)
 
     def test_safe_entertainment_commands_are_registered(self):
