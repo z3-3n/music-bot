@@ -38,12 +38,6 @@ class CommandTextMiddleware(BaseMiddleware):
             return await handler(event, data)
         if event.from_user and not event.from_user.is_bot and event.chat.type != "private":
             await execute(
-                "INSERT INTO user_directory(user_id,username,first_name,last_name,last_seen_chat) VALUES(?,?,?,?,?) "
-                "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name,"
-                "last_name=excluded.last_name,last_seen_chat=excluded.last_seen_chat,updated_at=CURRENT_TIMESTAMP",
-                (event.from_user.id,event.from_user.username,event.from_user.first_name,event.from_user.last_name,event.chat.id),
-            )
-            await execute(
                 "INSERT INTO user_group_directory(chat_id,user_id,username) VALUES(?,?,?) "
                 "ON CONFLICT(chat_id,user_id) DO UPDATE SET username=excluded.username,updated_at=CURRENT_TIMESTAMP",
                 (event.chat.id,event.from_user.id,event.from_user.username),
