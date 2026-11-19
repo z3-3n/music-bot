@@ -122,7 +122,7 @@ def settings_keyboard(cfg):
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
 
-def submenu_keyboard(section, cfg):
+def submenu_keyboard(section, cfg, ai_enabled=False):
     rows = []
     if section == "security":
         rows = [
@@ -152,9 +152,8 @@ def submenu_keyboard(section, cfg):
             [InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")],
         ]
     elif section == "ai":
-        ai_row = None
         rows = [
-            [InlineKeyboardButton(text="🤖 تغيير حالة الذكاء", callback_data="zina:ai_toggle")],
+            [InlineKeyboardButton(text=f"{'🟠 إيقاف' if ai_enabled else '🩵 تشغيل'} الذكاء الاصطناعي", callback_data="zina:ai_toggle")],
             [InlineKeyboardButton(text="ℹ️ أوامر الذكاء الاصطناعي", callback_data="zina:ai_info")],
         ]
     elif section == "moderation":
@@ -353,7 +352,14 @@ async def settings_callback(q: CallbackQuery):
         await q.answer()
         return
     if action in titles:
-        await q.message.edit_text(titles[action] + "\nاختر الإعداد أو الإجراء المطلوب:", reply_markup=submenu_keyboard(action, cfg))
+        ai_enabled = False
+        if action == "ai":
+            ai_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
+            ai_enabled = bool(ai_row and ai_row[0])
+        await q.message.edit_text(
+            titles[action] + "\nاختر الإعداد أو الإجراء المطلوب:",
+            reply_markup=submenu_keyboard(action, cfg, ai_enabled=ai_enabled),
+        )
         await q.answer()
         return
     if action in ("edit_rules", "add_reply", "delete_reply"):
