@@ -1,3 +1,4 @@
+import html
 import random
 import re
 import time
@@ -141,7 +142,7 @@ async def start_game(m: Message, game_name: str):
 
 
 @router.message(F.text.regexp(
-    r"^\\.(لغز|حزورة|رياضيات|عواصم|أعلام|إنجليزي|ايموجي|إيموجي|دين|عامة|أسئلة|سؤال|خمن|معاني|كلمات|حروف)$"
+    r"^\.(لغز|حزورة|رياضيات|عواصم|أعلام|إنجليزي|ايموجي|إيموجي|دين|عامة|أسئلة|سؤال|خمن|معاني|كلمات|حروف)$"
 ))
 async def game_start_command(m: Message):
     name = m.text.strip()[1:]
@@ -189,6 +190,6 @@ async def game_answer_handler(m: Message):
         )
         await db.commit()
     await m.reply(
-        f"🎉 إجابة صحيحة! الفائز: <a href=\"tg://user?id={m.from_user.id}\">{m.from_user.full_name}</a>\\n"
+        f"🎉 إجابة صحيحة! الفائز: <a href=\"tg://user?id={m.from_user.id}\">{html.escape(m.from_user.full_name)}</a>\\n"
         f"أضيف إلى رصيدك {int(session['reward'])} نقاط في بنك زينا."
     )
