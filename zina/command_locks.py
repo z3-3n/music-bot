@@ -37,6 +37,7 @@ BUILTIN_ALIASES = {
     "ث": "تثبيت",
     "ما": "رفع مالك",
     "اس": "رفع مالك اساسي",
+    "كت": "كت تويت",
 }
 
 def normalize_command(value: str) -> str:
