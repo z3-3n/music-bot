@@ -63,6 +63,10 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(CLEARABLE_LISTS["ردود الماركداون"][0], "markdown_replies")
         self.assertEqual(CLEARABLE_LISTS["الصوتيات"][0], "audios")
         self.assertEqual(CLEARABLE_LISTS["المالكين الأساسيين"], ("roles", "role", "مالك اساسي"))
+        self.assertEqual(CLEARABLE_LISTS["المستثنين"], ("roles", "role", "استثناء"))
+        self.assertEqual(CLEARABLE_LISTS["المنشئين"], ("roles", "role", "منشئ"))
+        self.assertEqual(CLEARABLE_LISTS["المطورين"], ("roles", "role", "مطور"))
+        self.assertEqual(CLEARABLE_LISTS["المطورين الثانويين"], ("roles", "role", "مطور ثانوي"))
 
     def test_markdown_to_html_safe_formatting(self):
         rendered = markdown_to_html("**bold** *italic* _under_ `code` [site](https://example.com)")
