@@ -8,7 +8,7 @@ import re
 import time
 
 from aiogram import F, Router
-from aiogram.filters import CommandStart, BaseFilter
+from aiogram.filters import Command, CommandStart, BaseFilter
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.exceptions import TelegramAPIError
 from groq import AsyncGroq
@@ -158,6 +158,7 @@ async def _ask_question(message, draft_id):
     await message.answer("✍️ أرسل نص السؤال التالي الآن.")
 
 
+@router.message(Command("contests"))
 @router.message(F.text == "المسابقات")
 @router.message(F.text == ".المسابقات")
 async def contests_entry(message: Message):
