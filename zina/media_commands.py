@@ -69,7 +69,7 @@ async def send_private_message(m: Message):
                 await m.reply("هذا اليوزر لم يظهر في هذه المجموعة؛ استخدم آيديه أو اطلب منه التفاعل هنا أولاً.")
                 return
             member = await m.bot.get_chat_member(m.chat.id, target_id)
-            if member.status in ("left", "kicked") or getattr(member, "is_bot", False):
+            if member.status in ("left", "kicked") or getattr(getattr(member, "user", None), "is_bot", False):
                 await m.reply("المستلم ليس عضواً حالياً في هذه المجموعة.")
                 return
         elif target_ref.isdigit():
