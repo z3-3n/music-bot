@@ -241,7 +241,7 @@ async def text_id_command(m: Message):
     user = m.reply_to_message.from_user if m.reply_to_message and m.reply_to_message.from_user else m.from_user
     if not user:
         return
-    await m.reply(f"🆔 آيدي الحساب: <code>{user.id}</code>\\n🆔 آيدي المجموعة: <code>{m.chat.id}</code>")
+    await m.reply(f"🆔 آيدي الحساب: <code>{user.id}</code>\n🆔 آيدي المجموعة: <code>{m.chat.id}</code>")
 
 
 @router.message(F.text.in_({".المتفاعلين", "المتفاعلين"}))
@@ -258,7 +258,7 @@ async def active_members_list(m: Message):
         return
     lines = ["👥 <b>الأعضاء المتفاعلون</b>"]
     lines.extend(f"{i}. <a href=\\"tg://user?id={uid}\\">{uid}</a> — {count} رسالة" for i,(uid,count) in enumerate(rows,1))
-    await m.reply("\\n".join(lines))
+    await m.reply("\n".join(lines))
 
 
 @router.message(F.text.in_({".الاختصارات", "الاختصارات"}))
