@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from zina.command_locks import normalize_command
-from zina.owner_commands import NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN
+from zina.owner_commands import CLEARABLE_LISTS, NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN
 from zina.community import parse_giveaway_payload, parse_quiz_payload
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
@@ -57,6 +57,12 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertTrue(contains_link("open this", [SimpleNamespace(type="text_link")]))
         self.assertTrue(contains_link("t.me/example"))
         self.assertFalse(contains_link("رسالة عادية بدون رابط"))
+
+    def test_supported_owner_clear_lists_are_scoped(self):
+        self.assertEqual(CLEARABLE_LISTS["الردود"][0], "filters")
+        self.assertEqual(CLEARABLE_LISTS["ردود الماركداون"][0], "markdown_replies")
+        self.assertEqual(CLEARABLE_LISTS["الصوتيات"][0], "audios")
+        self.assertEqual(CLEARABLE_LISTS["المالكين الأساسيين"], ("roles", "role", "مالك اساسي"))
 
     def test_markdown_to_html_safe_formatting(self):
         rendered = markdown_to_html("**bold** *italic* _under_ `code` [site](https://example.com)")
