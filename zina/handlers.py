@@ -791,6 +791,16 @@ async def text_handler(m: Message):
         row = await one("SELECT answer FROM filters WHERE chat_id=? AND keyword=?", (chat_id,text.lower()))
         if row:
             await m.reply(html.escape(row[0]))
+            return
+        special_rows = await all_rows(
+            "SELECT keyword,answer FROM special_replies WHERE chat_id=? ORDER BY LENGTH(keyword) DESC",
+            (chat_id,),
+        )
+        lowered = text.casefold()
+        for keyword, answer in special_rows:
+            if keyword and keyword.casefold() in lowered:
+                await m.reply(html.escape(answer))
+                return
 
 @router.my_chat_member()
 async def bot_added(event: ChatMemberUpdated, bot: Bot):
