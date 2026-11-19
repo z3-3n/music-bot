@@ -7,10 +7,8 @@ from aiogram.exceptions import TelegramAPIError
 from zina.db import execute, one, all_rows, ensure_group
 from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER
 from zina.config import OWNER_IDS
-from zina.command_locks import CommandLockMiddleware
 
 router = Router()
-router.message.middleware(CommandLockMiddleware())
 flood = defaultdict(lambda: deque(maxlen=8))
 
 def get_text(m: Message):
