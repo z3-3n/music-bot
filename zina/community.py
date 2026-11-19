@@ -154,8 +154,6 @@ async def giveaway_worker(bot: Bot):
     await execute("UPDATE giveaways SET status='active' WHERE status='drawing'")
     while True:
         try:
-            # Recover a giveaway interrupted while the process was restarting.
-            await execute("UPDATE giveaways SET status='active' WHERE status='drawing'")
             due = await all_rows(
                 "SELECT id,chat_id,prize,winners_count FROM giveaways "
                 "WHERE status='active' AND ends_at<=?",
