@@ -1,6 +1,8 @@
 import unittest
 
-from zina.contests import map_numeric_answer, normalize_question
+from zina.contests import (map_numeric_answer, normalize_question,
+                           can_start_contest_power, can_stop_contest_power)
+from zina.roles import BASIC_POWER, ROLE_POWER
 
 
 class ContestAnswerMappingTests(unittest.TestCase):
@@ -23,6 +25,19 @@ class ContestAnswerMappingTests(unittest.TestCase):
     def test_question_normalization_ignores_case_and_spacing(self):
         self.assertEqual(normalize_question("  كم   عدد الكواكب؟ "), normalize_question("كم عدد الكواكب؟"))
         self.assertNotEqual(normalize_question("سؤال أول"), normalize_question("سؤال ثان"))
+
+
+class ContestPermissionTests(unittest.TestCase):
+    def test_start_requires_basic_owner_or_higher(self):
+        self.assertFalse(can_start_contest_power(ROLE_POWER["مالك"]))
+        self.assertTrue(can_start_contest_power(ROLE_POWER["مالك اساسي"]))
+        self.assertTrue(can_start_contest_power(ROLE_POWER["مطور"]))
+
+    def test_stop_allows_group_owner_and_basic_or_higher(self):
+        self.assertFalse(can_stop_contest_power(ROLE_POWER["منشئ"]))
+        self.assertTrue(can_stop_contest_power(ROLE_POWER["مالك المجموعة"]))
+        self.assertTrue(can_stop_contest_power(BASIC_POWER))
+        self.assertTrue(can_stop_contest_power(ROLE_POWER["مطور"]))
 
 
 if __name__ == "__main__":
