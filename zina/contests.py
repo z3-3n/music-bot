@@ -363,10 +363,15 @@ async def contest_callbacks(q: CallbackQuery):
                 log.exception("Could not publish contest announcement for session %s",session_id)
                 await q.answer("تعذر نشر إعلان المسابقة. تحقق من صلاحيات البوت ثم حاول مجدداً.",show_alert=True)
                 return
-            try: await q.bot.pin_chat_message(d[1],intro.message_id,disable_notification=True)
-            except TelegramAPIError: log.info("Could not pin contest announcement in %s",d[1])
+            pinned = True
+            try:
+                await q.bot.pin_chat_message(d[1], intro.message_id, disable_notification=True)
+            except TelegramAPIError:
+                pinned = False
+                log.exception("Could not pin contest announcement in %s", d[1])
             await execute("UPDATE contest_sessions SET intro_message_id=? WHERE id=?",(intro.message_id,session_id))
-            await q.message.answer("✅ تم تجهيز المسابقة ونشر رسالة البداية وتثبيتها في المجموعة. لن يظهر السؤال حتى تضغط زر الإرسال في الرسالة المثبتة.")
+            pin_note = "وتثبيتها" if pinned else "لكن تعذر تثبيتها؛ تحقق من صلاحية تثبيت الرسائل"
+            await q.message.answer(f"✅ تم تجهيز المسابقة ونشر رسالة البداية {pin_note}. لن يظهر السؤال حتى تضغط زر الإرسال في الرسالة.")
         await q.answer(); return
 
     if action == "setduration":
@@ -457,7 +462,10 @@ async def _generate_ai_questions(message,draft_id,pending):
             options=[str(x).strip() for x in item["options"]]
             correct=int(item["correct_index"])
             key=question.casefold()
-            if question and len(options)==4 and 0<=correct<4 and key not in seen:
+            if (question and len(question) <= 500 and len(options) == 4
+                    and all(option and len(option) <= 55 for option in options)
+                    and len({option.casefold() for option in options}) == 4
+                    and 0 <= correct < 4 and key not in seen):
                 seen.add(key); clean.append((question,options,correct))
             if len(clean)>=count: break
         if not clean: raise ValueError("empty question set")
@@ -489,11 +497,15 @@ async def _publish_next_locked(bot,session_id):
     question=await one("SELECT question_no,question,options_json,correct_index,sent FROM contest_questions WHERE draft_id=? AND question_no>? ORDER BY question_no LIMIT 1",(draft_id,current_no))
     if not question:
         await execute("UPDATE contest_sessions SET status='awaiting_more' WHERE id=?",(session_id,))
-        me=await bot.get_me()
-        link=f"https://t.me/{me.username}?start=contest_more_{session_id}"
-        await bot.send_message(chat_id,"🏁 انتهت الأسئلة المحفوظة حالياً. ماذا تريد أن تفعل؟",
-            reply_markup=_kb([[InlineKeyboardButton(text="➕ إضافة أسئلة",url=link)],
-                              [InlineKeyboardButton(text="🏆 إنهاء وعرض النتيجة النهائية",callback_data=f"ct:finish:{session_id}")]]))
+        try:
+            me = await bot.get_me()
+            link = f"https://t.me/{me.username}?start=contest_more_{session_id}"
+            await bot.send_message(chat_id, "🏁 انتهت الأسئلة المحفوظة حالياً. ماذا تريد أن تفعل؟",
+                reply_markup=_kb([[InlineKeyboardButton(text="➕ إضافة أسئلة",url=link)],
+                                  [InlineKeyboardButton(text="🏆 إنهاء وعرض النتيجة النهائية",callback_data=f"ct:finish:{session_id}")]]))
+        except TelegramAPIError:
+            await execute("UPDATE contest_sessions SET status='active' WHERE id=? AND status='awaiting_more'", (session_id,))
+            log.exception("Could not publish contest continuation prompt for session %s", session_id)
         return False
     qno,text,options_json,correct,sent=question
     options=json.loads(options_json)
@@ -709,7 +721,12 @@ async def _finish_contest_locked(bot,session_id):
             lines.append(f"{medals[i-1] if i<=3 else str(i)+'.'} {html.escape(name or 'لاعب')} — {points} نقطة")
     else: lines.append("لم تُسجل نقاط في هذه المسابقة.")
     lines.append("\nيمكن إعداد مسابقة جديدة من أمر «المسابقات».")
-    await bot.send_message(s[0],"\n".join(lines))
+    try:
+        await bot.send_message(s[0], "\n".join(lines))
+    except TelegramAPIError:
+        await execute("UPDATE contest_sessions SET status=?,ended_at=NULL WHERE id=? AND status='finished'", (s[4], session_id))
+        log.exception("Could not publish final contest results for session %s", session_id)
+        return False
     try: await bot.edit_message_reply_markup(s[0],s[2],reply_markup=None)
     except TelegramAPIError: pass
     return True
@@ -723,7 +740,10 @@ async def private_contest_wizard(message:Message):
     draft_id,chat_id,creator,mode,answer_mode,state,pending_json,duration,mute=d
     if state=="question":
         question=message.text.strip()
-        if len(question)<3: await message.answer("السؤال قصير جداً، أعد إرساله.");return
+        if len(question) < 3:
+            await message.answer("السؤال قصير جداً، أعد إرساله."); return
+        if len(question) > 500:
+            await message.answer("السؤال طويل. الحد الأقصى 500 حرف، أعد إرساله."); return
         existing=await all_rows("SELECT question FROM contest_questions WHERE draft_id=?",(draft_id,))
         if any(normalize_question(row[0]) == normalize_question(question) for row in existing):
             await message.answer("هذا السؤال محفوظ مسبقاً في المسابقة. أرسل سؤالاً مختلفاً.")
@@ -732,8 +752,10 @@ async def private_contest_wizard(message:Message):
         await message.answer("أرسل الإجابات الأربع في رسالة واحدة، وافصل بينها بعلامة |\nمثال: الخيار الأول | الخيار الثاني | الخيار الثالث | الخيار الرابع")
     elif state=="options":
         options=[x.strip() for x in message.text.split("|")]
-        if len(options)!=4 or any(not x for x in options) or len(set(x.casefold() for x in options))!=4:
-            await message.answer("أحتاج أربع إجابات مختلفة تماماً، افصل بينها بعلامة |.");return
+        if len(options) != 4 or any(not x for x in options) or len(set(x.casefold() for x in options)) != 4:
+            await message.answer("أحتاج أربع إجابات مختلفة تماماً، افصل بينها بعلامة |."); return
+        if any(len(option) > 55 for option in options):
+            await message.answer("كل إجابة يجب ألا تتجاوز 55 حرفاً حتى تظهر كاملة في أزرار تيليجرام."); return
         pending=json.loads(pending_json or "{}");pending["options"]=options
         await execute("UPDATE contest_drafts SET pending_json=?,state='correct' WHERE id=?",(json.dumps(pending,ensure_ascii=False),draft_id))
         await message.answer("اختر الإجابة الصحيحة:",reply_markup=_kb([
