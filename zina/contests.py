@@ -39,6 +39,9 @@ class PrivateWizardFilter(BaseFilter):
     async def __call__(self, message: Message):
         if message.chat.type != "private" or not message.from_user:
             return False
+        # Do not swallow bot commands or non-text updates while a wizard is waiting.
+        if not message.text or message.text.strip().startswith(("/", ".")):
+            return False
         row = await _private_draft(message.from_user.id)
         return bool(row and row[5] in ("question", "options", "delete_number"))
 
@@ -346,12 +349,20 @@ async def contest_callbacks(q: CallbackQuery):
             kb=_kb([[InlineKeyboardButton(text="🚀 إرسال السؤال الأول",callback_data=f"ct:next:{session_id}")],
                     [InlineKeyboardButton(text="⏸ إيقاف مؤقت",callback_data=f"ct:pause:{session_id}")],
                     [InlineKeyboardButton(text="🛑 إنهاء المسابقة",callback_data=f"ct:finish:{session_id}")]])
-            intro=await q.bot.send_message(d[1],
-                "🏆 <b>انطلقت مسابقة زينا!</b>\n\n"
-                "استعدوا للتحدي! الأسئلة ستظهر واحداً تلو الآخر، وأول إجابة صحيحة تحصد نقطة السؤال.\n"
-                "اضغطوا زر الإجابة أو أرسلوا رقم الخيار حسب طريقة المسابقة.\n\n"
-                "📌 اضغط زر «إرسال السؤال الأول» عندما تكون المجموعة مستعدة.",
-                reply_markup=kb)
+            try:
+                intro=await q.bot.send_message(d[1],
+                    "🏆 <b>انطلقت مسابقة زينا!</b>\n\n"
+                    "استعدوا للتحدي! الأسئلة ستظهر واحداً تلو الآخر، وأول إجابة صحيحة تحصد نقطة السؤال.\n"
+                    "اضغطوا زر الإجابة أو أرسلوا رقم الخيار حسب طريقة المسابقة.\n\n"
+                    "📌 اضغط زر «إرسال السؤال الأول» عندما تكون المجموعة مستعدة.",
+                    reply_markup=kb)
+            except TelegramAPIError:
+                await execute("UPDATE contest_sessions SET status='failed',ended_at=? WHERE id=?",
+                    (time.time(),session_id))
+                await execute("UPDATE contest_drafts SET state='ready' WHERE id=?",(draft_id,))
+                log.exception("Could not publish contest announcement for session %s",session_id)
+                await q.answer("تعذر نشر إعلان المسابقة. تحقق من صلاحيات البوت ثم حاول مجدداً.",show_alert=True)
+                return
             try: await q.bot.pin_chat_message(d[1],intro.message_id,disable_notification=True)
             except TelegramAPIError: log.info("Could not pin contest announcement in %s",d[1])
             await execute("UPDATE contest_sessions SET intro_message_id=? WHERE id=?",(intro.message_id,session_id))
