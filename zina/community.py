@@ -50,7 +50,7 @@ def parse_quiz_payload(payload: str):
     return parts[0], options
 
 
-@router.message(F.text.regexp(r"^\\.(همس|همسة|اهمس|اهمسلي|ه)(?:\\s|$)"))
+@router.message(F.text.regexp(r"^\.(همس|همسة|اهمس|اهمسلي|ه)(?:\s|$)"))
 async def whisper(m: Message):
     if m.chat.type == "private" or not m.from_user or m.from_user.is_bot:
         return
