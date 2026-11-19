@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from zina.command_locks import normalize_command
-from zina.owner_commands import CLEARABLE_LISTS, NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN
+from zina.owner_commands import CLEARABLE_LISTS, NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN, parse_active_members_limit
 from zina.community import parse_giveaway_payload, parse_quiz_payload
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
@@ -36,6 +36,17 @@ class ZinaCoreTests(unittest.TestCase):
                 self.assertIsNotNone(AI_TOGGLE_PATTERN.fullmatch(command))
         self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch("تشغيل الذكاء"))
         self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch(".تشغيل الذكاء لل الكل"))
+
+    def test_active_members_limit_validation(self):
+        self.assertEqual(parse_active_members_limit(".ضع عدد المتفاعلين 25"), 25)
+        self.assertEqual(parse_active_members_limit(".ضع عدد المتفاعلين 1"), 1)
+        self.assertEqual(parse_active_members_limit(".ضع عدد المتفاعلين 100"), 100)
+        for value in (0, 101, -1):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    parse_active_members_limit(f".ضع عدد المتفاعلين {value}")
+        with self.assertRaises(ValueError):
+            parse_active_members_limit(".ضع عدد المتفاعلين كثير")
 
     def test_owner_reply_and_purge_command_patterns(self):
         import re
