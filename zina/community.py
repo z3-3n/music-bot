@@ -34,20 +34,6 @@ def parse_giveaway_payload(payload: str):
     return parts[0], duration, winners
 
 
-def parse_quiz_payload(payload: str):
-    parts = [part.strip() for part in payload.split("|")]
-    if len(parts) < 4 or not parts[0]:
-        raise ValueError("الصيغة: .مسابقة السؤال | الإجابة الصحيحة | خيار خاطئ 1 | خيار خاطئ 2")
-    options = [option for option in parts[1:11] if option]
-    if not 3 <= len(options) <= 10:
-        raise ValueError("أدخل الإجابة الصحيحة وخيارين خاطئين على الأقل، وبحد أقصى 10 خيارات.")
-    if len(parts[0]) > 300 or any(len(option) > 100 for option in options):
-        raise ValueError("السؤال يجب ألا يتجاوز 300 حرف، وكل خيار 100 حرف.")
-    if len(set(option.casefold() for option in options)) != len(options):
-        raise ValueError("لا تكرر الخيارات.")
-    return parts[0], options
-
-
 @router.message(F.text.regexp(r"^\.(همس|همسة|اهمس|اهمسلي|ه)(?:\s|$)"))
 async def whisper(m: Message):
     if m.chat.type == "private" or not m.from_user or m.from_user.is_bot:
@@ -117,7 +103,7 @@ async def create_giveaway(m: Message):
     )
     giveaway_id = cur.lastrowid
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎁 شارك في السحب", callback_data=f"bg:join:{giveaway_id}")]
+        [InlineKeyboardButton(text="🎁 شارك في السحب", callback_data=f"zn:join:{giveaway_id}")]
     ])
     await m.answer(
         f"🎉 <b>سحب جديد #{giveaway_id}</b>\n"
@@ -129,7 +115,7 @@ async def create_giveaway(m: Message):
     )
 
 
-@router.callback_query(F.data.startswith("bg:join:"))
+@router.callback_query(F.data.startswith("zn:join:"))
 async def join_giveaway(q: CallbackQuery):
     if not q.message or q.message.chat.type == "private" or not q.from_user or q.from_user.is_bot:
         await q.answer("المشاركة متاحة لأعضاء المجموعة فقط.", show_alert=True)
