@@ -39,6 +39,22 @@ CREATE TABLE IF NOT EXISTS giveaway_entries(
  joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(giveaway_id,user_id)
 );
+CREATE TABLE IF NOT EXISTS audios(
+ chat_id INTEGER NOT NULL,
+ name TEXT NOT NULL,
+ file_id TEXT NOT NULL,
+ added_by INTEGER NOT NULL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,name)
+);
+CREATE TABLE IF NOT EXISTS feature_settings(
+ chat_id INTEGER NOT NULL,
+ feature TEXT NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 1,
+ updated_by INTEGER,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,feature)
+);
 """
 
 async def init_db():
