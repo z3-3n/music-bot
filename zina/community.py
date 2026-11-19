@@ -50,7 +50,7 @@ def parse_quiz_payload(payload: str):
     return parts[0], options
 
 
-@router.message(F.text.startswith(".همس ") | (F.text == ".همس"))
+@router.message(F.text.regexp(r"^\\.(همس|همسة|اهمس|اهمسلي|ه)(?:\\s|$)"))
 async def whisper(m: Message):
     if m.chat.type == "private" or not m.from_user or m.from_user.is_bot:
         return
@@ -64,7 +64,7 @@ async def whisper(m: Message):
         await m.reply("استخدم الأمر بالرد على رسالة العضو: .همس نص الرسالة")
         return
     target = m.reply_to_message.from_user
-    payload = (m.text or "")[len(".همس"):].strip()
+    payload = (m.text or "").split(maxsplit=1)[1].strip() if len((m.text or "").split(maxsplit=1)) > 1 else ""
     if not payload:
         await m.reply("اكتب نص الهمسة بعد الأمر.")
         return
