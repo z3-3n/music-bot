@@ -5,7 +5,7 @@ from aiogram.filters import Command
 from aiogram.types import Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatPermissions
 from aiogram.exceptions import TelegramAPIError
 from zina.db import execute, one, all_rows, ensure_group
-from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER, can_unlock_command
+from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER, can_unlock_command, can_change_group_role
 from zina.config import OWNER_IDS
 from zina.bank import apply_points
 from zina.reply_templates import render_reply_template
@@ -667,16 +667,22 @@ async def text_handler(m: Message):
             return
         actor_power = await power(m.bot, chat_id, uid)
         target_power = await power(m.bot, chat_id, target.id)
-        if actor_power <= target_power or actor_power <= ROLE_POWER[role_name]:
+        actor_is_creator = await is_group_creator(m.bot, chat_id, uid)
+        target_role = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+        target_is_basic = bool(target_role and target_role[0] in ("اساسي", "أساسي"))
+        if not can_change_group_role(
+            actor_power, target_power, role_name,
+            actor_is_group_creator=actor_is_creator,
+            target_is_basic=target_is_basic,
+        ):
             await m.reply("لا يمكنك تعديل رتبة مساوية لرتبتك أو أعلى منها.")
             return
         if role_name == "اساسي":
-            if not await is_group_creator(m.bot, chat_id, uid):
+            if not actor_is_creator:
                 await m.reply("تعيين رتبة أساسي محصور بمالك المجموعة الأصلي.")
                 return
             count_row = await one("SELECT COUNT(*) FROM roles WHERE chat_id=? AND role IN ('اساسي','أساسي')", (chat_id,))
-            existing = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, target.id))
-            if raising and (not existing or existing[0] not in ("اساسي", "أساسي")) and count_row[0] >= 2:
+            if raising and not target_is_basic and count_row[0] >= 2:
                 await m.reply("لا يمكن تعيين رتبة أساسي لأكثر من شخصين في المجموعة.")
                 return
         if raising:
