@@ -1,12 +1,38 @@
 import html
+import re
 
 from zina.roles import get_role, ROLE_POWER
 
 
-async def render_reply_template(bot, chat_id: int, user, answer: str) -> str:
-    """Expand ZEENA reply placeholders for the user who triggered the reply."""
+def markdown_to_html(source: str) -> str:
+    """Convert a safe, deliberately small Markdown subset to Telegram HTML."""
+    text = html.escape(source or "")
+    links = []
+
+    def hold_link(match):
+        label = match.group(1)
+        url = match.group(2)
+        if not re.match(r"^https?://", url, re.I):
+            return match.group(0)
+        token = f"ZEENALINKTOKEN{len(links)}"
+        links.append(f'<a href="{html.escape(url, quote=True)}">{label}</a>')
+        return token
+
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", hold_link, text)
+    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
+    text = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"<i>\1</i>", text)
+    text = re.sub(r"_(.+?)_", r"<i>\1</i>", text)
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    for index, link in enumerate(links):
+        text = text.replace(f"ZEENALINKTOKEN{index}", link)
+    return text
+
+
+async def render_reply_template(bot, chat_id: int, user, answer: str, markdown: bool = False) -> str:
+    """Expand reply placeholders for the user who triggered the reply."""
     if not user:
-        return html.escape(answer)
+        return markdown_to_html(answer) if markdown else html.escape(answer)
+    answer = markdown_to_html(answer) if markdown else html.escape(answer)
 
     full_name = user.full_name or user.first_name or str(user.id)
     username = f"@{user.username}" if user.username else "لا يوجد"
