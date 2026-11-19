@@ -6,9 +6,11 @@ on:
       - main
       - zeena-stage5-contests-voting-2026-11-19
       - zeena-stage6-games-bank-2026-11-19
+      - zeena-stage7-entertainment-2026-11-19
   pull_request:
     branches:
       - main
+      - zeena-stage6-games-bank-2026-11-19
   workflow_dispatch:
 
 permissions:

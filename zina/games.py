@@ -235,7 +235,7 @@ async def safe_entertainment_command(m: Message):
         ".كت تويت": "🐦 تحدي كت تويت",
         ".زووم": "🔎 تحدي زووم",
     }
-    await m.answer(f"<b>{labels[command]}</b>\\n{html.escape(prompt)}")
+    await m.answer(f"<b>{labels[command]}</b>\n{html.escape(prompt)}")
 
 
 @router.message(F.text.in_({".الألعاب", ".العاب", ".قائمة الألعاب"}))
