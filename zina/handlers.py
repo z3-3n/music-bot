@@ -612,7 +612,11 @@ async def text_handler(m: Message):
             return
         raising = text.startswith(".رفع ")
         role_name = after(text, ".رفع " if raising else ".تنزيل ").strip()
-        role_name = "اساسي" if role_name == "أساسي" else role_name
+        role_name = {
+            "أساسي": "اساسي",
+            "مالك أساسي": "مالك اساسي",
+            "أدمن": "ادمن",
+        }.get(role_name, role_name)
         if role_name not in ROLE_POWER or role_name == "مالك المجموعة":
             await m.reply("الرتبة غير معروفة. الرتب المتاحة: " + "، ".join(r for r in ROLE_NAMES if r != "مالك المجموعة"))
             return
