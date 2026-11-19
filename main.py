@@ -24,6 +24,7 @@ from zina.owner_commands import router as owner_router
 from zina.bank import router as bank_router
 from zina.games import router as games_router
 from zina.developers import router as developers_router
+from zina.contests import router as contests_router, init_contests_db
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
@@ -32,10 +33,12 @@ async def main():
     if not BOT_TOKEN:
         raise RuntimeError("ضع BOT_TOKEN في متغيرات البيئة داخل لوحة الاستضافة")
     await init_db()
+    await init_contests_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
     dp.message.middleware(CommandLockMiddleware())
+    dp.include_router(contests_router)
     dp.include_router(developers_router)
     dp.include_router(rank_router)
     dp.include_router(media_router)
@@ -56,6 +59,7 @@ async def main():
         BotCommand(command="id", description="معرفة الآيدي"),
         BotCommand(command="shortcuts", description="الاختصارات"),
         BotCommand(command="dev", description="لوحة المطورين (للفريق فقط)"),
+        BotCommand(command="contests", description="المسابقات"),
     ])
     logging.info("ZEENA is starting")
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
