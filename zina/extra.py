@@ -1,38 +1,17 @@
-import os, html, random, asyncio, logging, re, time
-from datetime import datetime, timedelta, timezone
+import os, html, random, logging, re
 from aiogram import Router, F
-from aiogram.filters import Command
-from aiogram.types import Message, PollAnswer, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from aiogram.types import Message
 from groq import AsyncGroq
-from zina.db import execute, one, all_rows, ensure_group
-from zina.config import OWNER_IDS
+from zina.db import execute, one, all_rows
 from zina.roles import power, BASIC_POWER, GLOBAL_DEVELOPER_POWER
-from zina.command_locks import CommandLockMiddleware
 
 router = Router()
-router.message.middleware(CommandLockMiddleware())
 AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( لل[كک]ل| للجميع)?$")
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 _games = {}
 
-
-def parse_poll_payload(payload: str):
-    parts = [part.strip() for part in payload.split("|")]
-    if len(parts) < 3 or not parts[0]:
-        raise ValueError("أدخل السؤال وخيارين على الأقل.")
-    options = [option for option in parts[1:11] if option]
-    if not 2 <= len(options) <= 10:
-        raise ValueError("يجب إدخال خيارين على الأقل، وبحد أقصى 10 خيارات غير فارغة.")
-    return parts[0], options
-
-def admin(m):
-    return m.from_user and m.from_user.id in OWNER_IDS
-
-async def can_admin(m):
-    # رتبة المدير وما فوقها تستطيع فتح لوحة التحكم، مثل بقية أوامر الإدارة.
-    return bool(m.from_user and (m.from_user.id in OWNER_IDS or await power(m.bot,m.chat.id,m.from_user.id) >= 300))
 
 @router.message(F.text.regexp(AI_TOGGLE_PATTERN))
 async def ai_toggle(m: Message):
@@ -134,13 +113,6 @@ async def challenge(m: Message):
     await m.reply("🎯 تحدي زينا\n" + random.choice(prompts))
 
 
-@router.message(F.text == ".لغز")
-async def riddle(m: Message):
-    riddles=[("ما الشيء الذي كلما أخذت منه كبر؟","الحفرة"),("له أوراق وليس نباتاً، وله جلد وليس حيواناً؟","الكتاب"),("ما الذي يمشي بلا أرجل؟","الوقت")]
-    q,a=random.choice(riddles)
-    _games[m.chat.id]=(a, m.from_user.id, time.monotonic() + 180)
-    await m.reply("🧩 "+q+"\nأرسل إجابتك!")
-    
 @router.message(F.text == ".نقاطي")
 async def mypoints(m: Message):
     if m.chat.type=="private": return
@@ -160,51 +132,6 @@ async def leaderboard(m: Message):
     if not rows:
         await m.reply("لا توجد نقاط مسجلة بعد."); return
     await m.reply("🏆 <b>لوحة المتصدرين</b>\n"+"\n".join(f"{i}. <code>{u}</code> — {p}" for i,(u,p) in enumerate(rows,1)))
-
-@router.message(F.text.startswith(".تصويت "))
-async def poll(m: Message):
-    if m.chat.type=="private":
-        await m.reply("التصويت متاح داخل المجموعة."); return
-    try:
-        question, options = parse_poll_payload(m.text[8:])
-    except ValueError as error:
-        await m.reply(f"{error}\nالصيغة: .تصويت السؤال | خيار 1 | خيار 2")
-        return
-    await m.bot.send_poll(m.chat.id, question, options, is_anonymous=False)
-
-@router.message(F.text, lambda m: m.chat.id in _games and not (m.text or "").strip().startswith((".", "/")))
-async def game_answer(m: Message):
-    game = _games.get(m.chat.id)
-    if not game or not m.from_user or m.from_user.is_bot:
-        return
-    await execute(
-        "INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) "
-        "ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1",
-        (m.chat.id, m.from_user.id),
-    )
-    await execute(
-        "INSERT INTO points(chat_id,user_id,points) VALUES(?,?,1) "
-        "ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+1",
-        (m.chat.id, m.from_user.id),
-    )
-    answer, asker_id, expires_at = game
-    if time.monotonic() >= expires_at:
-        _games.pop(m.chat.id, None)
-        await m.reply("انتهى وقت اللغز. أرسل .لغز لبدء لغز جديد.")
-        return
-    if m.from_user.id == asker_id:
-        await m.reply("خلّ شخصاً آخر يجاوب 😄")
-        return
-    if (m.text or "").strip().casefold() == answer.casefold():
-        _games.pop(m.chat.id, None)
-        await execute(
-            "INSERT INTO points(chat_id,user_id,points) VALUES(?,?,5) "
-            "ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+5",
-            (m.chat.id, m.from_user.id),
-        )
-        await m.reply("🎉 إجابة صحيحة! حصلت على 5 نقاط.")
-    else:
-        await m.reply("ليست الإجابة الصحيحة، حاول مرة أخرى.")
 
 @router.message(F.text.startswith(".موسيقى "))
 async def music(m: Message):
