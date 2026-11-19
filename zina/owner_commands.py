@@ -70,3 +70,36 @@ async def list_special_replies(message: Message):
     lines = ["✨ <b>الردود المميزة</b>"]
     lines.extend(f"• <code>{html.escape(keyword)}</code> = {html.escape(answer[:180])}" for keyword, answer in rows[:50])
     await message.reply("\n".join(lines))
+
+
+@router.message(F.text.regexp(r"^\\.مسح امر(?:\\s|$)"))
+async def delete_custom_alias(message: Message):
+    if not await require_owner_basic(message):
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 3 or not parts[2].strip():
+        await message.reply("الصيغة: مسح امر اسم_الاختصار")
+        return
+    alias = parts[2].strip()
+    cur = await execute(
+        "DELETE FROM command_aliases WHERE chat_id=? AND alias=?",
+        (message.chat.id, alias),
+    )
+    await message.reply("🗑 تم حذف الاختصار." if cur.rowcount else "لم أجد هذا الاختصار.")
+
+
+@router.message(F.text.in_({".الأوامر المضافة", "الأوامر المضافة"}))
+async def list_custom_aliases(message: Message):
+    if message.chat.type == "private":
+        await message.reply("الأوامر المضافة تظهر داخل المجموعة.")
+        return
+    rows = await all_rows(
+        "SELECT alias,command FROM command_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE",
+        (message.chat.id,),
+    )
+    if not rows:
+        await message.reply("لا توجد أوامر مضافة لهذه المجموعة.")
+        return
+    lines = ["🧩 <b>الأوامر المضافة</b>"]
+    lines.extend(f"• {html.escape(alias)} ← {html.escape(command)}" for alias, command in rows[:50])
+    await message.reply("\\n".join(lines))
