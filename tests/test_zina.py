@@ -146,6 +146,10 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertIn("🩵 تشغيل منع التكرار", labels)
         self.assertIn("🟠 إيقاف منع الروابط", labels)
         self.assertFalse(any("🟢" in label or "🔴" in label for label in labels))
+        toggle_rows = [row for row in keyboard.inline_keyboard if any(button.callback_data and button.callback_data.startswith("zina:toggle:") for button in row)]
+        self.assertEqual(len(toggle_rows), 3)
+        self.assertTrue(all(len(row) == 1 for row in toggle_rows))
+        self.assertEqual({row[0].callback_data for row in toggle_rows}, {"zina:toggle:welcome", "zina:toggle:antiflood", "zina:toggle:anti_links"})
 
         enabled_ai = submenu_keyboard("ai", (1, 1, 0), ai_enabled=True)
         disabled_ai = submenu_keyboard("ai", (1, 1, 0), ai_enabled=False)
