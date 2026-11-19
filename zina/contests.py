@@ -20,6 +20,11 @@ from zina.roles import power, BASIC_POWER, ROLE_POWER
 router = Router(name="contests")
 log = logging.getLogger(__name__)
 _question_tasks: dict[tuple[int, int], asyncio.Task] = {}
+_session_locks: dict[int, asyncio.Lock] = {}
+
+
+def _session_lock(session_id: int) -> asyncio.Lock:
+    return _session_locks.setdefault(session_id, asyncio.Lock())
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
@@ -165,7 +170,7 @@ async def contests_entry(message: Message):
     )
 
 
-@router.message(CommandStart(deep_link=True), F.text.regexp(r"^/start\\s+contest_"))
+@router.message(CommandStart(deep_link=True), F.text.regexp(r"^/start\s+contest_"))
 async def contest_deep_start(message: Message, command: CommandStart):
     payload = (command.args or "").strip()
     match = re.fullmatch(r"contest_(manual|ai)_(-?\d+)", payload)
@@ -240,10 +245,14 @@ async def contest_callbacks(q: CallbackQuery):
 
     if action == "finish":
         session_id=int(parts[2])
-        s=await one("SELECT chat_id FROM contest_sessions WHERE id=?",(session_id,))
+        s=await one("SELECT chat_id,status FROM contest_sessions WHERE id=?",(session_id,))
         if not s or not await _can_stop(q.bot,s[0],user_id):
-            await q.answer("إيقاف المسابقة متاح للمالك والأساسي والرتب الأعلى.",show_alert=True); return
-        await _finish_contest(q.bot,session_id); await q.answer("تم إيقاف المسابقة."); return
+            await q.answer("إنهاء المسابقة متاح للمالك والأساسي والرتب الأعلى.",show_alert=True); return
+        if not can_transition_contest(s[1], "finish"):
+            await q.answer("هذه المسابقة منتهية بالفعل.",show_alert=True); return
+        finished=await _finish_contest(q.bot,session_id)
+        await q.answer("تم إنهاء المسابقة." if finished else "المسابقة منتهية بالفعل.",show_alert=not finished)
+        return
 
     if action == "appendquestion":
         draft_id=int(parts[2]); d=await _draft(draft_id)
@@ -363,28 +372,44 @@ async def contest_callbacks(q: CallbackQuery):
                 await q.answer("إيقاف المسابقة متاح للمالك والأساسي والرتب الأعلى.",show_alert=True); return
         elif not await _can_control(q.bot,s[2],user_id):
             await q.answer("إرسال الأسئلة واستكمالها للمالك الأساسي والرتب الأعلى.",show_alert=True); return
-        if action=="pause":
-            await execute("UPDATE contest_sessions SET status='paused' WHERE id=?",(session_id,))
-            task=_question_tasks.pop((session_id,s[5]),None)
-            if task and not task.done():
-                task.cancel()
-            await q.message.edit_reply_markup(reply_markup=_session_keyboard(session_id,"paused"))
-            await q.answer("تم إيقاف المسابقة مؤقتاً."); return
-        if action=="resume":
-            await execute("UPDATE contest_sessions SET status='active' WHERE id=?",(session_id,))
-            pending=await one("SELECT sent FROM contest_questions WHERE draft_id=? AND question_no=?",(s[1],s[5]))
-            # Keep the control buttons on the pinned announcement after every resume.
-            await q.message.edit_reply_markup(reply_markup=_session_keyboard(session_id,"active"))
-            if pending and pending[0] == 1:
-                draft=await one("SELECT duration FROM contest_drafts WHERE id=?",(s[1],))
-                if draft and draft[0]:
-                    _schedule_question_timeout(q.bot,session_id,s[5],draft[0])
-                await q.bot.send_message(s[2],"▶️ استؤنفت المسابقة. السؤال الحالي ما زال مفتوحاً لاستقبال الإجابات.")
-            await q.answer("استؤنفت المسابقة."); return
+        if action in ("pause", "resume"):
+            async with _session_lock(session_id):
+                fresh=await one("SELECT status,current_no,draft_id FROM contest_sessions WHERE id=?",(session_id,))
+                if not fresh or not can_transition_contest(fresh[0],action):
+                    await q.answer("لا يمكن تنفيذ هذا الإجراء؛ حالة المسابقة تغيرت.",show_alert=True)
+                    return
+                if action=="pause":
+                    await execute("UPDATE contest_sessions SET status='paused' WHERE id=? AND status='active'",(session_id,))
+                    task=_question_tasks.pop((session_id,fresh[1]),None)
+                    if task and not task.done():
+                        task.cancel()
+                    await q.message.edit_reply_markup(reply_markup=_session_keyboard(session_id,"paused"))
+                    await q.answer("تم إيقاف المسابقة مؤقتاً.")
+                    return
+                await execute("UPDATE contest_sessions SET status='active' WHERE id=? AND status='paused'",(session_id,))
+                pending=await one("SELECT sent FROM contest_questions WHERE draft_id=? AND question_no=?",(fresh[2],fresh[1]))
+                await q.message.edit_reply_markup(reply_markup=_session_keyboard(session_id,"active"))
+                if pending and pending[0] == 1:
+                    draft=await one("SELECT duration FROM contest_drafts WHERE id=?",(fresh[2],))
+                    if draft and draft[0]:
+                        _schedule_question_timeout(q.bot,session_id,fresh[1],draft[0])
+                    await q.bot.send_message(s[2],"▶️ استؤنفت المسابقة. السؤال الحالي ما زال مفتوحاً لاستقبال الإجابات.")
+                await q.answer("استؤنفت المسابقة.")
+                return
         if s[4] != "active":
-            await q.answer("المسابقة متوقفة مؤقتاً.",show_alert=True); return
+            await q.answer("المسابقة متوقفة أو منتهية.",show_alert=True); return
         sent=await _publish_next(q.bot,session_id)
         await q.answer("تم إرسال السؤال التالي." if sent else "لم يُرسل سؤال جديد؛ احسم السؤال الحالي أولاً أو أضف أسئلة.",show_alert=not sent)
+
+
+def can_transition_contest(status: str, action: str) -> bool:
+    if action == "pause":
+        return status == "active"
+    if action == "resume":
+        return status == "paused"
+    if action == "finish":
+        return status in {"active", "paused", "awaiting_more"}
+    return False
 
 
 def _session_keyboard(session_id,status):
@@ -436,6 +461,11 @@ async def _generate_ai_questions(message,draft_id,pending):
 
 
 async def _publish_next(bot,session_id):
+    async with _session_lock(session_id):
+        return await _publish_next_locked(bot,session_id)
+
+
+async def _publish_next_locked(bot,session_id):
     s=await one("SELECT draft_id,chat_id,status,current_no FROM contest_sessions WHERE id=?",(session_id,))
     if not s or s[2]!="active": return False
     draft_id,chat_id,_,current_no=s
@@ -516,11 +546,21 @@ async def _question_timeout(bot,session_id,qno,duration):
 
 
 async def _close_question(bot,session_id,qno,winner_id,display_name):
-    s=await one("SELECT chat_id,question_message_id,draft_id FROM contest_sessions WHERE id=?",(session_id,))
-    if not s: return
-    closed=await execute("UPDATE contest_questions SET sent=2 WHERE draft_id=? AND question_no=? AND sent=1",(s[2],qno))
+    async with _session_lock(session_id):
+        return await _close_question_locked(bot,session_id,qno,winner_id,display_name)
+
+
+async def _close_question_locked(bot,session_id,qno,winner_id,display_name):
+    s=await one("SELECT chat_id,question_message_id,draft_id,status,current_no FROM contest_sessions WHERE id=?",(session_id,))
+    if not s or s[3] != "active" or s[4] != qno:
+        return False
+    closed=await execute(
+        "UPDATE contest_questions SET sent=2 WHERE draft_id=? AND question_no=? AND sent=1 "
+        "AND EXISTS (SELECT 1 FROM contest_sessions WHERE id=? AND status='active' AND current_no=?)",
+        (s[2],qno,session_id,qno)
+    )
     if closed.rowcount != 1:
-        return
+        return False
     task=_question_tasks.pop((session_id,qno),None)
     if task and task is not asyncio.current_task() and not task.done():
         task.cancel()
@@ -536,6 +576,7 @@ async def _close_question(bot,session_id,qno,winner_id,display_name):
         await bot.send_message(s[0],notice)
     except TelegramAPIError: pass
     await _update_intro(bot,session_id)
+    return True
 
 
 async def _update_intro(bot,session_id):
@@ -618,13 +659,24 @@ async def contest_noise_cleanup(message:Message):
 
 
 async def _finish_contest(bot,session_id):
-    s=await one("SELECT chat_id,draft_id,intro_message_id FROM contest_sessions WHERE id=?",(session_id,))
-    if not s:return
-    current=await one("SELECT current_no FROM contest_sessions WHERE id=?",(session_id,))
-    task=_question_tasks.pop((session_id,current[0]),None) if current else None
+    async with _session_lock(session_id):
+        return await _finish_contest_locked(bot,session_id)
+
+
+async def _finish_contest_locked(bot,session_id):
+    s=await one("SELECT chat_id,draft_id,intro_message_id,current_no,status FROM contest_sessions WHERE id=?",(session_id,))
+    if not s or not can_transition_contest(s[4], "finish"):
+        return False
+    updated=await execute(
+        "UPDATE contest_sessions SET status='finished',ended_at=? "
+        "WHERE id=? AND status IN ('active','paused','awaiting_more')",
+        (time.time(),session_id)
+    )
+    if updated.rowcount != 1:
+        return False
+    task=_question_tasks.pop((session_id,s[3]),None)
     if task and not task.done():
         task.cancel()
-    await execute("UPDATE contest_sessions SET status='finished',ended_at=? WHERE id=?",(time.time(),session_id))
     rows=await all_rows("SELECT user_id,display_name,points FROM contest_scores WHERE session_id=? ORDER BY points DESC, user_id LIMIT 20",(session_id,))
     lines=["🏁 <b>انتهت المسابقة!</b>","", "<b>النتيجة النهائية:</b>"]
     if rows:
@@ -636,6 +688,7 @@ async def _finish_contest(bot,session_id):
     await bot.send_message(s[0],"\n".join(lines))
     try: await bot.edit_message_reply_markup(s[0],s[2],reply_markup=None)
     except TelegramAPIError: pass
+    return True
 
 
 @router.message(PrivateWizardFilter())
