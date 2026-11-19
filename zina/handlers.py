@@ -5,8 +5,9 @@ from aiogram.filters import Command
 from aiogram.types import Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatPermissions
 from aiogram.exceptions import TelegramAPIError
 from zina.db import execute, one, all_rows, ensure_group
-from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER
+from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER, can_unlock_command, can_change_group_role
 from zina.config import OWNER_IDS
+from zina.bank import apply_points
 from zina.reply_templates import render_reply_template
 
 router = Router()
@@ -67,13 +68,14 @@ async def help_command(m: Message):
     await m.answer(
         "🖤 <b>قائمة أوامر زينا | ZEENA</b>\n\n"
         "<b>الأساسيات:</b> /start ، /help ، /id ، /settings ، /panel ، /stats ، /shortcuts\n"
+        "<b>المطورون:</b> /dev أو لوحة المطورين (لأعضاء فريق ZEENA فقط وفي الخاص).\n"
         "<b>الإدارة:</b> حظر ، فك حظر ، طرد ، كتم ، فك كتم ، تحذير ، مسح ، تثبيت\n"
         "<b>الحماية:</b> ترحيب تشغيل/ايقاف ، منع الروابط تشغيل/ايقاف ، منع التكرار تشغيل/ايقاف\n"
         "<b>القوانين والردود:</b> قوانين ، اضف قوانين النص ، اضف رد الكلمة = الرد ، حذف رد الكلمة\n"
         "<b>الرتب:</b> بالرد على العضو: رفع اسم الرتبة / تنزيل اسم الرتبة\n"
         "<b>قفل الأوامر:</b> قفل امر ثم أرسل اسم الأمر واختر الرتبة، وفتح امر ثم أرسل اسم الأمر\n"
         "<b>الترفيه:</b> نكتة ، حقيقة ، تحدي ، لغز ، تصويت السؤال | خيار 1 | خيار 2\n"
-        "<b>النقاط:</b> نقاطي ، سمعتي ، المتصدرين\n"
+        "<b>النقاط والبنك:</b> نقاطي ، سمعتي ، رصيدي ، كشف حساب ، سجل البنك ، متصدرين البنك ، تحويل (بالرد) ، مكافأتي ، اضف نقاط ، خصم نقاط\n"        "<b>الألعاب:</b> الألعاب ، لغز ، رياضيات ، عواصم ، أعلام ، إنجليزي ، إيموجي ، دين ، عامة ، كلمات ، حروف ، المختلف ، العكس ، أمثلة ، الأسرع ، ترتيب ، تفكيك ، كتابة ، اسألني\n"
         "<b>المجتمع:</b> بالرد على العضو: همس نص الرسالة ، مسابقة السؤال | الصحيح | خطأ 1 | خطأ 2 ، سحب الجائزة | الدقائق | عدد الفائزين\n"
         "<b>أوامر المالك الأساسي:</b> اضف رد مميز الكلمة = الرد، مسح رد مميز الكلمة، الردود المميزة.\n"
         "<b>الصوتيات:</b> الصوتيات ، اضف صوت الاسم ثم أرسل الملف، مسح صوت الاسم، مسح الصوتيات (للمالك الأساسي وما فوق)\n"
@@ -92,6 +94,9 @@ async def start_settings_callback(q: CallbackQuery):
 @router.message(Command("id"))
 async def id_cmd(m: Message):
     u = m.reply_to_message.from_user if m.reply_to_message else m.from_user
+    if not u:
+        await m.answer("تعذر تحديد آيدي الحساب من هذه الرسالة.")
+        return
     await m.answer(f"🆔 آيدي الحساب: <code>{u.id}</code>\n🆔 آيدي المجموعة: <code>{m.chat.id}</code>")
 
 
@@ -102,7 +107,7 @@ pending_word_reaction = {}
 
 def settings_keyboard(cfg):
     def state(label, value):
-        return f"{'🟢' if value else '🔴'} {label}: {'تشغيل' if value else 'إيقاف'}"
+        return f"{'🟠 إيقاف' if value else '🩵 تشغيل'} {label}"
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🛡️ إعدادات الحماية",callback_data="zina:security")],
         [InlineKeyboardButton(text="👮 إعدادات الإدارة",callback_data="zina:moderation")],
@@ -122,7 +127,7 @@ def settings_keyboard(cfg):
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
 
-def submenu_keyboard(section, cfg, ai_enabled=False):
+def submenu_keyboard(section, cfg, ai_enabled=True):
     rows = []
     if section == "security":
         rows = [
@@ -174,6 +179,7 @@ def submenu_keyboard(section, cfg, ai_enabled=False):
     rows.append([InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
+@router.message(Command("panel"))
 @router.message(Command("settings"))
 async def settings(m: Message):
     if m.chat.type == "private":
@@ -185,6 +191,22 @@ async def settings(m: Message):
     await ensure_group(m.chat.id)
     cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(m.chat.id,))
     await m.answer("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",reply_markup=settings_keyboard(cfg))
+
+@router.message(Command("stats"))
+async def stats_command(m: Message):
+    if m.chat.type == "private":
+        await m.answer("إحصائيات المجموعة متاحة داخل المجموعات.")
+        return
+    if not m.from_user or not await can_manage_group(m.bot, m.chat.id, m.from_user.id):
+        await m.answer("عرض إحصائيات المجموعة متاح للمدير والرتب الأعلى.")
+        return
+    row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (m.chat.id,))
+    pts = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (m.chat.id,))
+    await m.answer(
+        f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\n"
+        f"الرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {pts[0]}"
+    )
+
 
 @router.callback_query(F.data.startswith("zina:"))
 async def settings_callback(q: CallbackQuery):
@@ -300,8 +322,10 @@ async def settings_callback(q: CallbackQuery):
         if await power(q.bot, chat_id, q.from_user.id) < BASIC_POWER:
             await q.answer("إعداد الذكاء لهذه المجموعة لمالك المجموعة والأساسي وما فوق.", show_alert=True)
             return
-        current = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
-        enabled = 0 if current and current[0] else 1
+        group_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
+        global_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
+        current_enabled = group_row[0] if group_row else (global_row[0] if global_row else 1)
+        enabled = 0 if current_enabled else 1
         await execute(
             "INSERT INTO ai_settings(chat_id,enabled) VALUES(?,?) "
             "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled",
@@ -310,11 +334,7 @@ async def settings_callback(q: CallbackQuery):
         await q.message.edit_text(
             "🤖 إعدادات الذكاء الاصطناعي\n"
             + ("تم تشغيل الذكاء الاصطناعي لهذه المجموعة." if enabled else "تم إيقاف الذكاء الاصطناعي لهذه المجموعة."),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text=f"{'🟠 إيقاف' if enabled else '🩵 تشغيل'} الذكاء الاصطناعي", callback_data="zina:ai_toggle")],
-                [InlineKeyboardButton(text="ℹ️ أوامر الذكاء الاصطناعي", callback_data="zina:ai_info")],
-                [InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")],
-            ]),
+            reply_markup=submenu_keyboard("ai", cfg, ai_enabled=bool(enabled)),
         )
         await q.answer("تم تحديث الحالة.")
         return
@@ -352,10 +372,11 @@ async def settings_callback(q: CallbackQuery):
         await q.answer()
         return
     if action in titles:
-        ai_enabled = False
+        ai_enabled = True
         if action == "ai":
-            ai_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
-            ai_enabled = bool(ai_row and ai_row[0])
+            group_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
+            global_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
+            ai_enabled = bool(group_row[0] if group_row else (global_row[0] if global_row else 1))
         await q.message.edit_text(
             titles[action] + "\nاختر الإعداد أو الإجراء المطلوب:",
             reply_markup=submenu_keyboard(action, cfg, ai_enabled=ai_enabled),
@@ -574,7 +595,7 @@ async def text_handler(m: Message):
         except TelegramAPIError:
             logging.info("Reaction %s is not available in chat %s", selected_emoji, chat_id)
         await execute("INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1", (chat_id,uid))
-        await execute("INSERT INTO points(chat_id,user_id,points) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+1", (chat_id,uid))
+        await apply_points(chat_id, uid, 1, "مشاركة برسالة", f"message:{chat_id}:{m.message_id}")
 
     if text == ".قفل امر" or text.startswith(".قفل امر "):
         if not m.from_user or await power(m.bot, chat_id, uid) < BASIC_POWER:
@@ -601,8 +622,24 @@ async def text_handler(m: Message):
         if not command_name:
             await m.reply("اكتب: فتح امر ثم اسم الأمر.")
             return
-        cur = await execute("DELETE FROM command_locks WHERE chat_id=? AND command=?", (chat_id, command_name))
-        await m.reply("تم فتح الأمر للجميع." if cur.rowcount else "هذا الأمر غير مقفل.")
+        lock = await one(
+            "SELECT min_role FROM command_locks WHERE chat_id=? AND command=?",
+            (chat_id, command_name),
+        )
+        if not lock:
+            await m.reply("هذا الأمر غير مقفل.")
+            return
+        actor_power = await power(m.bot, chat_id, uid)
+        if not can_unlock_command(actor_power, lock[0]):
+            await m.reply(
+                f"لا يمكنك فتح هذا الأمر؛ فتحه يتطلب رتبة <b>{html.escape(lock[0])}</b> أو رتبة أعلى."
+            )
+            return
+        await execute(
+            "DELETE FROM command_locks WHERE chat_id=? AND command=?",
+            (chat_id, command_name),
+        )
+        await m.reply("تم فتح الأمر للجميع.")
         return
 
     if text == ".اضف امر":
@@ -643,16 +680,22 @@ async def text_handler(m: Message):
             return
         actor_power = await power(m.bot, chat_id, uid)
         target_power = await power(m.bot, chat_id, target.id)
-        if actor_power <= target_power or actor_power <= ROLE_POWER[role_name]:
+        actor_is_creator = await is_group_creator(m.bot, chat_id, uid)
+        target_role = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+        target_is_basic = bool(target_role and target_role[0] in ("اساسي", "أساسي"))
+        if not can_change_group_role(
+            actor_power, target_power, role_name,
+            actor_is_group_creator=actor_is_creator,
+            target_is_basic=target_is_basic,
+        ):
             await m.reply("لا يمكنك تعديل رتبة مساوية لرتبتك أو أعلى منها.")
             return
         if role_name == "اساسي":
-            if not await is_group_creator(m.bot, chat_id, uid):
+            if not actor_is_creator:
                 await m.reply("تعيين رتبة أساسي محصور بمالك المجموعة الأصلي.")
                 return
             count_row = await one("SELECT COUNT(*) FROM roles WHERE chat_id=? AND role IN ('اساسي','أساسي')", (chat_id,))
-            existing = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, target.id))
-            if raising and (not existing or existing[0] not in ("اساسي", "أساسي")) and count_row[0] >= 2:
+            if raising and not target_is_basic and count_row[0] >= 2:
                 await m.reply("لا يمكن تعيين رتبة أساسي لأكثر من شخصين في المجموعة.")
                 return
         if raising:

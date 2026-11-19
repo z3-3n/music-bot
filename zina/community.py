@@ -34,20 +34,6 @@ def parse_giveaway_payload(payload: str):
     return parts[0], duration, winners
 
 
-def parse_quiz_payload(payload: str):
-    parts = [part.strip() for part in payload.split("|")]
-    if len(parts) < 4 or not parts[0]:
-        raise ValueError("الصيغة: .مسابقة السؤال | الإجابة الصحيحة | خيار خاطئ 1 | خيار خاطئ 2")
-    options = [option for option in parts[1:11] if option]
-    if not 3 <= len(options) <= 10:
-        raise ValueError("أدخل الإجابة الصحيحة وخيارين خاطئين على الأقل، وبحد أقصى 10 خيارات.")
-    if len(parts[0]) > 300 or any(len(option) > 100 for option in options):
-        raise ValueError("السؤال يجب ألا يتجاوز 300 حرف، وكل خيار 100 حرف.")
-    if len(set(option.casefold() for option in options)) != len(options):
-        raise ValueError("لا تكرر الخيارات.")
-    return parts[0], options
-
-
 @router.message(F.text.regexp(r"^\.(همس|همسة|اهمس|اهمسلي|ه)(?:\s|$)"))
 async def whisper(m: Message):
     if m.chat.type == "private" or not m.from_user or m.from_user.is_bot:
@@ -96,28 +82,6 @@ async def whisper(m: Message):
     await m.reply("📨 تم إرسال الهمسة بشكل خاص.")
 
 
-@router.message(F.text.startswith(".مسابقة"))
-async def quiz(m: Message):
-    if m.chat.type == "private":
-        await m.reply("المسابقة متاحة داخل المجموعات.")
-        return
-    payload = (m.text or "")[len(".مسابقة"):].strip()
-    try:
-        question, options = parse_quiz_payload(payload)
-    except ValueError as error:
-        await m.reply(str(error))
-        return
-    await m.bot.send_poll(
-        m.chat.id,
-        question,
-        options,
-        type="quiz",
-        correct_option_id=0,
-        is_anonymous=False,
-        open_period=300,
-    )
-
-
 @router.message(F.text.startswith(".سحب "))
 async def create_giveaway(m: Message):
     if m.chat.type == "private" or not m.from_user:
@@ -139,7 +103,7 @@ async def create_giveaway(m: Message):
     )
     giveaway_id = cur.lastrowid
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎁 شارك في السحب", callback_data=f"bg:join:{giveaway_id}")]
+        [InlineKeyboardButton(text="🎁 شارك في السحب", callback_data=f"zn:join:{giveaway_id}")]
     ])
     await m.answer(
         f"🎉 <b>سحب جديد #{giveaway_id}</b>\n"
@@ -151,7 +115,54 @@ async def create_giveaway(m: Message):
     )
 
 
-@router.callback_query(F.data.startswith("bg:join:"))
+
+@router.message(F.text == ".السحوبات")
+async def list_giveaways(m: Message):
+    rows = await all_rows(
+        "SELECT g.id,g.prize,g.winners_count,g.ends_at,COUNT(e.user_id) "
+        "FROM giveaways g LEFT JOIN giveaway_entries e ON e.giveaway_id=g.id "
+        "WHERE g.chat_id=? AND g.status='active' "
+        "GROUP BY g.id ORDER BY g.ends_at ASC LIMIT 20",
+        (m.chat.id,),
+    )
+    if not rows:
+        await m.reply("لا توجد سحوبات نشطة في هذه المجموعة.")
+        return
+    now = time.time()
+    lines = ["🎁 <b>السحوبات النشطة</b>"]
+    for giveaway_id, prize, winners, ends_at, entries in rows:
+        remaining = max(0, int((ends_at - now + 59) // 60))
+        lines.append(
+            f"#{giveaway_id} — {html.escape(prize)} | "
+            f"الفائزون: {winners} | المشاركون: {entries} | المتبقي: {remaining} د"
+        )
+    await m.reply("\n".join(lines))
+
+
+@router.message(F.text.startswith(".الغاء السحب "))
+async def cancel_giveaway(m: Message):
+    if not m.from_user or await power(m.bot, m.chat.id, m.from_user.id) < ROLE_POWER["مدير"]:
+        await m.reply("إلغاء السحوبات للمدير والرتب الأعلى فقط.")
+        return
+    try:
+        giveaway_id = int((m.text or "").split(maxsplit=2)[2])
+        if giveaway_id < 1:
+            raise ValueError
+    except (ValueError, IndexError):
+        await m.reply("الصيغة: الغاء السحب رقم")
+        return
+    result = await execute(
+        "UPDATE giveaways SET status='cancelled' "
+        "WHERE id=? AND chat_id=? AND status='active'",
+        (giveaway_id, m.chat.id),
+    )
+    if result.rowcount:
+        await m.reply(f"تم إلغاء السحب #{giveaway_id}.")
+    else:
+        await m.reply("السحب غير موجود أو انتهى أو سبق إلغاؤه.")
+
+
+@router.callback_query(F.data.startswith("zn:join:"))
 async def join_giveaway(q: CallbackQuery):
     if not q.message or q.message.chat.type == "private" or not q.from_user or q.from_user.is_bot:
         await q.answer("المشاركة متاحة لأعضاء المجموعة فقط.", show_alert=True)
@@ -185,10 +196,14 @@ async def join_giveaway(q: CallbackQuery):
 
 
 async def giveaway_worker(bot: Bot):
+    # Recover interrupted draws once at startup. Retry if the database is temporarily
+    # unavailable; an exception here must not silently kill the background worker.
+    recovery_done = False
     while True:
         try:
-            # Recover a giveaway interrupted while the process was restarting.
-            await execute("UPDATE giveaways SET status='active' WHERE status='drawing'")
+            if not recovery_done:
+                await execute("UPDATE giveaways SET status='active' WHERE status='drawing'")
+                recovery_done = True
             due = await all_rows(
                 "SELECT id,chat_id,prize,winners_count FROM giveaways "
                 "WHERE status='active' AND ends_at<=?",
@@ -206,7 +221,7 @@ async def giveaway_worker(bot: Bot):
                     (giveaway_id,),
                 )
                 participants = [row[0] for row in entries]
-                winners = random.sample(participants, min(winners_count, len(participants)))
+                winners = random.SystemRandom().sample(participants, min(winners_count, len(participants)))
                 if winners:
                     winner_lines = [
                         f"• <a href=\"tg://user?id={user_id}\">الفائز {index}</a>"
@@ -226,6 +241,13 @@ async def giveaway_worker(bot: Bot):
                     await bot.send_message(chat_id, message)
                 except TelegramAPIError:
                     logging.exception("Could not publish giveaway result for %s", giveaway_id)
+                    # Keep it retryable instead of silently closing a giveaway
+                    # whose result was never delivered to the group.
+                    await execute(
+                        "UPDATE giveaways SET status='active' WHERE id=?",
+                        (giveaway_id,),
+                    )
+                    continue
                 await execute(
                     "UPDATE giveaways SET status='ended' WHERE id=?",
                     (giveaway_id,),

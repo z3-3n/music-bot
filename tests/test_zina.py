@@ -4,12 +4,13 @@ from types import SimpleNamespace
 
 from zina.command_locks import normalize_command
 from zina.owner_commands import CLEARABLE_LISTS, NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN, parse_active_members_limit, parse_purge_default_count
-from zina.community import parse_giveaway_payload, parse_quiz_payload
+from zina.community import parse_giveaway_payload
+from zina.polls import parse_quiz_payload, parse_poll_payload
 from zina.db import SCHEMA
-from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
-from zina.handlers import contains_link
+from zina.extra import AI_TOGGLE_PATTERN
+from zina.handlers import contains_link, settings_keyboard, submenu_keyboard
 from zina.reply_templates import markdown_to_html
-from zina.roles import ROLE_POWER
+from zina.roles import ROLE_POWER, can_unlock_command, can_change_group_role
 
 
 class ZinaCoreTests(unittest.TestCase):
@@ -22,6 +23,22 @@ class ZinaCoreTests(unittest.TestCase):
                     self.assertEqual(ROLE_POWER[higher], ROLE_POWER[lower])
                 else:
                     self.assertGreater(ROLE_POWER[higher], ROLE_POWER[lower])
+
+    def test_original_group_creator_can_assign_and_manage_basic_rank(self):
+        self.assertTrue(can_change_group_role(800, 0, "اساسي", True, False))
+        self.assertTrue(can_change_group_role(800, 800, "مدير", True, True))
+        self.assertFalse(can_change_group_role(800, 800, "اساسي", True, True))
+
+    def test_non_creator_cannot_assign_basic_even_with_higher_power(self):
+        self.assertFalse(can_change_group_role(1100, 0, "اساسي", False, False))
+        self.assertFalse(can_change_group_role(800, 800, "مدير", False, True))
+
+    def test_unlock_requires_locked_role_or_higher(self):
+        self.assertTrue(can_unlock_command(ROLE_POWER["مالك المجموعة"], "مالك المجموعة"))
+        self.assertTrue(can_unlock_command(ROLE_POWER["مطور"], "مالك اساسي"))
+        self.assertFalse(can_unlock_command(ROLE_POWER["مالك اساسي"], "مطور"))
+        self.assertFalse(can_unlock_command(ROLE_POWER["مدير"], "مالك المجموعة"))
+        self.assertFalse(can_unlock_command(ROLE_POWER["مالك المجموعة"], "unknown-role"))
 
     def test_ai_toggle_commands(self):
         for command in (
@@ -120,8 +137,23 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(question, "عاصمة اليمن؟")
         self.assertEqual(options, ["صنعاء", "عدن", "تعز"])
         with self.assertRaises(ValueError):
-            parse_quiz_payload("سؤال | صحيح | خيار واحد")
+            parse_quiz_payload("سؤال | صحيح")
 
+    def test_settings_toggles_use_single_cyan_orange_action_buttons(self):
+        keyboard = settings_keyboard((1, 0, 1))
+        labels = [button.text for row in keyboard.inline_keyboard for button in row]
+        self.assertIn("🟠 إيقاف الترحيب", labels)
+        self.assertIn("🩵 تشغيل منع التكرار", labels)
+        self.assertIn("🟠 إيقاف منع الروابط", labels)
+        self.assertFalse(any("🟢" in label or "🔴" in label for label in labels))
+
+        enabled_ai = submenu_keyboard("ai", (1, 1, 0), ai_enabled=True)
+        disabled_ai = submenu_keyboard("ai", (1, 1, 0), ai_enabled=False)
+        enabled_labels = [button.text for row in enabled_ai.inline_keyboard for button in row]
+        disabled_labels = [button.text for row in disabled_ai.inline_keyboard for button in row]
+        self.assertIn("🟠 إيقاف الذكاء الاصطناعي", enabled_labels)
+        self.assertIn("🩵 تشغيل الذكاء الاصطناعي", disabled_labels)
+        self.assertEqual(sum(label.startswith(("🟠 إيقاف", "🩵 تشغيل")) and "الذكاء الاصطناعي" in label for label in enabled_labels), 1)
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")
         try:
@@ -134,11 +166,23 @@ class ZinaCoreTests(unittest.TestCase):
             }
             for table in (
                 "groups_cfg", "roles", "warns", "filters", "points", "stats",
-                "audit", "votes", "command_locks", "ai_settings",
+                "audit", "votes", "poll_registry", "command_locks", "ai_settings",
                 "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
                 "special_replies", "markdown_replies", "audios", "feature_settings",
+                "points_ledger", "game_sessions",
             ):
                 self.assertIn(table, tables)
+            poll_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(poll_registry)")
+            }
+            self.assertTrue({
+                "poll_id", "chat_id", "message_id", "question", "options_json",
+                "poll_type", "correct_option_id", "created_by",
+            }.issubset(poll_columns))
+            vote_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(votes)")
+            }
+            self.assertTrue({"chat_id", "poll_id", "user_id", "option_id"}.issubset(vote_columns))
         finally:
             connection.close()
 

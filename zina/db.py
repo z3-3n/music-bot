@@ -1,3 +1,4 @@
+import os
 import aiosqlite
 from zina.config import DB_PATH
 
@@ -13,6 +14,7 @@ CREATE TABLE IF NOT EXISTS points(chat_id INTEGER, user_id INTEGER, points INTEG
 CREATE TABLE IF NOT EXISTS stats(chat_id INTEGER, user_id INTEGER, messages INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, actor INTEGER, action TEXT, target INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS votes(chat_id INTEGER, poll_id TEXT, user_id INTEGER, option_id INTEGER, PRIMARY KEY(chat_id,poll_id,user_id));
+CREATE TABLE IF NOT EXISTS poll_registry(\n poll_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,\n question TEXT NOT NULL, options_json TEXT NOT NULL, poll_type TEXT NOT NULL,\n correct_option_id INTEGER, created_by INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP\n);
 CREATE TABLE IF NOT EXISTS command_locks(chat_id INTEGER, command TEXT, min_role TEXT NOT NULL, updated_by INTEGER, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(chat_id,command));
 CREATE TABLE IF NOT EXISTS ai_settings(chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS giveaways(
@@ -87,9 +89,59 @@ CREATE TABLE IF NOT EXISTS user_group_directory(
  PRIMARY KEY(chat_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_user_group_username ON user_group_directory(chat_id,username);
+CREATE TABLE IF NOT EXISTS points_ledger(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ delta INTEGER NOT NULL,
+ reason TEXT NOT NULL,
+ tx_key TEXT NOT NULL UNIQUE,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_points_ledger_user ON points_ledger(chat_id,user_id,id DESC);
+CREATE TABLE IF NOT EXISTS developer_team(
+ user_id INTEGER PRIMARY KEY,
+ role TEXT NOT NULL,
+ assigned_by INTEGER NOT NULL,
+ assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_developer_team_role ON developer_team(role);
+CREATE TABLE IF NOT EXISTS developer_audit(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ actor INTEGER NOT NULL,
+ target INTEGER NOT NULL,
+ action TEXT NOT NULL,
+ old_role TEXT,
+ new_role TEXT,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_developer_audit_target ON developer_audit(target,id DESC);
+CREATE TABLE IF NOT EXISTS game_sessions(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ chat_id INTEGER NOT NULL,
+ game_name TEXT NOT NULL,
+ question TEXT NOT NULL,
+ answer TEXT NOT NULL,
+ created_by INTEGER NOT NULL,
+ winner_id INTEGER,
+ reward INTEGER NOT NULL DEFAULT 5,
+ status TEXT NOT NULL DEFAULT 'active',
+ expires_at REAL NOT NULL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ completed_at DATETIME
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_game_per_group
+ ON game_sessions(chat_id) WHERE status='active';
+CREATE INDEX IF NOT EXISTS idx_game_sessions_chat_status
+ ON game_sessions(chat_id,status,expires_at);
 """
 
 async def init_db():
+    # Persistent-volume mount points may not exist until the service starts.
+    # Create the parent directory before SQLite attempts to open the database.
+    if DB_PATH != ":memory:":
+        parent = os.path.dirname(os.path.abspath(DB_PATH))
+        os.makedirs(parent, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript(SCHEMA)
         await db.commit()

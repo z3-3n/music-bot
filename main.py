@@ -16,10 +16,15 @@ from zina.db import init_db
 from zina.handlers import router as core_router
 from zina.extra import router as extra_router
 from zina.community import router as community_router, giveaway_worker
+from zina.polls import router as polls_router
 from zina.command_locks import CommandTextMiddleware, CommandLockMiddleware
 from zina.rank_commands import router as rank_router
 from zina.media_commands import router as media_router
 from zina.owner_commands import router as owner_router
+from zina.bank import router as bank_router
+from zina.games import router as games_router
+from zina.developers import router as developers_router
+from zina.contests import router as contests_router, init_contests_db, restore_contest_timers
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
@@ -28,13 +33,20 @@ async def main():
     if not BOT_TOKEN:
         raise RuntimeError("ضع BOT_TOKEN في متغيرات البيئة داخل لوحة الاستضافة")
     await init_db()
+    await init_contests_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    await restore_contest_timers(bot)
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
     dp.message.middleware(CommandLockMiddleware())
+    dp.include_router(contests_router)
+    dp.include_router(developers_router)
     dp.include_router(rank_router)
     dp.include_router(media_router)
     dp.include_router(owner_router)
+    dp.include_router(bank_router)
+    dp.include_router(games_router)
+    dp.include_router(polls_router)
     dp.include_router(community_router)
     dp.include_router(extra_router)
     dp.include_router(core_router)
@@ -47,6 +59,8 @@ async def main():
         BotCommand(command="stats", description="إحصائيات المجموعة"),
         BotCommand(command="id", description="معرفة الآيدي"),
         BotCommand(command="shortcuts", description="الاختصارات"),
+        BotCommand(command="dev", description="لوحة المطورين (للفريق فقط)"),
+        BotCommand(command="contests", description="المسابقات"),
     ])
     logging.info("ZEENA is starting")
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())

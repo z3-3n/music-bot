@@ -8,10 +8,8 @@ from aiogram.exceptions import TelegramAPIError
 
 from zina.db import execute, one, all_rows
 from zina.roles import power, ROLE_POWER
-from zina.command_locks import CommandLockMiddleware
 
 router = Router()
-router.message.middleware(CommandLockMiddleware())
 
 _pending_audio = {}
 _dm_rate = defaultdict(lambda: deque(maxlen=6))
@@ -20,7 +18,7 @@ FUN_RANKS = (
     "دين", "عامة", "المختلف", "أمثلة", "العكس", "حزورة", "معاني",
     "بات", "خمن", "الأسرع", "إيموجي", "أسئلة", "اسألني", "لغز",
     "روليت", "رياضيات", "إنجليزي", "كت تويت", "حروف", "أحكام",
-    "عقاب", "زووم", "كتابة", "كلمات", "ترتيب", "عواصم", "تفكيك", "أعلام",
+    "عقاب", "زووم", "كتابة", "كلمات", "ترتيب", "عواصم", "تفكيك", "أعلام", "اسألني",
 )
 
 
