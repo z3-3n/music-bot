@@ -58,7 +58,7 @@ async def balance_command(m: Message):
         (m.chat.id, m.from_user.id),
     )
     balance = row[0] if row else 0
-    await m.answer(f"🏦 <b>بنك زينا</b>\\nرصيدك: <b>{format_balance(balance)}</b> نقطة")
+    await m.answer(f"🏦 <b>بنك زينا</b>\nرصيدك: <b>{format_balance(balance)}</b> نقطة")
 
 
 @router.message(F.text.in_({".كشف حساب", ".سجل البنك"}))
@@ -78,7 +78,7 @@ async def bank_history(m: Message):
     for delta, reason, created_at in rows:
         sign = "+" if delta > 0 else ""
         lines.append(f"{sign}{delta} نقطة — {html.escape(reason)} — {html.escape(str(created_at))}")
-    await m.answer("📒 <b>آخر 10 حركات في حسابك</b>\\n" + "\\n".join(lines))
+    await m.answer("📒 <b>آخر 10 حركات في حسابك</b>\n" + "\n".join(lines))
 
 
 @router.message(F.text == ".متصدرين البنك")
@@ -96,4 +96,4 @@ async def bank_leaders(m: Message):
         return
     lines = [f"{i}. <code>{user_id}</code> — {format_balance(points)} نقطة"
              for i, (user_id, points) in enumerate(rows, 1)]
-    await m.answer("🏆 <b>أغنى أعضاء بنك زينا بالنقاط</b>\\n" + "\\n".join(lines))
+    await m.answer("🏆 <b>أغنى أعضاء بنك زينا بالنقاط</b>\n" + "\n".join(lines))
