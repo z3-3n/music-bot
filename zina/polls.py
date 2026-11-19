@@ -1,5 +1,6 @@
 import html
 import json
+import logging
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -67,21 +68,36 @@ async def _publish_poll(message: Message, question: str, options: list[str], pol
     except TelegramAPIError:
         await message.reply("تعذر إنشاء التصويت. تحقق من صلاحيات البوت وحاول مجدداً.")
         return
-    await execute(
-        "INSERT OR REPLACE INTO poll_registry"
-        "(poll_id,chat_id,message_id,question,options_json,poll_type,correct_option_id,created_by) "
-        "VALUES(?,?,?,?,?,?,?,?)",
-        (
-            sent.poll.id,
-            message.chat.id,
-            sent.message_id,
-            question,
-            json.dumps(options, ensure_ascii=False),
-            poll_type,
-            correct_option_id,
-            message.from_user.id if message.from_user else None,
-        ),
-    )
+    try:
+        await execute(
+            "INSERT OR REPLACE INTO poll_registry"
+            "(poll_id,chat_id,message_id,question,options_json,poll_type,correct_option_id,created_by) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (
+                sent.poll.id,
+                message.chat.id,
+                sent.message_id,
+                question,
+                json.dumps(options, ensure_ascii=False),
+                poll_type,
+                correct_option_id,
+                message.from_user.id if message.from_user else None,
+            ),
+        )
+    except Exception:
+        logging.exception("Could not persist poll metadata for poll %s", sent.poll.id)
+        # Do not leave an untracked poll open: close it if Telegram still allows it.
+        try:
+            await message.bot.stop_poll(
+                chat_id=message.chat.id,
+                message_id=sent.message_id,
+            )
+        except TelegramAPIError:
+            logging.exception("Could not close untracked poll %s", sent.poll.id)
+        await message.reply(
+            "أُرسل التصويت لكن تعذر حفظ بياناته؛ أوقفته زينا احتياطياً. "
+            "أعد المحاولة بعد التأكد من اتصال قاعدة البيانات."
+        )
 
 
 @router.message(F.text.startswith(".تصويت "))
