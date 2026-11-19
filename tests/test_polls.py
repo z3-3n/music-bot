@@ -1,6 +1,6 @@
 import unittest
 
-from zina.polls import parse_poll_payload, parse_quiz_payload
+from zina.polls import parse_poll_payload, parse_quiz_payload, format_poll_results
 
 
 class PollPayloadTests(unittest.TestCase):
@@ -31,6 +31,15 @@ class PollPayloadTests(unittest.TestCase):
     def test_long_question_is_rejected(self):
         with self.assertRaises(ValueError):
             parse_poll_payload("س" * 301 + " | نعم | لا")
+
+    def test_poll_results_escape_user_supplied_html(self):
+        result = format_poll_results(
+            "<b>سؤال</b>", ["<script>", "نعم"], "quiz", 1, {0: 2, 1: 3}, 5
+        )
+        self.assertIn("&lt;b&gt;سؤال&lt;/b&gt;", result)
+        self.assertIn("&lt;script&gt;", result)
+        self.assertNotIn("<script>", result)
+        self.assertIn("2. نعم ✅", result)
 
 
 if __name__ == "__main__":
