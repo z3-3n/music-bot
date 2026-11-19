@@ -72,7 +72,7 @@ async def list_special_replies(message: Message):
     await message.reply("\n".join(lines))
 
 
-@router.message(F.text.regexp(r"^\\.مسح امر(?:\\s|$)"))
+@router.message(F.text.regexp(r"^\.مسح امر(?:\s|$)"))
 async def delete_custom_alias(message: Message):
     if not await require_owner_basic(message):
         return
@@ -102,4 +102,4 @@ async def list_custom_aliases(message: Message):
         return
     lines = ["🧩 <b>الأوامر المضافة</b>"]
     lines.extend(f"• {html.escape(alias)} ← {html.escape(command)}" for alias, command in rows[:50])
-    await message.reply("\\n".join(lines))
+    await message.reply("\n".join(lines))
