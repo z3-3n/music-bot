@@ -5,7 +5,7 @@ import aiosqlite
 from zina.bank import apply_points_in_transaction
 
 from zina.db import SCHEMA
-from zina.games import normalize_answer, GAME_PACK, GAME_ALIASES
+from zina.games import normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES
 
 
 
@@ -68,12 +68,12 @@ class SharedBankAndGamesTests(unittest.TestCase):
 
     def test_arabic_answer_normalization(self):
         self.assertEqual(normalize_answer("  إِجابة   صحيحة "), normalize_answer("اجابة صحيحة"))
-        self.assertEqual(normalize_answer("على"), normalize_answer("علي"))
+        self.assertEqual(normalize_answer("على"), normalize_answer("علي"))\n        self.assertTrue(is_correct_answer("المريخ", "عطارد|الزهرة|المريخ"))\n        self.assertFalse(is_correct_answer("الأرض", "عطارد|الزهرة|المريخ"))
 
     def test_initial_game_catalog_and_aliases(self):
         self.assertGreaterEqual(len(GAME_PACK), 10)
         self.assertEqual(GAME_ALIASES["حزورة"], "لغز")
-        self.assertEqual(GAME_ALIASES["معاني"], "إنجليزي")
+        self.assertEqual(GAME_ALIASES["معاني"], "إنجليزي")\n        self.assertIn("المختلف", GAME_PACK)\n        self.assertIn("الأسرع", GAME_PACK)\n        self.assertIn("ترتيب", GAME_PACK)
 
 
 if __name__ == "__main__":
