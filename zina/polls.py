@@ -35,6 +35,10 @@ def parse_quiz_payload(payload: str):
     return _parse_options(payload, 2)
 
 
+def can_close_poll(actor_id: int, creator_id, actor_power: int) -> bool:
+    return (creator_id is not None and actor_id == creator_id) or actor_power >= ROLE_POWER["مدير"]
+
+
 def format_poll_results(question, options, poll_type, correct_option_id, tally, total):
     lines = [f"📊 <b>نتائج: {html.escape(question)}</b>"]
     for index, option in enumerate(options):
@@ -141,8 +145,8 @@ async def close_poll(message: Message):
         await message.reply("لا توجد بيانات محفوظة لهذا التصويت.")
         return
     actor_id = message.from_user.id if message.from_user else 0
-    is_creator = record[0] is not None and record[0] == actor_id
-    if not is_creator and await power(message.bot, message.chat.id, actor_id) < ROLE_POWER["مدير"]:
+    actor_power = await power(message.bot, message.chat.id, actor_id)
+    if not can_close_poll(actor_id, record[0], actor_power):
         await message.reply("إنهاء التصويت متاح لمنشئه أو المدير والرتب الأعلى.")
         return
     try:
