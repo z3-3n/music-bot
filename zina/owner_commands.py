@@ -14,6 +14,20 @@ NORMAL_REPLY_ADD_PATTERN = r"^\.اضف رد(?:\s|$)"
 NORMAL_REPLY_DELETE_PATTERN = r"^\.(?:حذف رد|مسح رد)(?:\s|$)"
 PURGE_PATTERN = r"^\.(?:امسح|مسح)(?:\s+(\d+))?$"
 
+ACTIVE_MEMBERS_LIMIT_PATTERN = r"^\.ضع عدد المتفاعلين\s+(\d+)$"
+
+
+def parse_active_members_limit(text: str) -> int:
+    import re
+    match = re.fullmatch(ACTIVE_MEMBERS_LIMIT_PATTERN, (text or "").strip())
+    if not match:
+        raise ValueError("الصيغة: ضع عدد المتفاعلين ثم العدد")
+    value = int(match.group(1))
+    if not 1 <= value <= 100:
+        raise ValueError("العدد يجب أن يكون من 1 إلى 100")
+    return value
+
+
 
 async def require_owner_basic(message: Message) -> bool:
     if not message.from_user or message.chat.type == "private":
@@ -247,6 +261,23 @@ async def purge_messages(message: Message):
                 except TelegramAPIError:
                     pass
     # No confirmation message: keep the cleanup clean.
+
+
+@router.message(F.text.regexp(ACTIVE_MEMBERS_LIMIT_PATTERN))
+async def set_active_members_limit(message: Message):
+    if not await require_owner_basic(message):
+        return
+    try:
+        limit = parse_active_members_limit(message.text or "")
+    except ValueError as exc:
+        await message.reply(str(exc))
+        return
+    await execute(
+        "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,'active_members_limit',?,?) "
+        "ON CONFLICT(chat_id,feature) DO UPDATE SET enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+        (message.chat.id, limit, message.from_user.id),
+    )
+    await message.reply(f"تم ضبط عدد قائمة المتفاعلين على {limit} عضواً.")
 
 
 @router.message(F.text == ".مسح عدد المتفاعلين")
