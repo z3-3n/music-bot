@@ -19,6 +19,7 @@ from zina.community import router as community_router, giveaway_worker
 from zina.command_locks import CommandTextMiddleware
 from zina.rank_commands import router as rank_router
 from zina.media_commands import router as media_router
+from zina.owner_commands import router as owner_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
@@ -32,6 +33,7 @@ async def main():
     dp.message.outer_middleware(CommandTextMiddleware())
     dp.include_router(rank_router)
     dp.include_router(media_router)
+    dp.include_router(owner_router)
     dp.include_router(community_router)
     dp.include_router(extra_router)
     dp.include_router(core_router)
