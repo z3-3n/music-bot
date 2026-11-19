@@ -73,6 +73,7 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(CLEARABLE_LISTS["الردود"][0], "filters")
         self.assertEqual(CLEARABLE_LISTS["ردود الماركداون"][0], "markdown_replies")
         self.assertEqual(CLEARABLE_LISTS["الصوتيات"][0], "audios")
+        self.assertEqual(CLEARABLE_LISTS["عدد المسح"], ("feature_settings", "feature", "purge_default_count"))
         self.assertEqual(CLEARABLE_LISTS["المالكين الأساسيين"], ("roles", "role", "مالك اساسي"))
         self.assertEqual(CLEARABLE_LISTS["المستثنين"], ("roles", "role", "استثناء"))
         self.assertEqual(CLEARABLE_LISTS["المنشئين"], ("roles", "role", "منشئ"))
