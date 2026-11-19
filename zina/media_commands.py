@@ -34,11 +34,12 @@ async def _group_admin(m: Message, minimum: int = ROLE_POWER["مدير"]) -> boo
     return True
 
 
-@router.message(F.text.regexp(r"^\\.(أرسل خاص|ارسل خاص)(?:\\s|$)"))
+@router.message(F.text.regexp(r"^\.(أرسل خاص|ارسل خاص)(?:\s|$)"))
 async def send_private_message(m: Message):
     if not await _group_admin(m):
         return
-    payload = (m.text or "")[len(".أرسل خاص"):].strip() if (m.text or "").startswith(".أرسل خاص") else (m.text or "")[len(".ارسل خاص"):].strip()
+    command = ".أرسل خاص" if (m.text or "").startswith(".أرسل خاص") else ".ارسل خاص"
+    payload = (m.text or "")[len(command):].strip()
     parts = payload.split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
         await m.reply("الصيغة: أرسل خاص @username أو الآيدي ثم نص الرسالة.")
@@ -74,7 +75,7 @@ async def send_private_message(m: Message):
     await m.reply("📨 تم إرسال الرسالة الخاصة.")
 
 
-@router.message(F.text.regexp(r"^\\.اضف صوت(?:\\s|$)"))
+@router.message(F.text.regexp(r"^\.اضف صوت(?:\s|$)"))
 async def add_audio_start(m: Message):
     if not await _group_admin(m, BASIC_POWER):
         return
@@ -87,10 +88,7 @@ async def add_audio_start(m: Message):
         await m.reply("اسم الصوت يجب ألا يتجاوز 60 حرفاً.")
         return
     _pending_audio[(m.chat.id, m.from_user.id)] = (name, time.monotonic() + 300)
-    await m.reply(
-        ("أرسل الآن ملف الصوت أو الرسالة الصوتية لحفظها باسم: " + html.escape(name))
-        if name else "أرسل الآن ملف الصوت، واكتب اسمه في وصف الملف أو أرسل الاسم برسالة تالية."
-    )
+    await m.reply("أرسل الآن ملف الصوت أو الرسالة الصوتية لحفظها باسم: " + html.escape(name))
 
 
 @router.message(F.audio | F.voice | F.document)
@@ -108,18 +106,12 @@ async def save_audio_file(m: Message):
     file_id = None
     if m.audio:
         file_id = m.audio.file_id
-        name = name or m.audio.file_name or (m.caption or "").strip()
     elif m.voice:
         file_id = m.voice.file_id
-        name = name or (m.caption or "").strip()
     elif m.document and (m.document.mime_type or "").startswith("audio/"):
         file_id = m.document.file_id
-        name = name or m.document.file_name or (m.caption or "").strip()
     if not file_id:
         await m.reply("أرسل ملفاً صوتياً أو رسالة صوتية فقط.")
-        return
-        if len(name) > 60:
-        await m.reply("اسم الصوت يجب ألا يتجاوز 60 حرفاً.")
         return
     await execute(
         "INSERT INTO audios(chat_id,name,file_id,added_by) VALUES(?,?,?,?) "
@@ -130,7 +122,7 @@ async def save_audio_file(m: Message):
     await m.reply("🎵 تم حفظ الصوت باسم: " + html.escape(name))
 
 
-@router.message(F.text.regexp(r"^\\.الصوتيات$"))
+@router.message(F.text.regexp(r"^\.الصوتيات$"))
 async def list_audios(m: Message):
     if m.chat.type == "private":
         await m.reply("قائمة الصوتيات تظهر داخل المجموعة.")
@@ -141,10 +133,10 @@ async def list_audios(m: Message):
         return
     lines = ["🎵 <b>الصوتيات المحفوظة</b>"]
     lines.extend(f"{i}. {html.escape(row[0])}" for i, row in enumerate(rows, 1))
-    await m.reply("\\n".join(lines))
+    await m.reply("\n".join(lines))
 
 
-@router.message(F.text.regexp(r"^\\.مسح صوت(?:\\s|$)"))
+@router.message(F.text.regexp(r"^\.مسح صوت(?:\s|$)"))
 async def delete_audio(m: Message):
     if not await _group_admin(m, BASIC_POWER):
         return
@@ -178,7 +170,7 @@ async def list_fun_ranks(m: Message):
         return
     lines = ["🎮 <b>رتب وأقسام التسلية</b>"]
     lines.extend(f"{i}. {html.escape(name)}" for i, name in enumerate(FUN_RANKS, 1))
-    await m.reply("\\n".join(lines))
+    await m.reply("\n".join(lines))
 
 
 @router.message(F.text.in_({".تفعيل رتب التسلية", ".تعطيل رتب التسلية"}))
