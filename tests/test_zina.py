@@ -8,7 +8,7 @@ from zina.community import parse_giveaway_payload
 from zina.polls import parse_quiz_payload, parse_poll_payload
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN
-from zina.handlers import contains_link
+from zina.handlers import contains_link, settings_keyboard, submenu_keyboard
 from zina.reply_templates import markdown_to_html
 from zina.roles import ROLE_POWER, can_unlock_command, can_change_group_role
 
@@ -139,6 +139,21 @@ class ZinaCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_quiz_payload("سؤال | صحيح")
 
+    def test_settings_toggles_use_single_cyan_orange_action_buttons(self):
+        keyboard = settings_keyboard((1, 0, 1))
+        labels = [button.text for row in keyboard.inline_keyboard for button in row]
+        self.assertIn("🟠 إيقاف الترحيب", labels)
+        self.assertIn("🩵 تشغيل منع التكرار", labels)
+        self.assertIn("🟠 إيقاف منع الروابط", labels)
+        self.assertFalse(any("🟢" in label or "🔴" in label for label in labels))
+
+        enabled_ai = submenu_keyboard("ai", (1, 1, 0), ai_enabled=True)
+        disabled_ai = submenu_keyboard("ai", (1, 1, 0), ai_enabled=False)
+        enabled_labels = [button.text for row in enabled_ai.inline_keyboard for button in row]
+        disabled_labels = [button.text for row in disabled_ai.inline_keyboard for button in row]
+        self.assertIn("🟠 إيقاف الذكاء الاصطناعي", enabled_labels)
+        self.assertIn("🩵 تشغيل الذكاء الاصطناعي", disabled_labels)
+        self.assertEqual(sum("الذكاء الاصطناعي" in label for label in enabled_labels), 1)
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")
         try:
