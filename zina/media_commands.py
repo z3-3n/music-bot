@@ -7,7 +7,7 @@ from aiogram.types import Message
 from aiogram.exceptions import TelegramAPIError
 
 from zina.db import execute, one, all_rows
-from zina.roles import power, ROLE_POWER, BASIC_POWER
+from zina.roles import power, ROLE_POWER, ROLE_POWER["مالك اساسي"]
 from zina.command_locks import CommandLockMiddleware
 
 router = Router()
@@ -77,7 +77,7 @@ async def send_private_message(m: Message):
 
 @router.message(F.text.regexp(r"^\.اضف صوت(?:\s|$)"))
 async def add_audio_start(m: Message):
-    if not await _group_admin(m, BASIC_POWER):
+    if not await _group_admin(m, ROLE_POWER["مالك اساسي"]):
         return
     parts = (m.text or "").split(maxsplit=2)
     name = parts[2].strip() if len(parts) > 2 else ""
@@ -138,7 +138,7 @@ async def list_audios(m: Message):
 
 @router.message(F.text.regexp(r"^\.مسح صوت(?:\s|$)"))
 async def delete_audio(m: Message):
-    if not await _group_admin(m, BASIC_POWER):
+    if not await _group_admin(m, ROLE_POWER["مالك اساسي"]):
         return
     parts = (m.text or "").split(maxsplit=2)
     if len(parts) < 3 or not parts[2].strip():
@@ -150,7 +150,7 @@ async def delete_audio(m: Message):
 
 @router.message(F.text == ".مسح الصوتيات")
 async def clear_audios(m: Message):
-    if not await _group_admin(m, BASIC_POWER):
+    if not await _group_admin(m, ROLE_POWER["مالك اساسي"]):
         return
     await execute("DELETE FROM audios WHERE chat_id=?", (m.chat.id,))
     await m.reply("🗑 تم مسح جميع الصوتيات المحفوظة في المجموعة.")
