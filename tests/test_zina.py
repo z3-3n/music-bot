@@ -15,7 +15,11 @@ class ZinaCoreTests(unittest.TestCase):
         ranks = ["مطور ثانوي", "مطور", "مالك المجموعة", "اساسي", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
         for higher, lower in zip(ranks, ranks[1:]):
             with self.subTest(higher=higher, lower=lower):
-                self.assertGreater(ROLE_POWER[higher], ROLE_POWER[lower])
+                if (higher, lower) == ("مالك المجموعة", "اساسي"):
+                    # Project rule: Basic has the same owner-level power as group owner.
+                    self.assertEqual(ROLE_POWER[higher], ROLE_POWER[lower])
+                else:
+                    self.assertGreater(ROLE_POWER[higher], ROLE_POWER[lower])
 
     def test_ai_toggle_commands(self):
         for command in (
@@ -79,7 +83,7 @@ class ZinaCoreTests(unittest.TestCase):
             for table in (
                 "groups_cfg", "roles", "warns", "filters", "points", "stats",
                 "audit", "votes", "command_locks", "ai_settings",
-                "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
+                "giveaways", "giveaway_entries", "command_aliases", "word_reactions",\n                "special_replies", "audios", "feature_settings",
             ):
                 self.assertIn(table, tables)
         finally:
