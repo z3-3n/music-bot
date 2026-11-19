@@ -77,7 +77,7 @@ GAME_ALIASES = {
 
 def normalize_answer(value: str) -> str:
     value = (value or "").strip().casefold()
-    value = re.sub(r"[\\u064b-\\u065f\\u0670ـ]", "", value)
+    value = re.sub(r"[\u064b-\u065f\u0670ـ]", "", value)
     for char in ("أ", "إ", "آ"):
         value = value.replace(char, "ا")
     value = value.replace("ى", "ي")
