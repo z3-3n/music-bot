@@ -8,10 +8,8 @@ from aiogram.exceptions import TelegramAPIError
 
 from zina.db import execute, one, all_rows
 from zina.roles import power, ROLE_POWER
-from zina.command_locks import CommandLockMiddleware
 
 router = Router()
-router.message.middleware(CommandLockMiddleware())
 
 _pending_audio = {}
 _dm_rate = defaultdict(lambda: deque(maxlen=6))
