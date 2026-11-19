@@ -19,6 +19,7 @@ from zina.roles import power, BASIC_POWER, ROLE_POWER
 
 router = Router(name="contests")
 log = logging.getLogger(__name__)
+_question_tasks: dict[tuple[int, int], asyncio.Task] = {}
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
@@ -364,16 +365,21 @@ async def contest_callbacks(q: CallbackQuery):
             await q.answer("إرسال الأسئلة واستكمالها للمالك الأساسي والرتب الأعلى.",show_alert=True); return
         if action=="pause":
             await execute("UPDATE contest_sessions SET status='paused' WHERE id=?",(session_id,))
+            task=_question_tasks.pop((session_id,s[5]),None)
+            if task and not task.done():
+                task.cancel()
             await q.message.edit_reply_markup(reply_markup=_session_keyboard(session_id,"paused"))
             await q.answer("تم إيقاف المسابقة مؤقتاً."); return
         if action=="resume":
             await execute("UPDATE contest_sessions SET status='active' WHERE id=?",(session_id,))
             pending=await one("SELECT sent FROM contest_questions WHERE draft_id=? AND question_no=?",(s[1],s[5]))
+            # Keep the control buttons on the pinned announcement after every resume.
+            await q.message.edit_reply_markup(reply_markup=_session_keyboard(session_id,"active"))
             if pending and pending[0] == 1:
-                await q.message.edit_reply_markup(reply_markup=None)
+                draft=await one("SELECT duration FROM contest_drafts WHERE id=?",(s[1],))
+                if draft and draft[0]:
+                    _schedule_question_timeout(q.bot,session_id,s[5],draft[0])
                 await q.bot.send_message(s[2],"▶️ استؤنفت المسابقة. السؤال الحالي ما زال مفتوحاً لاستقبال الإجابات.")
-            else:
-                await q.message.edit_reply_markup(reply_markup=_session_keyboard(session_id,"active"))
             await q.answer("استؤنفت المسابقة."); return
         if s[4] != "active":
             await q.answer("المسابقة متوقفة مؤقتاً.",show_alert=True); return
@@ -444,7 +450,7 @@ async def _publish_next(bot,session_id):
         link=f"https://t.me/{me.username}?start=contest_more_{session_id}"
         await bot.send_message(chat_id,"🏁 انتهت الأسئلة المحفوظة حالياً. ماذا تريد أن تفعل؟",
             reply_markup=_kb([[InlineKeyboardButton(text="➕ إضافة أسئلة",url=link)],
-                              [InlineKeyboardButton(text="🏆 إنهاء وعرض الإحصائيات",callback_data=f"ct:finish:{session_id}")]]))
+                              [InlineKeyboardButton(text="🏆 إنهاء وعرض النتيجة النهائية",callback_data=f"ct:finish:{session_id}")]]))
         return False
     qno,text,options_json,correct,sent=question
     options=json.loads(options_json)
@@ -467,12 +473,27 @@ async def _publish_next(bot,session_id):
         reply_markup=keyboard)
     await execute("UPDATE contest_sessions SET question_message_id=? WHERE id=?",(sent_message.message_id,session_id))
     if draft[1]:
-        asyncio.create_task(_question_timeout(bot,session_id,qno,draft[1]))
+        _schedule_question_timeout(bot,session_id,qno,draft[1])
     return True
 
 
+def _schedule_question_timeout(bot,session_id,qno,duration):
+    key=(session_id,qno)
+    old=_question_tasks.pop(key,None)
+    if old and not old.done():
+        old.cancel()
+    _question_tasks[key]=asyncio.create_task(_question_timeout(bot,session_id,qno,duration))
+
+
 async def _question_timeout(bot,session_id,qno,duration):
-    await asyncio.sleep(duration)
+    key=(session_id,qno)
+    try:
+        await asyncio.sleep(duration)
+    except asyncio.CancelledError:
+        return
+    finally:
+        if _question_tasks.get(key) is asyncio.current_task():
+            _question_tasks.pop(key,None)
     row=await one("SELECT status,current_no,question_message_id,chat_id FROM contest_sessions WHERE id=?",(session_id,))
     if row and row[0]=="active" and row[1]==qno:
         await _close_question(bot,session_id,qno,None,None)
@@ -484,6 +505,9 @@ async def _close_question(bot,session_id,qno,winner_id,display_name):
     closed=await execute("UPDATE contest_questions SET sent=2 WHERE draft_id=? AND question_no=? AND sent=1",(s[2],qno))
     if closed.rowcount != 1:
         return
+    task=_question_tasks.pop((session_id,qno),None)
+    if task and task is not asyncio.current_task() and not task.done():
+        task.cancel()
     if winner_id:
         await execute("INSERT OR IGNORE INTO contest_winners(session_id,question_no,user_id,display_name,answered_at) VALUES(?,?,?,?,?)",
             (session_id,qno,winner_id,display_name,time.time()))
@@ -580,6 +604,10 @@ async def contest_noise_cleanup(message:Message):
 async def _finish_contest(bot,session_id):
     s=await one("SELECT chat_id,draft_id,intro_message_id FROM contest_sessions WHERE id=?",(session_id,))
     if not s:return
+    current=await one("SELECT current_no FROM contest_sessions WHERE id=?",(session_id,))
+    task=_question_tasks.pop((session_id,current[0]),None) if current else None
+    if task and not task.done():
+        task.cancel()
     await execute("UPDATE contest_sessions SET status='finished',ended_at=? WHERE id=?",(time.time(),session_id))
     rows=await all_rows("SELECT user_id,display_name,points FROM contest_scores WHERE session_id=? ORDER BY points DESC, user_id LIMIT 20",(session_id,))
     lines=["🏁 <b>انتهت المسابقة!</b>","", "<b>النتيجة النهائية:</b>"]
