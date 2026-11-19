@@ -64,6 +64,14 @@ CREATE TABLE IF NOT EXISTS user_directory(
  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_user_directory_username ON user_directory(username);
+CREATE TABLE IF NOT EXISTS user_group_directory(
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ username TEXT,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_group_username ON user_group_directory(chat_id,username);
 """
 
 async def init_db():
