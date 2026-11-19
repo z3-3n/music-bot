@@ -51,6 +51,25 @@ class PollPayloadTests(unittest.TestCase):
     def test_poll_without_creator_requires_manager(self):
         self.assertFalse(can_close_poll(456, None, ROLE_POWER["ادمن"]))
 
+
+    def test_poll_rejects_option_over_telegram_limit(self):
+        with self.assertRaises(ValueError):
+            parse_poll_payload("اختر | " + ("خ" * 101) + " | لا")
+
+    def test_quiz_rejects_empty_question(self):
+        with self.assertRaises(ValueError):
+            parse_quiz_payload(" | نعم | لا")
+
+    def test_poll_result_counts_are_rendered_for_every_option(self):
+        result = format_poll_results(
+            "السؤال", ["الأول", "الثاني", "الثالث"], "regular", None,
+            {0: 3, 2: 1}, 4
+        )
+        self.assertIn("1. الأول — 3 صوت", result)
+        self.assertIn("2. الثاني — 0 صوت", result)
+        self.assertIn("3. الثالث — 1 صوت", result)
+        self.assertIn("إجمالي المصوتين المسجلين: 4", result)
+
     def test_poll_results_escape_user_supplied_html(self):
         result = format_poll_results(
             "<b>سؤال</b>", ["<script>", "نعم"], "quiz", 1, {0: 2, 1: 3}, 5
