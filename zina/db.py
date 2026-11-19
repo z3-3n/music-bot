@@ -98,6 +98,23 @@ CREATE TABLE IF NOT EXISTS points_ledger(
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_points_ledger_user ON points_ledger(chat_id,user_id,id DESC);
+CREATE TABLE IF NOT EXISTS developer_team(
+ user_id INTEGER PRIMARY KEY,
+ role TEXT NOT NULL,
+ assigned_by INTEGER NOT NULL,
+ assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_developer_team_role ON developer_team(role);
+CREATE TABLE IF NOT EXISTS developer_audit(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ actor INTEGER NOT NULL,
+ target INTEGER NOT NULL,
+ action TEXT NOT NULL,
+ old_role TEXT,
+ new_role TEXT,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_developer_audit_target ON developer_audit(target,id DESC);
 CREATE TABLE IF NOT EXISTS game_sessions(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id INTEGER NOT NULL,
