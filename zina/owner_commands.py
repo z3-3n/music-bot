@@ -163,7 +163,7 @@ async def list_normal_replies(message: Message):
 
 
 
-@router.message(F.text.regexp(r"^\\.اضف رد ماركداون(?:\\s|$)"))
+@router.message(F.text.regexp(r"^\.اضف رد ماركداون(?:\s|$)"))
 async def add_markdown_reply(message: Message):
     if not await require_owner_basic(message):
         return
@@ -183,7 +183,7 @@ async def add_markdown_reply(message: Message):
     await message.reply("✅ تم حفظ رد الماركداون.")
 
 
-@router.message(F.text.regexp(r"^\\.مسح رد ماركداون(?:\\s|$)"))
+@router.message(F.text.regexp(r"^\.مسح رد ماركداون(?:\s|$)"))
 async def delete_markdown_reply(message: Message):
     if not await require_owner_basic(message):
         return
@@ -212,7 +212,7 @@ async def list_markdown_replies(message: Message):
         return
     lines = ["📝 <b>ردود الماركداون</b>"]
     lines.extend(f"• <code>{html.escape(k)}</code> = {html.escape(a[:160])}" for k, a in rows[:50])
-    await message.reply("\\n".join(lines))
+    await message.reply("\n".join(lines))
 
 
 @router.message(F.text.regexp(PURGE_PATTERN))
