@@ -190,3 +190,11 @@ async def purge_messages(message: Message):
                 except TelegramAPIError:
                     pass
     # No confirmation message: keep the cleanup clean.
+
+
+@router.message(F.text == ".مسح عدد المتفاعلين")
+async def clear_interaction_counts(message: Message):
+    if not await require_owner_basic(message):
+        return
+    cur = await execute("DELETE FROM stats WHERE chat_id=?", (message.chat.id,))
+    await message.reply(f"🧹 تم تصفير سجل تفاعل الرسائل لهذه المجموعة. السجلات المحذوفة: {cur.rowcount}. لم تُمسح النقاط أو بيانات المجموعات الأخرى.")
