@@ -25,7 +25,15 @@ CREATE TABLE IF NOT EXISTS giveaways(
  status TEXT NOT NULL DEFAULT 'active',
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
-CREATE TABLE IF NOT EXISTS command_aliases(\n chat_id INTEGER NOT NULL, alias TEXT NOT NULL, command TEXT NOT NULL, created_by INTEGER,\n PRIMARY KEY(chat_id,alias)\n);\nCREATE TABLE IF NOT EXISTS word_reactions(\n chat_id INTEGER NOT NULL, keyword TEXT NOT NULL, emoji TEXT NOT NULL, created_by INTEGER,\n PRIMARY KEY(chat_id,keyword)\n);\nCREATE TABLE IF NOT EXISTS giveaway_entries(
+CREATE TABLE IF NOT EXISTS command_aliases(
+ chat_id INTEGER NOT NULL, alias TEXT NOT NULL, command TEXT NOT NULL, created_by INTEGER,
+ PRIMARY KEY(chat_id,alias)
+);
+CREATE TABLE IF NOT EXISTS word_reactions(
+ chat_id INTEGER NOT NULL, keyword TEXT NOT NULL, emoji TEXT NOT NULL, created_by INTEGER,
+ PRIMARY KEY(chat_id,keyword)
+);
+CREATE TABLE IF NOT EXISTS giveaway_entries(
  giveaway_id INTEGER NOT NULL,
  user_id INTEGER NOT NULL,
  joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
