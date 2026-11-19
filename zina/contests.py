@@ -28,6 +28,7 @@ def _session_lock(session_id: int) -> asyncio.Lock:
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
+CONTEST_START_PATTERN = r"^/start\s+contest_"
 LETTERS = ("أ", "ب", "ج", "د")
 DURATIONS = (0, 5, 10, 15, 20, 30, 45, 60)
 CATEGORIES = ("دينية", "ثقافية", "رياضيات", "علوم", "تاريخ", "جغرافيا", "ألغاز وذكاء", "رياضة", "تقنية", "معلومات عامة", "منوعات")
@@ -170,7 +171,7 @@ async def contests_entry(message: Message):
     )
 
 
-@router.message(CommandStart(deep_link=True), F.text.regexp(r"^/start\s+contest_"))
+@router.message(CommandStart(deep_link=True), F.text.regexp(CONTEST_START_PATTERN))
 async def contest_deep_start(message: Message, command: CommandStart):
     payload = (command.args or "").strip()
     match = re.fullmatch(r"contest_(manual|ai)_(-?\d+)", payload)
