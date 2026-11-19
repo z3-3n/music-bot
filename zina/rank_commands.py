@@ -159,3 +159,41 @@ async def inspect_member(m: Message):
         f"الرتبة: <b>{html.escape(role_label)}</b>\n"
         f"الحالة: <code>{html.escape(status)}</code>"
     )
+
+
+@router.message(F.text.startswith((".افتار", "افتار")))
+async def member_avatar(m: Message):
+    target_id = None
+    target_user = None
+    if m.reply_to_message and m.reply_to_message.from_user:
+        target_user = m.reply_to_message.from_user
+        target_id = target_user.id
+    else:
+        parts = (m.text or "").split(maxsplit=1)
+        if len(parts) == 2:
+            raw = parts[1].strip().lstrip("@")
+            if raw.isdigit():
+                target_id = int(raw)
+            else:
+                try:
+                    target_user = await m.bot.get_chat("@" + raw)
+                    target_id = target_user.id
+                except Exception:
+                    pass
+    if not target_id:
+        if m.from_user:
+            target_id = m.from_user.id
+            target_user = m.from_user
+        else:
+            await m.reply("استخدم افتار بالرد على العضو أو بكتابة آيديه/يوزره.")
+            return
+    try:
+        photos = await m.bot.get_user_profile_photos(target_id, limit=1)
+        if not photos.photos:
+            await m.reply("لا توجد صورة ملف شخصي متاحة لهذا الحساب.")
+            return
+        file_id = photos.photos[0][-1].file_id
+        caption = f"🖼 صورة الملف الشخصي\n🆔 <code>{target_id}</code>"
+        await m.answer_photo(file_id, caption=caption)
+    except Exception:
+        await m.reply("تعذر جلب صورة الملف الشخصي لهذا الحساب.")
