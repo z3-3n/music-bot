@@ -65,3 +65,12 @@ async def power(bot: Bot, chat_id: int, user_id: int) -> int:
 
 async def can_manage_group(bot: Bot, chat_id: int, user_id: int) -> bool:
     return await power(bot, chat_id, user_id) >= ROLE_POWER["مدير"]
+
+
+def can_unlock_command(actor_power: int, min_role: str) -> bool:
+    """Return whether the actor meets the role required to remove a command lock.
+
+    Unknown stored role names fail closed instead of accidentally granting access.
+    """
+    required_power = ROLE_POWER.get(min_role, 10**9)
+    return actor_power >= required_power
