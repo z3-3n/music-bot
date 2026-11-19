@@ -201,8 +201,8 @@ async def stats_command(m: Message):
     row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (m.chat.id,))
     pts = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (m.chat.id,))
     await m.answer(
-        f"📊 <b>إحصائيات المجموعة</b>\\nالأعضاء المتفاعلون: {row[0]}\\n"
-        f"الرسائل المسجلة: {row[1]}\\nالنقاط الممنوحة: {pts[0]}"
+        f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\n"
+        f"الرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {pts[0]}"
     )
 
 
