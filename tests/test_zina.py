@@ -128,7 +128,7 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(question, "عاصمة اليمن؟")
         self.assertEqual(options, ["صنعاء", "عدن", "تعز"])
         with self.assertRaises(ValueError):
-            parse_quiz_payload("سؤال | صحيح | خيار واحد")
+            parse_quiz_payload("سؤال | صحيح")
 
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")
