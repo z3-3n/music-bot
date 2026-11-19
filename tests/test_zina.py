@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from zina.command_locks import normalize_command
+from zina.owner_commands import NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN
 from zina.community import parse_giveaway_payload, parse_quiz_payload
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN, parse_poll_payload
@@ -34,6 +35,15 @@ class ZinaCoreTests(unittest.TestCase):
                 self.assertIsNotNone(AI_TOGGLE_PATTERN.fullmatch(command))
         self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch("تشغيل الذكاء"))
         self.assertIsNone(AI_TOGGLE_PATTERN.fullmatch(".تشغيل الذكاء لل الكل"))
+
+    def test_owner_reply_and_purge_command_patterns(self):
+        import re
+        self.assertIsNotNone(re.fullmatch(NORMAL_REPLY_ADD_PATTERN, ".اضف رد مرحبا = أهلاً"))
+        self.assertIsNotNone(re.fullmatch(NORMAL_REPLY_DELETE_PATTERN, ".حذف رد مرحبا"))
+        self.assertIsNotNone(re.fullmatch(NORMAL_REPLY_DELETE_PATTERN, ".مسح رد مرحبا"))
+        self.assertIsNotNone(re.fullmatch(PURGE_PATTERN, ".امسح"))
+        self.assertEqual(re.fullmatch(PURGE_PATTERN, ".مسح 25").group(1), "25")
+        self.assertIsNone(re.fullmatch(PURGE_PATTERN, ".مسح كثير"))
 
     def test_command_lock_normalizes_telegram_mentions(self):
         self.assertEqual(normalize_command("/stats@ZeenaBot"), "stats")
