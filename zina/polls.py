@@ -1,3 +1,4 @@
+import html
 import json
 
 from aiogram import F, Router
@@ -30,6 +31,15 @@ def parse_poll_payload(payload: str):
 
 def parse_quiz_payload(payload: str):
     return _parse_options(payload, 3)
+
+
+def format_poll_results(question, options, poll_type, correct_option_id, tally, total):
+    lines = [f"📊 <b>نتائج: {html.escape(question)}</b>"]
+    for index, option in enumerate(options):
+        marker = " ✅" if poll_type == "quiz" and index == correct_option_id else ""
+        lines.append(f"{index + 1}. {html.escape(option)}{marker} — {tally.get(index, 0)} صوت")
+    lines.append(f"إجمالي المصوتين المسجلين: {total}")
+    return "\n".join(lines)
 
 
 async def _publish_poll(message: Message, question: str, options: list[str], poll_type: str):
@@ -139,9 +149,7 @@ async def poll_results(message: Message):
     )
     tally = {int(option_id): int(count) for option_id, count in counts}
     options = json.loads(record[2])
-    lines = [f"📊 <b>نتائج: {record[1]}</b>"]
-    for index, option in enumerate(options):
-        marker = " ✅" if record[3] == "quiz" and index == record[4] else ""
-        lines.append(f"{index + 1}. {option}{marker} — {tally.get(index, 0)} صوت")
-    lines.append(f"إجمالي المصوتين المسجلين: {rows[0]}")
-    await message.reply("\n".join(lines))
+    result_text = format_poll_results(
+        record[1], options, record[3], record[4], tally, rows[0]
+    )
+    await message.reply(result_text)
