@@ -94,6 +94,9 @@ async def start_settings_callback(q: CallbackQuery):
 @router.message(Command("id"))
 async def id_cmd(m: Message):
     u = m.reply_to_message.from_user if m.reply_to_message else m.from_user
+    if not u:
+        await m.answer("تعذر تحديد آيدي الحساب من هذه الرسالة.")
+        return
     await m.answer(f"🆔 آيدي الحساب: <code>{u.id}</code>\n🆔 آيدي المجموعة: <code>{m.chat.id}</code>")
 
 
