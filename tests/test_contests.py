@@ -3,7 +3,7 @@ import unittest
 from zina.contests import (map_numeric_answer, normalize_question,
                            can_start_contest_power, can_stop_contest_power)
 from zina.roles import BASIC_POWER, ROLE_POWER
-from zina.contests import _session_keyboard
+from zina.contests import _session_keyboard, can_transition_contest, CONTEST_START_PATTERN
 
 
 class ContestAnswerMappingTests(unittest.TestCase):
@@ -42,6 +42,28 @@ class ContestAnswerMappingTests(unittest.TestCase):
             for row in _session_keyboard(42, "paused").inline_keyboard
             for button in row
         ])
+
+class ContestStateTransitionTests(unittest.TestCase):
+    def test_only_active_sessions_can_pause(self):
+        self.assertTrue(can_transition_contest("active", "pause"))
+        self.assertFalse(can_transition_contest("paused", "pause"))
+        self.assertFalse(can_transition_contest("finished", "pause"))
+
+    def test_only_paused_sessions_can_resume(self):
+        self.assertTrue(can_transition_contest("paused", "resume"))
+        self.assertFalse(can_transition_contest("active", "resume"))
+        self.assertFalse(can_transition_contest("finished", "resume"))
+
+    def test_finish_is_allowed_once_for_live_session_states(self):
+        for status in ("active", "paused", "awaiting_more"):
+            self.assertTrue(can_transition_contest(status, "finish"))
+        self.assertFalse(can_transition_contest("finished", "finish"))
+
+    def test_private_contest_deep_link_pattern_matches_start_payload(self):
+        self.assertRegex("/start contest_manual_-100123", CONTEST_START_PATTERN)
+        self.assertRegex("/start contest_ai_-100123", CONTEST_START_PATTERN)
+        self.assertNotRegex("/start help", CONTEST_START_PATTERN)
+
 
 class ContestPermissionTests(unittest.TestCase):
     def test_start_requires_basic_owner_or_higher(self):
