@@ -122,6 +122,11 @@ def normalize_answer(value: str) -> str:
     return " ".join(value.split())
 
 
+def is_correct_answer(user_answer: str, stored_answer: str) -> bool:
+    accepted = str(stored_answer).split("|")
+    return any(normalize_answer(user_answer) == normalize_answer(answer) for answer in accepted)
+
+
 class ActiveGameFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
         if not message.text or message.chat.type == "private" or not message.from_user:
@@ -152,6 +157,8 @@ async def start_game(m: Message, game_name: str):
         await m.answer("هذه اللعبة لم تُفعّل في حزمة الألعاب الحالية.")
         return
     question, answer = random.choice(questions)
+    duration = GAME_DURATIONS.get(canonical, GAME_DURATION_SECONDS)
+    duration_label = f"{duration} ثانية" if duration < 60 else f"{duration // 60} دقائق"
     now = time.time()
     try:
         async with aiosqlite.connect(DB_PATH) as db:
@@ -165,7 +172,7 @@ async def start_game(m: Message, game_name: str):
                 "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at) "
                 "VALUES(?,?,?,?,?,?,?)",
                 (m.chat.id, canonical, question, answer, m.from_user.id,
-                 REWARD_POINTS, now + GAME_DURATIONS.get(canonical, GAME_DURATION_SECONDS)),
+                 REWARD_POINTS, now + duration),
             )
             await db.commit()
     except aiosqlite.IntegrityError:
@@ -174,7 +181,7 @@ async def start_game(m: Message, game_name: str):
     await m.answer(
         f"🎮 <b>لعبة {canonical}</b>\\n{question}\\n"
         f"🏆 الجائزة: {REWARD_POINTS} نقاط\\n"
-        f"⏳ الوقت: {GAME_DURATIONS.get(canonical, GAME_DURATION_SECONDS)} ثانية\\nأرسل الإجابة برسالة عادية."
+        f"⏳ الوقت: {duration_label}\\nأرسل الإجابة برسالة عادية."
     )
 
 
@@ -210,8 +217,7 @@ async def game_answer_handler(m: Message):
             await db.commit()
             await m.reply("انتهى وقت اللعبة. ابدأ لعبة جديدة.")
             return
-        accepted_answers = str(session["answer"]).split("|")
-        if not any(normalize_answer(m.text) == normalize_answer(answer) for answer in accepted_answers):
+        if not is_correct_answer(m.text, session["answer"]):
             await db.rollback()
             return
         changed = await db.execute(
