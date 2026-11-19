@@ -1,7 +1,7 @@
 from aiogram import BaseMiddleware
 from aiogram.types import Message
 
-from zina.db import all_rows
+from zina.db import all_rows, execute
 from zina.roles import power, ROLE_POWER
 
 # Commands are written without a dot by users. The dot remains an internal
@@ -34,7 +34,16 @@ def normalize_command(value: str) -> str:
 
 class CommandTextMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
-        if not isinstance(event, Message) or not event.text or event.chat.type == "private":
+        if not isinstance(event, Message):
+            return await handler(event, data)
+        if event.from_user and not event.from_user.is_bot and event.chat.type != "private":
+            await execute(
+                "INSERT INTO user_directory(user_id,username,first_name,last_name,last_seen_chat) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name,"
+                "last_name=excluded.last_name,last_seen_chat=excluded.last_seen_chat,updated_at=CURRENT_TIMESTAMP",
+                (event.from_user.id,event.from_user.username,event.from_user.first_name,event.from_user.last_name,event.chat.id),
+            )
+        if not event.text or event.chat.type == "private":
             return await handler(event, data)
         text = event.text.strip()
         if not text or text.startswith((".", "/", "!")):
