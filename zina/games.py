@@ -12,6 +12,7 @@ from zina.bank import apply_points_in_transaction
 router = Router()
 REWARD_POINTS = 5
 GAME_DURATION_SECONDS = 180
+GAME_DURATIONS = {"الأسرع": 30}
 
 # First playable pack. Every game awards into the same group-scoped ZEENA bank.
 GAME_PACK = {
@@ -65,6 +66,41 @@ GAME_PACK = {
         ("اذكر حيواناً يبدأ بحرف ف.", "فيل"),
         ("اذكر فاكهة تبدأ بحرف ت.", "تفاح"),
     ],
+    "المختلف": [
+        ("ما المختلف بين: تفاح، موز، جزر، عنب؟", "جزر"),
+        ("ما المختلف بين: قط، كلب، حصان، كرسي؟", "كرسي"),
+        ("ما المختلف بين: أحمر، أزرق، أخضر، تفاحة؟", "تفاحة"),
+    ],
+    "العكس": [
+        ("ما عكس كلمة ثقيل؟", "خفيف"),
+        ("ما عكس كلمة قريب؟", "بعيد"),
+        ("ما عكس كلمة شجاع؟", "جبان"),
+    ],
+    "أمثلة": [
+        ("اذكر كوكباً من المجموعة الشمسية غير الأرض.", "عطارد|الزهرة|المريخ|المشتري|زحل|أورانوس|نبتون"),
+        ("اذكر حيواناً من الثدييات.", "أسد|فيل|قط|كلب|حصان|جمل|دلفين"),
+        ("اذكر فاكهة حمضية.", "برتقال|ليمون|يوسفي|جريب فروت"),
+    ],
+    "الأسرع": [
+        ("سؤال السرعة: كم يساوي 9 × 9؟", "81"),
+        ("سؤال السرعة: كم عدد أيام الأسبوع؟", "سبعة"),
+        ("سؤال السرعة: كم دقيقة في الساعة؟", "60"),
+    ],
+    "ترتيب": [
+        ("رتب الحروف لتكوين كلمة: ب، ا، ت، ك", "كتاب"),
+        ("رتب الحروف لتكوين كلمة: ة، س، ر، د، م", "مدرسة"),
+        ("رتب الحروف لتكوين كلمة: ة، ر، ج، ش", "شجرة"),
+    ],
+    "تفكيك": [
+        ("كوّن كلمة من الحروف: م د ر س ة", "مدرسة"),
+        ("كوّن كلمة من الحروف: س ي ا ر ة", "سيارة"),
+        ("كوّن كلمة من الحروف: ح ا س و ب", "حاسوب"),
+    ],
+    "كتابة": [
+        ("اكتب العدد 15 بالحروف.", "خمسة عشر"),
+        ("اكتب العدد 20 بالحروف.", "عشرون"),
+        ("اكتب كلمة (مسؤول) بشكل صحيح.", "مسؤول"),
+    ],
 }
 
 GAME_ALIASES = {
@@ -73,6 +109,7 @@ GAME_ALIASES = {
     "سؤال": "عامة",
     "خمن": "إيموجي",
     "معاني": "إنجليزي",
+    "اسألني": "عامة",
 }
 
 
@@ -128,7 +165,7 @@ async def start_game(m: Message, game_name: str):
                 "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at) "
                 "VALUES(?,?,?,?,?,?,?)",
                 (m.chat.id, canonical, question, answer, m.from_user.id,
-                 REWARD_POINTS, now + GAME_DURATION_SECONDS),
+                 REWARD_POINTS, now + GAME_DURATIONS.get(canonical, GAME_DURATION_SECONDS)),
             )
             await db.commit()
     except aiosqlite.IntegrityError:
@@ -137,12 +174,12 @@ async def start_game(m: Message, game_name: str):
     await m.answer(
         f"🎮 <b>لعبة {canonical}</b>\\n{question}\\n"
         f"🏆 الجائزة: {REWARD_POINTS} نقاط\\n"
-        "⏳ الوقت: 3 دقائق\\nأرسل الإجابة برسالة عادية."
+        f"⏳ الوقت: {GAME_DURATIONS.get(canonical, GAME_DURATION_SECONDS)} ثانية\\nأرسل الإجابة برسالة عادية."
     )
 
 
 @router.message(F.text.regexp(
-    r"^\.(لغز|حزورة|رياضيات|عواصم|أعلام|إنجليزي|ايموجي|إيموجي|دين|عامة|أسئلة|سؤال|خمن|معاني|كلمات|حروف)$"
+    r"^\.(لغز|حزورة|رياضيات|عواصم|أعلام|إنجليزي|ايموجي|إيموجي|دين|عامة|أسئلة|سؤال|خمن|معاني|كلمات|حروف|المختلف|العكس|أمثلة|الأسرع|ترتيب|تفكيك|كتابة|اسألني)$"
 ))
 async def game_start_command(m: Message):
     name = m.text.strip()[1:]
@@ -173,7 +210,8 @@ async def game_answer_handler(m: Message):
             await db.commit()
             await m.reply("انتهى وقت اللعبة. ابدأ لعبة جديدة.")
             return
-        if normalize_answer(m.text) != normalize_answer(session["answer"]):
+        accepted_answers = str(session["answer"]).split("|")
+        if not any(normalize_answer(m.text) == normalize_answer(answer) for answer in accepted_answers):
             await db.rollback()
             return
         changed = await db.execute(
