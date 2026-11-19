@@ -17,7 +17,7 @@ KNOWN_COMMANDS = (
     "نقاطي", "سمعتي", "المتصدرين", "نكتة", "حقيقة",
     "تحدي", "لغز", "تصويت", "موسيقى", "سؤال",
     "أرسل خاص", "ارسل خاص", "اضف صوت", "مسح صوت", "مسح الصوتيات", "الصوتيات",
-    "رتب التسلية", "تفعيل رتب التسلية", "تعطيل رتب التسلية", "جهاتي",
+    "رتب التسلية", "تفعيل رتب التسلية", "تعطيل رتب التسلية", "جهاتي", "الاختصارات", "المتفاعلين", "ايدي",
     "اضف رد مميز", "مسح رد مميز", "الردود المميزة",
     "همس", "همسة", "اهمس", "اهمسلي", "ه", "مسابقة", "سحب", "الأساسيين", "الأساسي", "المالكين الأساسيين",
     "المالكين", "المدراء", "الأدمنية", "الادمنية", "المميزين", "المستثنين",
@@ -25,6 +25,19 @@ KNOWN_COMMANDS = (
     "رتبتي", "صلاحياتي", "تعديلاتي", "افتار", "الساعة", "الوقت", "التاريخ", "اسمي", "لقبي", "كشف",
 )
 
+
+BUILTIN_ALIASES = {
+    "مت": "المتفاعلين",
+    "ا": "ايدي",
+    "ايدي": "ايدي",
+    "اا": "افتار",
+    "افتاري": "افتار",
+    "صورتي": "افتار",
+    "ت": "تثبيت",
+    "ث": "تثبيت",
+    "ما": "رفع مالك",
+    "اس": "رفع مالك اساسي",
+}
 
 def normalize_command(value: str) -> str:
     token = (value or "").strip().split(maxsplit=1)
@@ -49,7 +62,13 @@ class CommandTextMiddleware(BaseMiddleware):
         if not text or text.startswith((".", "/", "!")):
             return await handler(event, data)
 
-        # Custom aliases take priority and map to an existing command string.
+        # Built-in aliases are reserved and always available in every group.
+        builtin = BUILTIN_ALIASES.get(text.casefold())
+        if builtin:
+            event.text = "." + builtin
+            return await handler(event, data)
+
+        # Custom aliases are group-specific and only apply to an exact match.
         rows = await all_rows(
             "SELECT alias,command FROM command_aliases WHERE chat_id=?",
             (event.chat.id,),
