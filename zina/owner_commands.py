@@ -15,6 +15,7 @@ NORMAL_REPLY_DELETE_PATTERN = r"^\.(?:حذف رد|مسح رد)(?:\s|$)"
 PURGE_PATTERN = r"^\.(?:امسح|مسح)(?:\s+(\d+))?$"
 
 ACTIVE_MEMBERS_LIMIT_PATTERN = r"^\.ضع عدد المتفاعلين\s+(\d+)$"
+PURGE_DEFAULT_LIMIT_PATTERN = r"^\.ضع عدد المسح\s+(\d+)$"
 
 
 def parse_active_members_limit(text: str) -> int:
@@ -236,12 +237,16 @@ async def purge_messages(message: Message):
     match = __import__("re").fullmatch(PURGE_PATTERN, (message.text or "").strip())
     if not match:
         return
-    count = int(match.group(1) or 1)
+    configured = await all_rows(
+        "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='purge_default_count'",
+        (message.chat.id,),
+    )
+    count = int(match.group(1)) if match.group(1) else (int(configured[0][0]) if configured else 1)
     if not 1 <= count <= 100:
         await message.reply("العدد المسموح من 1 إلى 100 رسالة.")
         return
-    if not message.reply_to_message and count == 1:
-        await message.reply("استخدم الأمر بالرد على الرسالة المراد حذفها، أو اكتب: مسح 20")
+    if not message.reply_to_message and count == 1 and not configured:
+        await message.reply("استخدم الأمر بالرد على الرسالة المراد حذفها، أو اكتب: مسح 20. ويمكن ضبط العدد الافتراضي: ضع عدد المسح 20")
         return
     ids = [message.message_id]
     if message.reply_to_message:
@@ -262,6 +267,25 @@ async def purge_messages(message: Message):
                     pass
     # No confirmation message: keep the cleanup clean.
 
+
+@router.message(F.text.regexp(PURGE_DEFAULT_LIMIT_PATTERN))
+async def set_purge_default_count(message: Message):
+    if not await require_owner_basic(message):
+        return
+    import re
+    match = re.fullmatch(PURGE_DEFAULT_LIMIT_PATTERN, (message.text or "").strip())
+    if not match:
+        return
+    count = int(match.group(1))
+    if not 1 <= count <= 100:
+        await message.reply("عدد المسح الافتراضي يجب أن يكون من 1 إلى 100.")
+        return
+    await execute(
+        "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,'purge_default_count',?,?) "
+        "ON CONFLICT(chat_id,feature) DO UPDATE SET enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+        (message.chat.id, count, message.from_user.id),
+    )
+    await message.reply(f"تم ضبط عدد المسح الافتراضي على {count}. استخدم «امسح» لحذف هذا العدد، أو اكتب رقماً مختلفاً بعد «مسح».")
 
 @router.message(F.text.regexp(ACTIVE_MEMBERS_LIMIT_PATTERN))
 async def set_active_members_limit(message: Message):
@@ -332,6 +356,7 @@ CLEARABLE_LISTS = {
     "الأوامر المضافة": ("command_aliases", None, None),
     "الصوتيات": ("audios", None, None),
     "المتفاعلين": ("stats", None, None),
+    "عدد المسح": ("feature_settings", "feature", "purge_default_count"),
 }
 
 
