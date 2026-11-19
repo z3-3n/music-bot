@@ -4,7 +4,8 @@ on:
   push:
     branches:
       - main
-      - zeena-stage5-contests-voting-2026-11-19\n      - zeena-stage6-games-bank-2026-11-19
+      - zeena-stage5-contests-voting-2026-11-19
+      - zeena-stage6-games-bank-2026-11-19
   pull_request:
     branches:
       - main
