@@ -136,7 +136,7 @@ async def list_giveaways(m: Message):
             f"#{giveaway_id} — {html.escape(prize)} | "
             f"الفائزون: {winners} | المشاركون: {entries} | المتبقي: {remaining} د"
         )
-    await m.reply("\\n".join(lines))
+    await m.reply("\n".join(lines))
 
 
 @router.message(F.text.startswith(".الغاء السحب "))
