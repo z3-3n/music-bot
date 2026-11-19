@@ -18,6 +18,16 @@ ACTIVE_MEMBERS_LIMIT_PATTERN = r"^\.ضع عدد المتفاعلين\s+(\d+)$"
 PURGE_DEFAULT_LIMIT_PATTERN = r"^\.ضع عدد المسح\s+(\d+)$"
 
 
+def parse_purge_default_count(text: str) -> int:
+    import re
+    match = re.fullmatch(PURGE_DEFAULT_LIMIT_PATTERN, (text or "").strip())
+    if not match:
+        raise ValueError("الصيغة: ضع عدد المسح ثم العدد")
+    value = int(match.group(1))
+    if not 1 <= value <= 100:
+        raise ValueError("العدد يجب أن يكون من 1 إلى 100")
+    return value
+
 def parse_active_members_limit(text: str) -> int:
     import re
     match = re.fullmatch(ACTIVE_MEMBERS_LIMIT_PATTERN, (text or "").strip())
@@ -276,9 +286,11 @@ async def set_purge_default_count(message: Message):
     match = re.fullmatch(PURGE_DEFAULT_LIMIT_PATTERN, (message.text or "").strip())
     if not match:
         return
-    count = int(match.group(1))
-    if not 1 <= count <= 100:
-        await message.reply("عدد المسح الافتراضي يجب أن يكون من 1 إلى 100.")
+    try:
+        count = parse_purge_default_count(message.text or "")
+    except ValueError as exc:
+        await message.reply(str(exc))
+        return
         return
     await execute(
         "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,'purge_default_count',?,?) "
