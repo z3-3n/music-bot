@@ -10,6 +10,12 @@ class PollPayloadTests(unittest.TestCase):
             ("أفضل لون؟", ["أسود", "أزرق"]),
         )
 
+    def test_quiz_accepts_two_options(self):
+        self.assertEqual(
+            parse_quiz_payload("هل صنعاء عاصمة اليمن؟ | نعم | لا"),
+            ("هل صنعاء عاصمة اليمن؟", ["نعم", "لا"]),
+        )
+
     def test_quiz_accepts_correct_answer_and_two_distractors(self):
         self.assertEqual(
             parse_quiz_payload("عاصمة اليمن؟ | صنعاء | عدن | تعز"),
