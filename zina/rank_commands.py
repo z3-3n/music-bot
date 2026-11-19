@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from aiogram import Router, F
 from aiogram.types import Message
 
-from zina.db import all_rows, one
+from zina.db import all_rows, one, execute
 from zina.roles import ROLE_NAMES, ROLE_POWER, power, get_role
 
 router = Router()
