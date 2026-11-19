@@ -149,6 +149,9 @@ async def join_giveaway(q: CallbackQuery):
 
 
 async def giveaway_worker(bot: Bot):
+    # Recover interrupted draws once at startup, not on every polling cycle.
+    # Repeating this inside the loop could reclaim a draw another worker is processing.
+    await execute("UPDATE giveaways SET status='active' WHERE status='drawing'")
     while True:
         try:
             # Recover a giveaway interrupted while the process was restarting.
