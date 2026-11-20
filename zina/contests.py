@@ -160,6 +160,11 @@ def can_start_contest_power(actor_power: int) -> bool:
     return actor_power >= ROLE_POWER["مالك اساسي"]
 
 
+def can_stop_contest(is_group_owner: bool, is_contest_starter: bool, is_delegated: bool) -> bool:
+    """Stop control is identity-based, never granted by a general rank threshold."""
+    return bool(is_group_owner or is_contest_starter or is_delegated)
+
+
 async def _can_stop(bot, session_id: int, user_id: int) -> bool:
     """Only the group creator, contest starter, or a delegated member can stop it."""
     session = await one(
@@ -170,15 +175,12 @@ async def _can_stop(bot, session_id: int, user_id: int) -> bool:
     if not session:
         return False
     chat_id, creator_id = session
-    if user_id == creator_id:
-        return True
-    if await is_group_creator(bot, chat_id, user_id):
-        return True
+    group_owner = await is_group_creator(bot, chat_id, user_id)
     delegated = await one(
         "SELECT 1 FROM contest_delegations WHERE session_id=? AND user_id=?",
         (session_id, user_id)
     )
-    return bool(delegated)
+    return can_stop_contest(group_owner, user_id == creator_id, bool(delegated))
 
 
 async def _can_delegate_contest(bot, session_id: int, user_id: int) -> bool:
