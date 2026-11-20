@@ -15,6 +15,10 @@ from zina.config import BOT_TOKEN
 from zina.db import init_db
 from zina.handlers import router as core_router
 from zina.extra import router as extra_router
+from zina.member_replies import router as member_replies_router
+from zina.profile_commands import router as profile_router
+from zina.blur_commands import router as blur_router
+from zina.ai_memory import cleanup_expired_messages
 from zina.community import router as community_router, giveaway_worker
 from zina.polls import router as polls_router
 from zina.command_locks import CommandTextMiddleware, CommandLockMiddleware
@@ -24,9 +28,19 @@ from zina.owner_commands import router as owner_router
 from zina.bank import router as bank_router
 from zina.games import router as games_router
 from zina.developers import router as developers_router
+from zina.developer_alerts import router as developer_alerts_router
 from zina.contests import router as contests_router, init_contests_db, restore_contest_timers
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+
+
+async def ai_memory_cleanup_worker():
+    while True:
+        try:
+            await cleanup_expired_messages()
+        except Exception:
+            logging.exception("AI memory cleanup failed")
+        await asyncio.sleep(6 * 60 * 60)
 
 
 async def main():
@@ -40,7 +54,9 @@ async def main():
     dp.message.outer_middleware(CommandTextMiddleware())
     dp.message.middleware(CommandLockMiddleware())
     dp.include_router(contests_router)
+    dp.include_router(member_replies_router)
     dp.include_router(developers_router)
+    dp.include_router(developer_alerts_router)
     dp.include_router(rank_router)
     dp.include_router(media_router)
     dp.include_router(owner_router)
@@ -49,8 +65,11 @@ async def main():
     dp.include_router(polls_router)
     dp.include_router(community_router)
     dp.include_router(extra_router)
+    dp.include_router(profile_router)
+    dp.include_router(blur_router)
     dp.include_router(core_router)
     asyncio.create_task(giveaway_worker(bot))
+    asyncio.create_task(ai_memory_cleanup_worker())
     await bot.set_my_commands([
         BotCommand(command="start", description="تشغيل زينا"),
         BotCommand(command="help", description="قائمة أوامر زينا"),

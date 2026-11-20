@@ -1,0 +1,381 @@
+import html
+import logging
+import re
+
+from aiogram import F, Router
+from aiogram.enums import ChatMemberStatus
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import (
+    Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton,
+)
+from zina.config import OWNER_IDS
+from zina.db import execute, one
+from zina.roles import power, BASIC_POWER
+
+router = Router(name="developer_alerts")
+LINK_RE = re.compile(r"^(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{5,})/?$")
+MENTION_RE = re.compile(r"(?<!\w)@([A-Za-z0-9_]{5,})")
+
+
+def _link_target(value: str):
+    value = (value or "").strip().lstrip("+").strip()
+    if value.startswith("@"):
+        username = value[1:]
+        return "@" + username if re.fullmatch(r"[A-Za-z0-9_]{5,}", username) else None
+    match = LINK_RE.fullmatch(value)
+    return "@" + match.group(1) if match else None
+
+
+def _user_label(user):
+    name = html.escape(user.full_name if user else "غير معروف")
+    if user and user.username:
+        return f'{name} (@{html.escape(user.username)})'
+    return name
+
+
+async def _is_bot_admin(bot, chat_id: int) -> bool:
+    try:
+        member = await bot.get_chat_member(chat_id, (await bot.get_me()).id)
+        return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR)
+    except TelegramAPIError:
+        return False
+
+
+async def _save_destination(message: Message, key: str, raw: str):
+    target = _link_target(raw)
+    if not target:
+        await message.reply("أرسل رابطاً عاماً بصيغة @username أو https://t.me/username. روابط الدعوة الخاصة لا يمكن التحقق منها تلقائياً.")
+        return
+    try:
+        chat = await message.bot.get_chat(target)
+        if chat.type not in ("group", "supergroup", "channel"):
+            await message.reply("الرابط يجب أن يشير إلى مجموعة أو قناة.")
+            return
+        if not await _is_bot_admin(message.bot, chat.id):
+            await message.reply("يجب إضافة زينا إلى الوجهة ورفعه مشرفاً أولاً.")
+            return
+        await execute(
+            "INSERT INTO developer_alert_destinations(scope,source_chat_id,target_chat_id,target_title,target_username) "
+            "VALUES(?,?,?,?,?) ON CONFLICT(scope,source_chat_id) DO UPDATE SET "
+            "target_chat_id=excluded.target_chat_id,target_title=excluded.target_title,target_username=excluded.target_username",
+            (key, message.chat.id if key == "group" else 0, chat.id, chat.title or chat.full_name or "وجهة التنبيهات", chat.username),
+        )
+        await message.reply(f"✅ تم ضبط وجهة {('إنذارات المجموعة' if key == 'group' else 'إشعارات المطورين')} بنجاح.")
+    except TelegramAPIError:
+        await message.reply("لم أستطع الوصول إلى الوجهة. تأكد أن الرابط صحيح وأن زينا موجود فيها ومشرف.")
+
+
+async def _send_owner_dm(bot, text: str):
+    for owner_id in OWNER_IDS:
+        try:
+            await bot.send_message(owner_id, text, disable_web_page_preview=True)
+        except TelegramAPIError:
+            logging.info("Could not DM configured ZEENA owner %s; owner may not have started the bot", owner_id)
+
+
+async def _send_dev_channel(bot, text: str):
+    row = await one(
+        "SELECT target_chat_id FROM developer_alert_destinations WHERE scope='developers' AND source_chat_id=0"
+    )
+    if row:
+        try:
+            await bot.send_message(row[0], text, disable_web_page_preview=True)
+        except TelegramAPIError:
+            logging.exception("Could not deliver ZEENA developer alert channel notification")
+
+
+async def notify_group_event(bot, chat, actor, target, action: str, details: str = ""):
+    actor_text = _user_label(actor) + (f" (<code>{actor.id}</code>)" if actor else "غير معروف")
+    target_text = _user_label(target) + (f" (<code>{target.id}</code>)" if target else "غير محدد")
+    group = f'<a href="{_chat_link(chat)}">{html.escape(chat.title or "المجموعة")}</a>'
+    report = (
+        f"نوع المخالفة/الإجراء: <b>{html.escape(action)}</b>\n"
+        f"المنفذ: {actor_text}\n"
+        f"المستهدف: {target_text}\n"
+        f"المجموعة: {group}\n"
+        f"آيدي المجموعة: <code>{chat.id}</code>"
+    )
+    if details:
+        report += "\nالتفاصيل: " + html.escape(details[:500])
+    await _group_alert(bot, chat.id, report)
+    await _send_dev_channel(bot, "🧾 <b>تقرير إجراء إداري</b>\n" + report)
+
+
+async def _group_alert(bot, chat_id: int, text: str):
+    setting = await one(
+        "SELECT enabled FROM group_alert_settings WHERE chat_id=?",
+        (chat_id,),
+    )
+    if setting and not setting[0]:
+        return
+    row = await one(
+        "SELECT target_chat_id FROM developer_alert_destinations WHERE scope='group' AND source_chat_id=?",
+        (chat_id,),
+    )
+    if not row:
+        return
+    owner_mentions = ""
+    try:
+        admins = await bot.get_chat_administrators(chat_id)
+        creator = next((member.user for member in admins if getattr(member.status, "value", member.status) == "creator"), None)
+        if creator:
+            owner_mentions = f"<a href=\"tg://user?id={creator.id}\">مالك المجموعة</a>"
+    except TelegramAPIError:
+        logging.info("Could not resolve the source group creator for alert %s", chat_id)
+    if not owner_mentions:
+        owner_mentions = " ".join(f"<a href=\"tg://user?id={uid}\">مالك زينا</a>" for uid in OWNER_IDS)
+    try:
+        await bot.send_message(row[0], f"🚨 <b>تنبيه زينا</b>\n{owner_mentions}\n{text}", disable_web_page_preview=True)
+    except TelegramAPIError:
+        logging.exception("Could not deliver group alert for %s", chat_id)
+
+
+def _chat_link(chat):
+    if getattr(chat, "username", None):
+        return f"https://t.me/{chat.username}"
+    return f"tg://openmessage?chat_id={chat.id}"
+
+
+async def _format_person(bot, user):
+    username = f"@{user.username}" if user.username else "لا يوجد"
+    return (
+        f"الاسم: {html.escape(user.full_name)}\n"
+        f"المعرف: {html.escape(username)}\n"
+        f"الآيدي: <code>{user.id}</code>"
+    )
+
+
+@router.message(F.text.regexp(r"^(?:\.)?نادي المطور$"))
+async def call_developer(message: Message):
+    if not message.from_user or message.chat.type == "private":
+        await message.reply("استخدم الأمر داخل مجموعة.")
+        return
+    user = message.from_user
+    chat = message.chat
+    group = f'<a href="{_chat_link(chat)}">{html.escape(chat.title or "المجموعة")}</a>'
+    details = await _format_person(message.bot, user)
+    notice = (
+        "📣 <b>نداء جديد للمطور</b>\n"
+        f"المنادي: {details}\n"
+        f"المجموعة: {group}\n"
+        f"رابط الرسالة: <a href=\"https://t.me/c/{str(chat.id)[4:]}/{message.message_id}\">فتح النداء</a>"
+        if chat.id < 0 and chat.username is None else
+        "📣 <b>نداء جديد للمطور</b>\n"
+        f"المنادي: {details}\nالمجموعة: {group}"
+    )
+    await message.reply("📨 أرسلت للمطور أنك طلبته، إن شاء الله يكون الموضوع يستاهل 😄")
+    await _send_owner_dm(message.bot, notice)
+    await _send_dev_channel(message.bot, notice)
+
+
+@router.message(F.text.regexp(r"^(?:\.)?ضع قروب الانذارات(?:\s+)(.+)$"))
+async def set_group_alerts(message: Message):
+    if not message.from_user or message.chat.type == "private":
+        await message.reply("نفّذ الأمر داخل المجموعة التي تريد ربطها بقروب الإنذارات.")
+        return
+    if await power(message.bot, message.chat.id, message.from_user.id) < BASIC_POWER:
+        await message.reply("ضبط قروب الإنذارات متاح للمالك الأساسي وما فوق.")
+        return
+    await _save_destination(message, "group", message.text.split(maxsplit=3)[3])
+
+
+@router.message(F.text.regexp(r"^(?:\.)?ضع اشعارات المطورين(?:\s+)(.+)$"))
+async def set_developer_alerts(message: Message):
+    if not message.from_user or message.from_user.id not in OWNER_IDS:
+        await message.reply("هذا الأمر مخصص للمالك الأساسي للبوت.")
+        return
+    await _save_destination(message, "developers", message.text.split(maxsplit=3)[3])
+
+
+@router.message(F.text.in_({"المطور", ".المطور"}))
+async def developer_profile(message: Message):
+    if not OWNER_IDS:
+        await message.reply("لم يتم ضبط حساب المالك في إعدادات التشغيل.")
+        return
+    owner_id = sorted(OWNER_IDS)[0]
+    try:
+        user = await message.bot.get_chat(owner_id)
+        name = html.escape(getattr(user, "full_name", None) or getattr(user, "first_name", None) or "مطور زينا")
+        bio = html.escape(getattr(user, "bio", None) or "مطوّر ZEENA")
+        username = getattr(user, "username", None)
+        url = f"https://t.me/{username}" if username else f"tg://user?id={owner_id}"
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=name, url=url)
+        ]])
+        photos = await message.bot.get_user_profile_photos(owner_id, limit=1)
+        caption = f"🛠️ <b>مطور زينا</b>\n{name}\n\n📝 <b>النبذة</b>\n{bio}"
+        if photos.total_count:
+            await message.answer_photo(photos.photos[0][-1].file_id, caption=caption, reply_markup=keyboard)
+        else:
+            await message.answer(caption, reply_markup=keyboard)
+    except TelegramAPIError:
+        await message.reply("تعذر جلب صورة المطور أو بيانات ملفه حالياً.")
+
+
+def _member_present(member) -> bool:
+    status = getattr(member.status, "value", member.status)
+    if status in ("member", "administrator", "creator"):
+        return True
+    if status == "restricted":
+        return bool(getattr(member, "is_member", False))
+    return False
+
+
+def _admin_rights_changes(old, new) -> str:
+    fields = (
+        ("can_change_info", "تعديل معلومات المجموعة"),
+        ("can_delete_messages", "حذف الرسائل"),
+        ("can_invite_users", "دعوة الأعضاء"),
+        ("can_restrict_members", "تقييد الأعضاء"),
+        ("can_pin_messages", "تثبيت الرسائل"),
+        ("can_promote_members", "ترقية المشرفين"),
+        ("can_manage_video_chats", "إدارة المحادثات الصوتية"),
+        ("can_post_messages", "نشر رسائل القناة"),
+        ("can_edit_messages", "تعديل رسائل القناة"),
+        ("can_manage_topics", "إدارة المواضيع"),
+        ("is_anonymous", "الإشراف المجهول"),
+    )
+    changed = []
+    for field, label in fields:
+        before = getattr(old, field, None)
+        after = getattr(new, field, None)
+        if before != after and (before is not None or after is not None):
+            changed.append(f"{label}: {'مفعّل' if after else 'معطّل'}")
+    return "، ".join(changed)
+
+
+@router.chat_member()
+async def membership_audit(event: ChatMemberUpdated):
+    chat = event.chat
+    actor = event.from_user
+    bot_id = (await event.bot.get_me()).id
+    if actor and actor.id == bot_id:
+        return
+
+    old = event.old_chat_member
+    new = event.new_chat_member
+    target = new.user
+    old_present = _member_present(old)
+    new_present = _member_present(new)
+    old_status = getattr(old.status, "value", old.status)
+    new_status = getattr(new.status, "value", new.status)
+
+    if not old_present and new_present:
+        action, details = "انضمام عضو", "انضم العضو إلى المجموعة."
+    elif old_present and not new_present:
+        action = "مغادرة عضو" if new_status == "left" else "حظر/إزالة عضو"
+        details = "غادر العضو المجموعة أو تمت إزالته منها."
+    elif new_status == "administrator" and old_status != "administrator":
+        action, details = "ترقية عضو إلى مشرف", "تمت ترقية العضو إلى مشرف في تيليجرام."
+    elif old_status == "administrator" and new_status != "administrator":
+        action, details = "تنزيل مشرف", "تم سحب صلاحيات الإشراف من العضو."
+    elif old_status == "administrator" and new_status == "administrator":
+        details = _admin_rights_changes(old, new)
+        if not details:
+            return
+        action = "تعديل صلاحيات مشرف"
+    elif new_status == "restricted" and old_status != "restricted":
+        action, details = "تقييد/كتم عضو", "تم تقييد صلاحيات العضو."
+    elif old_status == "restricted" and new_status == "member":
+        action, details = "رفع تقييد عضو", "تمت إعادة صلاحيات العضو."
+    else:
+        return
+
+    actor_text = _user_label(actor) + (f" (<code>{actor.id}</code>)" if actor else "غير معروف")
+    target_text = _user_label(target) + f" (<code>{target.id}</code>)"
+    report = (
+        f"📋 <b>{html.escape(action)}</b>\n"
+        f"المنفذ: {actor_text}\n"
+        f"العضو: {target_text}\n"
+        f"المجموعة: <a href=\"{_chat_link(chat)}\">{html.escape(chat.title or 'المجموعة')}</a>\n"
+        f"آيدي المجموعة: <code>{chat.id}</code>\n"
+        f"التفاصيل: {html.escape(details)}"
+    )
+    await _group_alert(event.bot, chat.id, report)
+
+
+@router.message(F.text.in_({
+    "تفعيل الانذارات", ".تفعيل الانذارات",
+    "تعطيل الانذارات", ".تعطيل الانذارات",
+}))
+async def toggle_owner_alerts(message: Message):
+    if not message.from_user or message.chat.type == "private":
+        await message.reply("استخدم الأمر داخل المجموعة أو القناة.")
+        return
+
+    authorized = await power(message.bot, message.chat.id, message.from_user.id) >= BASIC_POWER
+    if not authorized:
+        try:
+            member = await message.bot.get_chat_member(message.chat.id, message.from_user.id)
+            authorized = getattr(member.status, "value", member.status) == "creator"
+        except TelegramAPIError:
+            authorized = False
+    if not authorized:
+        await message.reply("هذا الأمر للمالك الأساسي أو مالك المجموعة/القناة فقط.")
+        return
+
+    enabled = int(message.text.strip().lstrip(".") == "تفعيل الانذارات")
+    await execute(
+        "INSERT INTO group_alert_settings(chat_id,enabled,updated_by) VALUES(?,?,?) "
+        "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+        (message.chat.id, enabled, message.from_user.id),
+    )
+    await message.reply("✅ تم تفعيل إنذارات المالك لهذه المجموعة." if enabled else "🔕 تم تعطيل إنذارات المالك لهذه المجموعة. إشعارات المطورين لا تتأثر.")
+
+
+@router.message(F.new_chat_title | F.new_chat_photo | F.delete_chat_photo | F.pinned_message)
+async def group_settings_audit(message: Message):
+    if message.chat.type == "private":
+        return
+    if message.new_chat_title:
+        change = "تغيير اسم المجموعة"
+    elif message.new_chat_photo:
+        change = "تغيير صورة المجموعة"
+    elif message.delete_chat_photo:
+        change = "حذف صورة المجموعة"
+    else:
+        change = "تثبيت رسالة"
+    actor = message.from_user
+    actor_text = _user_label(actor) + (f" (<code>{actor.id}</code>)" if actor else "غير معروف")
+    text = (
+        f"الإعداد المعدل: <b>{change}</b>\n"
+        f"المنفذ: {actor_text}\n"
+        f"المجموعة: <a href=\"{_chat_link(message.chat)}\">{html.escape(message.chat.title or 'المجموعة')}</a>\n"
+        f"الآيدي: <code>{message.chat.id}</code>"
+    )
+    await _group_alert(message.bot, message.chat.id, text)
+    await _send_dev_channel(message.bot, "⚙️ <b>تعديل إعدادات مجموعة</b>\n" + text)
+
+
+@router.message()
+async def owner_mention_monitor(message: Message):
+    if not message.from_user or message.chat.type == "private":
+        return
+    text = message.text or message.caption or ""
+    if not text:
+        return
+    mentioned_owner = any(
+        (entity.type == "text_mention" and entity.user and entity.user.id in OWNER_IDS)
+        for entity in (message.entities or []) + (message.caption_entities or [])
+    )
+    if not mentioned_owner and MENTION_RE.search(text):
+        for owner_id in OWNER_IDS:
+            try:
+                owner_profile = await message.bot.get_chat(owner_id)
+                owner_username = getattr(owner_profile, "username", None)
+                if owner_username and re.search(
+                    rf"(?<!\\w)@{re.escape(owner_username)}(?![A-Za-z0-9_])",
+                    text,
+                    re.IGNORECASE,
+                ):
+                    mentioned_owner = True
+                    break
+            except TelegramAPIError:
+                continue
+    if not mentioned_owner:
+        return
+    details = await _format_person(message.bot, message.from_user)
+    group = f'<a href="{_chat_link(message.chat)}">{html.escape(message.chat.title or "المجموعة")}</a>'
+    report = f"👑 <b>تمت مناداة المالك</b>\nالمنادي: {details}\nالمجموعة: {group}"
+    await _send_owner_dm(message.bot, report)
+    await _group_alert(message.bot, message.chat.id, report)

@@ -17,6 +17,28 @@ CREATE TABLE IF NOT EXISTS votes(chat_id INTEGER, poll_id TEXT, user_id INTEGER,
 CREATE TABLE IF NOT EXISTS poll_registry(\n poll_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,\n question TEXT NOT NULL, options_json TEXT NOT NULL, poll_type TEXT NOT NULL,\n correct_option_id INTEGER, created_by INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP\n);
 CREATE TABLE IF NOT EXISTS command_locks(chat_id INTEGER, command TEXT, min_role TEXT NOT NULL, updated_by INTEGER, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(chat_id,command));
 CREATE TABLE IF NOT EXISTS ai_settings(chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS ai_messages(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+ content TEXT NOT NULL,
+ created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_messages_owner_time
+ ON ai_messages(chat_id,user_id,created_at,id);
+CREATE TABLE IF NOT EXISTS member_replies(
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ keyword TEXT NOT NULL,
+ content_type TEXT NOT NULL,
+ content TEXT NOT NULL,
+ caption TEXT NOT NULL DEFAULT '',
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_member_replies_keyword
+ ON member_replies(chat_id,keyword);
 CREATE TABLE IF NOT EXISTS giveaways(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id INTEGER NOT NULL,
@@ -99,6 +121,20 @@ CREATE TABLE IF NOT EXISTS points_ledger(
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_points_ledger_user ON points_ledger(chat_id,user_id,id DESC);
+CREATE TABLE IF NOT EXISTS developer_alert_destinations(
+ scope TEXT NOT NULL CHECK(scope IN ('group','developers')),
+ source_chat_id INTEGER NOT NULL,
+ target_chat_id INTEGER NOT NULL,
+ target_title TEXT NOT NULL,
+ target_username TEXT,
+ PRIMARY KEY(scope,source_chat_id)
+);
+CREATE TABLE IF NOT EXISTS group_alert_settings(
+ chat_id INTEGER PRIMARY KEY,
+ enabled INTEGER NOT NULL DEFAULT 1,
+ updated_by INTEGER,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS developer_team(
  user_id INTEGER PRIMARY KEY,
  role TEXT NOT NULL,
@@ -134,6 +170,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_game_per_group
  ON game_sessions(chat_id) WHERE status='active';
 CREATE INDEX IF NOT EXISTS idx_game_sessions_chat_status
  ON game_sessions(chat_id,status,expires_at);
+CREATE TABLE IF NOT EXISTS xo_games(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ chat_id INTEGER NOT NULL,
+ message_id INTEGER NOT NULL DEFAULT 0,
+ board TEXT NOT NULL DEFAULT '---------',
+ status TEXT NOT NULL DEFAULT 'waiting' CHECK(status IN ('waiting','active','finished','cancelled')),
+ player_x INTEGER,
+ player_o INTEGER,
+ turn_user_id INTEGER,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_xo_game_per_group
+ ON xo_games(chat_id) WHERE status IN ('waiting','active');
 """
 
 async def init_db():
@@ -144,6 +193,7 @@ async def init_db():
         os.makedirs(parent, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript(SCHEMA)
+        await db.execute("DELETE FROM ai_messages WHERE created_at < (strftime('%s','now') - 604800)")
         await db.commit()
 
 async def execute(query, args=()):

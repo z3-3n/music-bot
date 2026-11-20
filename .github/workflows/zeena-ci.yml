@@ -8,6 +8,7 @@ on:
       - zeena-stage6-games-bank-2026-11-19
       - zeena-stage7-entertainment-2026-11-19
       - zeena-stage8-dev-2026-11-19
+      - zeena-ai-weekly-conversations-2026-11-20
   pull_request:
     branches:
       - main

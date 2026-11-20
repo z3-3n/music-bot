@@ -1,4 +1,6 @@
 import time, re, html, logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from collections import defaultdict, deque
 from aiogram import Router, F, Bot
 from aiogram.filters import Command
@@ -9,6 +11,7 @@ from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group
 from zina.config import OWNER_IDS
 from zina.bank import apply_points
 from zina.reply_templates import render_reply_template
+from zina.developer_alerts import notify_group_event
 
 router = Router()
 flood = defaultdict(lambda: deque(maxlen=8))
@@ -71,6 +74,7 @@ async def help_command(m: Message):
         "<b>المطورون:</b> /dev أو لوحة المطورين (لأعضاء فريق ZEENA فقط وفي الخاص).\n"
         "<b>الإدارة:</b> حظر ، فك حظر ، طرد ، كتم ، فك كتم ، تحذير ، مسح ، تثبيت\n"
         "<b>الحماية:</b> ترحيب تشغيل/ايقاف ، منع الروابط تشغيل/ايقاف ، منع التكرار تشغيل/ايقاف\n"
+        "<b>إنذارات المالك:</b> تفعيل الانذارات / تعطيل الانذارات (للأساسي أو مالك المجموعة/القناة).\\n"
         "<b>القوانين والردود:</b> قوانين ، اضف قوانين النص ، اضف رد الكلمة = الرد ، حذف رد الكلمة\n"
         "<b>الرتب:</b> بالرد على العضو: رفع اسم الرتبة / تنزيل اسم الرتبة\n"
         "<b>قفل الأوامر:</b> قفل امر ثم أرسل اسم الأمر واختر الرتبة، وفتح امر ثم أرسل اسم الأمر\n"
@@ -81,7 +85,7 @@ async def help_command(m: Message):
         "<b>الصوتيات:</b> الصوتيات ، اضف صوت الاسم ثم أرسل الملف، مسح صوت الاسم، مسح الصوتيات (للمالك الأساسي وما فوق)\n"
         "<b>التسلية:</b> رتب التسلية ، تفعيل رتب التسلية ، تعطيل رتب التسلية\n"
         "<b>الرسائل الخاصة:</b> أرسل خاص @username أو الآيدي ثم نص الرسالة (للمدير وما فوق)\n"
-        "<b>الذكاء:</b> سؤال اكتب سؤالك ، تشغيل الذكاء ، ايقاف الذكاء (للمالك وما فوق)\n"
+        "<b>الذكاء:</b> سؤال+ اكتب سؤالك وواصل الاستفسار في نفس المحادثة لمدة 7 أيام ، تشغيل الذكاء ، ايقاف الذكاء (للمالك وما فوق)\n"
         "<b>أوامر إضافية:</b> اضف امر لإنشاء اسم بديل، ضع تفاعل الكلمة لضبط تفاعل تلقائي، الاختصارات لعرض الاختصارات.\n\n"
         "ملاحظة: الموسيقى داخل المكالمات تحتاج مكوّناً صوتياً منفصلاً، وليست مفعّلة في نسخة Bot API الحالية."
     )
@@ -397,7 +401,7 @@ async def settings_callback(q: CallbackQuery):
         "show_rules": None,
         "roles_info": "الرتب من الأعلى إلى الأقل: مطور ثانوي، مطور، مالك المجموعة، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز.\nبالرد على العضو: رفع اسم الرتبة أو تنزيل اسم الرتبة. مالك المجموعة وحده يعيّن رتبة اساسي لشخصين كحد أقصى، والأساسي يملك صلاحيات المالك داخل المجموعة.",
         "locks_info": "اكتب قفل امر ثم اسم الأمر. سيعرض زينا قائمة من 7 رتب؛ اختر رقم الرتبة. الرتبة المختارة وما فوقها تستطيع تنفيذ الأمر. لفتح أمر اكتب فتح امر ثم اسمه.",
-        "ai_info": "اسأل زينا: سؤال اكتب سؤالك\nتشغيل/إيقاف الذكاء لهذه المجموعة متاح لمالك المجموعة والأساسي وما فوق.\nتشغيل/إيقاف الذكاء لجميع المجموعات للمطور ومطور ثانوي فقط. يتطلب GROQ_API_KEY في إعدادات الاستضافة.",
+        "ai_info": "اسأل زينا: سؤال+ ثم اكتب سؤالك، وتابع بأسئلتك في نفس المحادثة؛ يحتفظ زينا بالسياق لمدة 7 أيام.\nتشغيل/إيقاف الذكاء لهذه المجموعة متاح لمالك المجموعة والأساسي وما فوق.\nتشغيل/إيقاف الذكاء لجميع المجموعات للمطور ومطور ثانوي فقط. يتطلب GROQ_API_KEY في إعدادات الاستضافة.",
         "moderation_info": "أوامر الإدارة (بالرد على العضو): حظر، فك حظر، طرد، كتم، فك كتم، تحذير، مسح، تثبيت.\nيجب ترقية زينا مشرفاً ومنحه الصلاحيات المطلوبة.",
         "fun_info": "أوامر الترفيه: نكتة، حقيقة، تحدي، لغز، تصويت السؤال | خيار 1 | خيار 2، موسيقى اسم المقطع.",
         "points_info": "تُحسب نقطة عند تفاعل العضو برسالة في المجموعة. الأوامر: نقاطي، سمعتي، المتصدرين.",
@@ -421,10 +425,148 @@ async def settings_callback(q: CallbackQuery):
 async def welcome(m: Message):
     await ensure_group(m.chat.id)
     cfg = await one("SELECT welcome FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
-    if cfg and cfg[0]:
-        for u in m.new_chat_members:
-            if not u.is_bot:
-                await m.answer(f"أهلاً بك {html.escape(u.full_name)} 🖤\nنورت المجموعة، اطلع على القوانين.")
+    if not cfg or not cfg[0]:
+        return
+    joined_at = datetime.now(ZoneInfo("Asia/Aden")).strftime("%Y/%m/%d — %I:%M %p")
+    for u in m.new_chat_members:
+        if u.is_bot:
+            continue
+        display_name = html.escape(u.full_name)
+        username = f'<a href="tg://user?id={u.id}">@{html.escape(u.username)}</a>' if u.username else "لا يوجد"
+        caption = (
+            "🖤 <b>أهلاً بك في زينا</b>\n"
+            "━━━━━━━━━━━━━━\n"
+            f"✨ نورت المجموعة يا {display_name}\n"
+            f"👤 الاسم: {display_name}\n"
+            f"🔗 اليوزر: {username}\n"
+            f"🆔 الآيدي: <code>{u.id}</code>\n"
+            f"🕒 تاريخ ووقت الانضمام: {joined_at}\n"
+            "━━━━━━━━━━━━━━\n"
+            "نتمنى لك وقتاً ممتعاً بيننا."
+        )
+        try:
+            photos = await m.bot.get_user_profile_photos(u.id, limit=1)
+            if photos.total_count and photos.photos:
+                photo = max(photos.photos[0], key=lambda item: item.width * item.height)
+                await m.answer_photo(photo.file_id, caption=caption)
+            else:
+                await m.answer(caption)
+        except Exception:
+            logging.exception("Welcome profile photo lookup failed for user %s", u.id)
+            await m.answer(caption)
+
+
+@router.message(F.video_chat_started)
+async def video_chat_started_notice(m: Message):
+    await m.answer("🎙️ بدأت المحادثة الصوتية في المجموعة. حيّاكم الله!")
+
+
+@router.message(F.video_chat_ended)
+async def video_chat_ended_notice(m: Message):
+    duration = getattr(m.video_chat_ended, "duration", 0) or 0
+    minutes, seconds = divmod(duration, 60)
+    elapsed = f" واستمرت {minutes} دقيقة و{seconds} ثانية" if duration else ""
+    await m.answer(f"🔔 انتهت المحادثة الصوتية{elapsed}. شكراً لكل من شارك.")
+
+
+@router.message(F.video_chat_participants_invited)
+async def video_chat_invited_notice(m: Message):
+    invited = m.video_chat_participants_invited.users or []
+    if not invited:
+        return
+    mentions = [
+        f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
+        for user in invited if not user.is_bot
+    ]
+    if mentions:
+        await m.answer("📣 تمت دعوة " + "، ".join(mentions) + " إلى المحادثة الصوتية. ننتظركم!")
+
+
+TAG_ALL_PATTERN = re.compile(r"^\.(?:تاك للكل|@all)(?:\s+(.*))?$", re.I | re.S)
+TAG_CALL_PATTERN = re.compile(r"^\.نداء$")
+TAG_ROLE_PATTERN = re.compile(
+    r"^\.تاك لل(مشرفين|مالكين|اساسيين|الاساسيين|الأساسيين|منشئين|المنشئين|مدراء|المدراء|ادمنية|الادمنية|مميزين|مستثنين|مالكين الأساسيين|مالكين الاساسيين|مطورين|مطورين الثانويين)(?:\s+(.*))?$",
+    re.S,
+)
+
+
+async def _send_member_tags(m: Message, user_ids, extra_text="", title="نداء"):
+    unique_ids = list(dict.fromkeys(int(uid) for uid in user_ids if uid))
+    if not unique_ids:
+        await m.reply("لم أجد أعضاء مسجلين لهذه الرتبة.")
+        return
+    rows = await all_rows(
+        "SELECT user_id,username FROM user_group_directory WHERE chat_id=?",
+        (m.chat.id,),
+    )
+    usernames = {int(uid): username for uid, username in rows}
+    chunks = [unique_ids[i:i + 5] for i in range(0, len(unique_ids), 5)]
+    for index, chunk in enumerate(chunks):
+        mentions = []
+        for uid in chunk:
+            username = usernames.get(uid)
+            label = "@" + username if username else f"عضو {uid}"
+            mentions.append(f'<a href="tg://user?id={uid}">{html.escape(label)}</a>')
+        body = html.escape(extra_text.strip()) if extra_text and extra_text.strip() else f"📢 {title}"
+        await m.answer(body + "\n\n" + "، ".join(mentions))
+    if title in ("نداء للجميع", "تاك للكل"):
+        await m.answer("تنبيه: يشمل النداء الأعضاء الذين سبق أن تفاعلوا أمام زينا فقط؛ واجهة Telegram Bot API لا تتيح جلب قائمة جميع أعضاء المجموعة.")
+
+
+@router.message(F.text.regexp(TAG_ALL_PATTERN))
+@router.message(F.text.regexp(TAG_CALL_PATTERN))
+async def tag_everyone(m: Message):
+    if not await require_moderator(m):
+        return
+    match = TAG_ALL_PATTERN.fullmatch(m.text.strip())
+    extra_text = match.group(1).strip() if match and match.group(1) else ""
+    rows = await all_rows("SELECT user_id FROM user_group_directory WHERE chat_id=?", (m.chat.id,))
+    await _send_member_tags(m, [row[0] for row in rows], extra_text, "تاك للكل")
+
+
+@router.message(F.text.regexp(TAG_ROLE_PATTERN))
+async def tag_specific_role(m: Message):
+    if not await require_moderator(m):
+        return
+    match = TAG_ROLE_PATTERN.fullmatch(m.text.strip())
+    if not match:
+        return
+    label, extra_text = match.group(1), (match.group(2) or "").strip()
+    role_map = {
+        "مالكين": ["مالك", "مالك المجموعة"], "المالكين": ["مالك", "مالك المجموعة"],
+        "مالكين الأساسيين": ["مالك اساسي", "اساسي", "أساسي"],
+        "مالكين الاساسيين": ["مالك اساسي", "اساسي", "أساسي"],
+        "مطورين": ["مطور"], "مطورين الثانويين": ["مطور ثانوي"],
+        "اساسيين": ["اساسي", "أساسي", "مالك اساسي"],
+        "الاساسيين": ["اساسي", "أساسي", "مالك اساسي"],
+        "الأساسيين": ["اساسي", "أساسي", "مالك اساسي"],
+        "منشئين": ["منشئ"], "المنشئين": ["منشئ"],
+        "مدراء": ["مدير"], "المدراء": ["مدير"],
+        "ادمنية": ["ادمن"], "الادمنية": ["ادمن"],
+        "مميزين": ["مميز"], "مستثنين": ["استثناء"],
+    }
+    if label == "مشرفين":
+        ids = []
+        try:
+            admins = await m.bot.get_chat_administrators(m.chat.id)
+            ids.extend(member.user.id for member in admins if not member.user.is_bot)
+        except TelegramAPIError:
+            pass
+        rows = await all_rows(
+            "SELECT user_id FROM roles WHERE chat_id=? AND role IN ('ادمن','مدير','منشئ','مالك','مالك اساسي','اساسي','أساسي','مالك المجموعة')",
+            (m.chat.id,),
+        )
+    else:
+        roles = role_map.get(label, [])
+        placeholders = ",".join("?" for _ in roles)
+        rows = await all_rows(
+            f"SELECT user_id FROM roles WHERE chat_id=? AND role IN ({placeholders})",
+            (m.chat.id, *roles),
+        ) if roles else []
+        ids = []
+    ids.extend(row[0] for row in rows)
+    await _send_member_tags(m, ids, extra_text, "تاك للمشرفين" if label == "مشرفين" else f"تاك لـ{label}")
+
 
 @router.message(F.text | F.caption)
 async def text_handler(m: Message):
@@ -571,6 +713,7 @@ async def text_handler(m: Message):
                     await m.delete()
                 except Exception:
                     pass
+                await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة منع التكرار", "تم حذف رسالة بسبب الإرسال المتكرر.")
                 return
         if cfg and cfg[1] and contains_link(text, m.entities or m.caption_entities):
             if not await can_manage_group(m.bot, chat_id, uid):
@@ -578,6 +721,7 @@ async def text_handler(m: Message):
                     await m.delete()
                 except Exception:
                     pass
+                await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة نشر روابط", "تم حذف رسالة تحتوي رابطاً ممنوعاً.")
                 return
         await execute("INSERT OR IGNORE INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES(?,?,?,?)", (chat_id,"زينا","❤️",0))
         selected_emoji = "🖤"
@@ -701,6 +845,7 @@ async def text_handler(m: Message):
         if raising:
             await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET role=excluded.role", (chat_id,target.id,role_name))
             await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,"رفع رتبة " + role_name,target.id))
+            await notify_group_event(m.bot, m.chat, m.from_user, target, "رفع رتبة داخل زينا", f"الرتبة الجديدة: {role_name}")
             await m.reply(f"تم تعيين رتبة <b>{html.escape(role_name)}</b> للعضو.")
         else:
             current = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id,target.id))
@@ -712,6 +857,7 @@ async def text_handler(m: Message):
                 return
             await execute("DELETE FROM roles WHERE chat_id=? AND user_id=?", (chat_id,target.id))
             await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,"تنزيل رتبة " + role_name,target.id))
+            await notify_group_event(m.bot, m.chat, m.from_user, target, "تنزيل رتبة داخل زينا", f"الرتبة التي أزيلت: {role_name}")
             await m.reply("تمت إزالة الرتبة المحددة عن العضو.")
         return
 
@@ -731,9 +877,11 @@ async def text_handler(m: Message):
                     if action == "delete":
                         await m.reply_to_message.delete()
                         await m.delete()
+                        await notify_group_event(m.bot, m.chat, m.from_user, m.reply_to_message.from_user, "حذف رسالة")
                     else:
                         await m.reply_to_message.pin()
                         await m.delete()
+                        await notify_group_event(m.bot, m.chat, m.from_user, m.reply_to_message.from_user, "تثبيت رسالة")
                 except TelegramAPIError as error:
                     await m.reply("تعذر تنفيذ الإجراء. تحقق من صلاحيات زينا.")
                     logging.warning("Telegram message action failed: %s", error)
@@ -785,6 +933,11 @@ async def text_handler(m: Message):
                     if count >= 3:
                         await m.bot.ban_chat_member(chat_id, target.id)
                 await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,action,target.id))
+                action_names = {
+                    "ban": "حظر عضو", "unban": "رفع حظر عضو", "kick": "طرد عضو",
+                    "mute": "كتم عضو", "unmute": "رفع كتم عضو", "warn": "تحذير عضو",
+                }
+                await notify_group_event(m.bot, m.chat, m.from_user, target, action_names.get(action, action))
                 if action != "warn":
                     await m.reply("تم تنفيذ الأمر بنجاح.")
             except TelegramAPIError as e:

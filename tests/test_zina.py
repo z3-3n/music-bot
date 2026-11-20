@@ -173,7 +173,7 @@ class ZinaCoreTests(unittest.TestCase):
                 "audit", "votes", "poll_registry", "command_locks", "ai_settings",
                 "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
                 "special_replies", "markdown_replies", "audios", "feature_settings",
-                "points_ledger", "game_sessions",
+                "points_ledger", "game_sessions", "ai_messages", "member_replies", "xo_games",
             ):
                 self.assertIn(table, tables)
             poll_columns = {

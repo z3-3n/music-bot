@@ -1,8 +1,10 @@
-import os, html, random, logging, re
+import os, html, random, logging, re, time
 from aiogram import Router, F
 from aiogram.types import Message
+from aiogram.filters import BaseFilter
 from groq import AsyncGroq
 from zina.db import execute, one, all_rows
+from zina.ai_memory import WEEK_SECONDS as AI_MEMORY_SECONDS, MAX_HISTORY_MESSAGES as AI_HISTORY_LIMIT, is_followup_question as _is_ai_followup, build_messages as _ai_messages
 from zina.roles import power, BASIC_POWER, GLOBAL_DEVELOPER_POWER
 
 router = Router()
@@ -36,29 +38,103 @@ async def ai_toggle(m: Message):
     await m.reply(f"تم {'تشغيل' if enabled else 'إيقاف'} الذكاء الاصطناعي في {scope}.")
 
 
-@router.message(F.text.startswith(".سؤال "))
-async def ai_question(m: Message):
+AI_QUESTION_PATTERN = re.compile(r"^\.?سؤال(?:\+|\s+)\s*(.+)$", re.S)
+async def _ai_is_enabled(chat_id: int) -> bool:
+    group_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
+    global_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
+    return bool(group_setting[0] if group_setting else (global_setting[0] if global_setting else 1))
+
+
+async def _ai_history(chat_id: int, user_id: int):
+    cutoff = time.time() - AI_MEMORY_SECONDS
+    await execute(
+        "DELETE FROM ai_messages WHERE chat_id=? AND user_id=? AND created_at<?",
+        (chat_id, user_id, cutoff),
+    )
+    rows = await all_rows(
+        "SELECT role,content FROM ai_messages WHERE chat_id=? AND user_id=? "
+        "AND created_at>=? ORDER BY id DESC LIMIT ?",
+        (chat_id, user_id, cutoff, AI_HISTORY_LIMIT),
+    )
+    history = [{"role": role, "content": content} for role, content in reversed(rows)]
+    first = await one(
+        "SELECT content FROM ai_messages WHERE chat_id=? AND user_id=? "
+        "AND role='user' AND created_at>=? ORDER BY id ASC LIMIT 1",
+        (chat_id, user_id, cutoff),
+    )
+    return history, (first[0] if first else None)
+
+
+async def _save_ai_turn(chat_id: int, user_id: int, prompt: str, answer: str):
+    now = time.time()
+    await execute(
+        "INSERT INTO ai_messages(chat_id,user_id,role,content,created_at) VALUES(?,?,'user',?,?)",
+        (chat_id, user_id, prompt, now),
+    )
+    await execute(
+        "INSERT INTO ai_messages(chat_id,user_id,role,content,created_at) VALUES(?,?,'assistant',?,?)",
+        (chat_id, user_id, answer, now + 0.000001),
+    )
+
+
+async def _answer_with_ai(m: Message, prompt: str):
     if not m.from_user or m.from_user.is_bot:
         return
     if not _ai:
         await m.reply("الذكاء الاصطناعي غير مربوط بعد. أضف GROQ_API_KEY في متغيرات السيرفر.")
         return
-    group_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (m.chat.id,))
-    global_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
-    ai_enabled = group_setting[0] if group_setting else (global_setting[0] if global_setting else 1)
-    if not ai_enabled:
+    if not await _ai_is_enabled(m.chat.id):
         await m.reply("الذكاء متوقف حالياً.")
         return
-    prompt=m.text[7:].strip()
-    if not prompt: return
+    history, first_question = await _ai_history(m.chat.id, m.from_user.id)
     try:
-        res=await _ai.chat.completions.create(model=_ai_model, messages=[
-          {"role":"system","content":"أنت زينا، مساعد عربي ودود باللهجة اليمنية الخفيفة. أجب بدقة وباختصار ولا تخترع معلومات."},
-          {"role":"user","content":prompt}], max_tokens=500, temperature=0.6)
-        await m.reply(html.escape(res.choices[0].message.content or "لم أتمكن من صياغة رد."))
+        res = await _ai.chat.completions.create(
+            model=_ai_model,
+            messages=_ai_messages(history, first_question, prompt),
+            max_tokens=900,
+            temperature=0.55,
+        )
+        answer = (res.choices[0].message.content or "لم أتمكن من صياغة رد.").strip()
+        await _save_ai_turn(m.chat.id, m.from_user.id, prompt, answer)
+        await m.reply(html.escape(answer[:3900]))
     except Exception:
-        logging.exception("AI request failed")
-        await m.reply("تعذر الاتصال بخدمة الذكاء حالياً.")
+        logging.exception("AI conversation request failed")
+        await m.reply("تعذر الاتصال بخدمة الذكاء حالياً. حاول مرة أخرى بعد قليل.")
+
+
+@router.message(F.text.regexp(AI_QUESTION_PATTERN))
+async def ai_question(m: Message):
+    match = AI_QUESTION_PATTERN.fullmatch(m.text.strip())
+    prompt = match.group(1).strip() if match else ""
+    if prompt:
+        await _answer_with_ai(m, prompt)
+
+
+class AIFollowupFilter(BaseFilter):
+    async def __call__(self, m: Message) -> bool:
+        if not m.from_user or m.from_user.is_bot or not m.text:
+            return False
+        text = m.text.strip()
+        if text.startswith((".", "/", "!", "سؤال+", "سؤال ")):
+            return False
+        exists = await one(
+            "SELECT 1 FROM ai_messages WHERE chat_id=? AND user_id=? AND created_at>=? LIMIT 1",
+            (m.chat.id, m.from_user.id, time.time() - AI_MEMORY_SECONDS),
+        )
+        if not exists:
+            return False
+        is_reply_to_zeena = bool(
+            m.reply_to_message
+            and m.reply_to_message.from_user
+            and m.reply_to_message.from_user.is_bot
+            and m.reply_to_message.from_user.id == m.bot.id
+        )
+        return is_reply_to_zeena or _is_ai_followup(text)
+
+
+@router.message(AIFollowupFilter())
+async def ai_conversation_followup(m: Message):
+    await _answer_with_ai(m, m.text.strip())
 
 @router.message(F.text == ".نكتة")
 async def joke(m: Message):

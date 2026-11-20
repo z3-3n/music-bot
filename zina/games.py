@@ -1,3 +1,4 @@
+import asyncio
 import html
 import random
 import re
@@ -5,9 +6,10 @@ import time
 import aiosqlite
 from aiogram import Router, F
 from aiogram.filters import BaseFilter
-from aiogram.types import Message
+from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from zina.config import DB_PATH
 from zina.bank import apply_points_in_transaction
+from zina.db import execute, one
 
 router = Router()
 REWARD_POINTS = 5
@@ -297,3 +299,175 @@ async def game_answer_handler(m: Message):
         f"🎉 إجابة صحيحة! الفائز: <a href=\"tg://user?id={m.from_user.id}\">{html.escape(m.from_user.full_name)}</a>\n"
         f"أضيف إلى رصيدك {int(session['reward'])} نقاط في بنك زينا."
     )
+
+# Interactive two-player XO. No wagering or point stakes.
+XO_WIN_LINES = (
+    (0, 1, 2), (3, 4, 5), (6, 7, 8),
+    (0, 3, 6), (1, 4, 7), (2, 5, 8),
+    (0, 4, 8), (2, 4, 6),
+)
+_xo_locks = {}
+
+
+def xo_winner(board: str):
+    for a, b, c in XO_WIN_LINES:
+        if board[a] != "-" and board[a] == board[b] == board[c]:
+            return board[a]
+    return None
+
+
+def xo_keyboard(game_id: int, board: str, status: str, player_x, player_o):
+    if status == "waiting":
+        label = "ابدأ اللعبة" if player_x is None else "انضمام كلاعب O"
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=label, callback_data=f"xo:j:{game_id}")
+        ]])
+    if status != "active":
+        return None
+    symbols = {"X": "❌", "O": "⭕", "-": "▫️"}
+    rows = []
+    for row in range(3):
+        buttons = []
+        for col in range(3):
+            index = row * 3 + col
+            buttons.append(InlineKeyboardButton(
+                text=symbols[board[index]],
+                callback_data=f"xo:m:{game_id}:{index}" if board[index] == "-" else f"xo:n:{game_id}",
+            ))
+        rows.append(buttons)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def xo_message_text(game_id: int, board: str, status: str, player_x, player_o, turn_user_id=None):
+    def mention(uid, fallback):
+        return f'<a href="tg://user?id={uid}">{uid}</a>' if uid else fallback
+    header = (
+        "🎮 <b>لعبة XO — زينا</b>\n"
+        f"❌ اللاعب X: {mention(player_x, 'بانتظار لاعب')}\n"
+        f"⭕ اللاعب O: {mention(player_o, 'بانتظار لاعب')}\n"
+    )
+    if status == "waiting":
+        return header + ("اضغط «ابدأ اللعبة» لتكون اللاعب X." if player_x is None else "بانتظار لاعب ثانٍ للانضمام.")
+    winner = xo_winner(board)
+    if winner:
+        winner_id = player_x if winner == "X" else player_o
+        return header + f"🏆 انتهت اللعبة! الفائز: {mention(winner_id, winner)}"
+    if "-" not in board:
+        return header + "🤝 تعادل! انتهت اللعبة."
+    turn = "X ❌" if turn_user_id == player_x else "O ⭕"
+    return header + f"الدور الآن على: {turn}"
+
+
+XO_COMMAND_PATTERN = re.compile(r"^\.?اكس\s+او$", re.I)
+
+@router.message(F.text.regexp(XO_COMMAND_PATTERN))
+async def start_xo_game(message: Message):
+    if message.chat.type == "private":
+        await message.reply("لعبة XO متاحة داخل المجموعات.")
+        return
+    lock = _xo_locks.setdefault(message.chat.id, asyncio.Lock())
+    async with lock:
+        current = await one(
+            "SELECT id,message_id,board,status,player_x,player_o,turn_user_id FROM xo_games "
+            "WHERE chat_id=? AND status IN ('waiting','active') ORDER BY id DESC LIMIT 1",
+            (message.chat.id,),
+        )
+        if current:
+            await message.reply("هناك لعبة XO قائمة بالفعل. أكملوا اللعبة الحالية أولاً.")
+            return
+        cur = await execute(
+            "INSERT INTO xo_games(chat_id,message_id,board,status) VALUES(?,0,'---------','waiting')",
+            (message.chat.id,),
+        )
+        game_id = cur.lastrowid
+        sent = await message.answer(
+            xo_message_text(game_id, "---------", "waiting", None, None),
+            reply_markup=xo_keyboard(game_id, "---------", "waiting", None, None),
+        )
+        await execute("UPDATE xo_games SET message_id=? WHERE id=?", (sent.message_id, game_id))
+
+
+@router.callback_query(F.data.startswith("xo:"))
+async def xo_callback(query):
+    if not query.from_user or not query.message:
+        await query.answer("تعذر تحديد اللعبة.", show_alert=True)
+        return
+    parts = query.data.split(":")
+    if len(parts) < 3:
+        await query.answer("زر غير صالح.", show_alert=True)
+        return
+    try:
+        game_id = int(parts[2])
+    except ValueError:
+        await query.answer("لعبة غير صالحة.", show_alert=True)
+        return
+    lock = _xo_locks.setdefault(query.message.chat.id, asyncio.Lock())
+    async with lock:
+        row = await one(
+            "SELECT chat_id,message_id,board,status,player_x,player_o,turn_user_id "
+            "FROM xo_games WHERE id=?",
+            (game_id,),
+        )
+        if not row or row[0] != query.message.chat.id or row[1] != query.message.message_id:
+            await query.answer("هذه اللعبة غير موجودة أو انتهت.", show_alert=True)
+            return
+        chat_id, message_id, board, status, player_x, player_o, turn_user_id = row
+        uid = query.from_user.id
+        action = parts[1]
+        if action == "j":
+            if status != "waiting":
+                await query.answer("اللعبة بدأت بالفعل أو انتهت.", show_alert=True)
+                return
+            if player_x is None:
+                player_x = uid
+            elif uid == player_x:
+                await query.answer("انتظر لاعباً آخر لينضم كلاعب O.", show_alert=True)
+                return
+            elif player_o is None:
+                player_o = uid
+                status = "active"
+                turn_user_id = player_x
+            else:
+                await query.answer("اكتمل عدد اللاعبين.", show_alert=True)
+                return
+            await execute(
+                "UPDATE xo_games SET player_x=?,player_o=?,status=?,turn_user_id=? WHERE id=?",
+                (player_x, player_o, status, turn_user_id, game_id),
+            )
+            await query.message.edit_text(
+                xo_message_text(game_id, board, status, player_x, player_o, turn_user_id),
+                reply_markup=xo_keyboard(game_id, board, status, player_x, player_o),
+            )
+            await query.answer("تم الانضمام كلاعب X." if uid == player_x else "تم الانضمام كلاعب O.")
+            return
+        if action == "m":
+            if status != "active" or uid != turn_user_id:
+                await query.answer("ليس دورك الآن.", show_alert=True)
+                return
+            try:
+                index = int(parts[3])
+            except (ValueError, IndexError):
+                await query.answer("خانة غير صالحة.", show_alert=True)
+                return
+            if not 0 <= index < 9 or board[index] != "-":
+                await query.answer("هذه الخانة محجوزة.", show_alert=True)
+                return
+            symbol = "X" if uid == player_x else "O"
+            board = board[:index] + symbol + board[index + 1:]
+            winner = xo_winner(board)
+            if winner or "-" not in board:
+                status = "finished"
+                turn_user_id = None
+            else:
+                turn_user_id = player_o if uid == player_x else player_x
+            await execute(
+                "UPDATE xo_games SET board=?,status=?,turn_user_id=? WHERE id=? AND status='active' AND turn_user_id=?",
+                (board, status, turn_user_id, game_id, uid),
+            )
+            await query.message.edit_text(
+                xo_message_text(game_id, board, status, player_x, player_o, turn_user_id),
+                reply_markup=xo_keyboard(game_id, board, status, player_x, player_o),
+            )
+            await query.answer("فوز!" if winner else "تم تسجيل حركتك.")
+            return
+        await query.answer()

@@ -107,5 +107,29 @@ class SharedBankAndGamesTests(unittest.TestCase):
         self.assertIn("ترتيب", GAME_PACK)
 
 
+class XOGameTests(unittest.TestCase):
+    def test_winner_detection_all_directions(self):
+        from zina.games import xo_winner, XO_COMMAND_PATTERN
+        self.assertIsNotNone(XO_COMMAND_PATTERN.fullmatch(".اكس او"))
+        self.assertIsNotNone(XO_COMMAND_PATTERN.fullmatch("اكس او"))
+        self.assertEqual(xo_winner("XXX------"), "X")
+        self.assertEqual(xo_winner("O---O---O"), "O")
+        self.assertEqual(xo_winner("X---X---X"), "X")
+        self.assertEqual(xo_winner("X-O-X-O--"), None)
+
+    def test_xo_game_table_is_persistent(self):
+        import sqlite3
+        from zina.db import SCHEMA
+        db = sqlite3.connect(":memory:")
+        try:
+            db.executescript(SCHEMA)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(xo_games)")}
+            self.assertTrue({"chat_id", "message_id", "board", "status", "player_x", "player_o", "turn_user_id"}.issubset(columns))
+            indexes = {row[1] for row in db.execute("PRAGMA index_list(xo_games)")}
+            self.assertIn("idx_one_open_xo_game_per_group", indexes)
+        finally:
+            db.close()
+
+
 if __name__ == "__main__":
     unittest.main()
