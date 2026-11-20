@@ -13,9 +13,8 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from aiogram.exceptions import TelegramAPIError
 from groq import AsyncGroq
 
-from zina.config import DB_PATH
 from zina.db import one, all_rows, execute
-from zina.roles import power, BASIC_POWER, ROLE_POWER
+from zina.roles import power, ROLE_POWER, is_group_creator
 
 router = Router(name="contests")
 log = logging.getLogger(__name__)
@@ -58,10 +57,21 @@ class ContestNoiseFilter(BaseFilter):
     async def __call__(self, message: Message):
         if message.chat.type == "private" or not message.from_user or message.from_user.is_bot:
             return False
-        row = await one("SELECT s.draft_id,d.mute_noise,d.answer_mode,s.current_no FROM contest_sessions s JOIN contest_drafts d ON d.id=s.draft_id WHERE s.chat_id=? AND s.status='active' ORDER BY s.id DESC LIMIT 1", (message.chat.id,))
+
+        text = message.text or ""
+        # Never delete bot commands or the explicit delegation command.
+        if text.strip().startswith(("/", ".")) or text.strip() == "توكيل":
+            return False
+
+        row = await one(
+            "SELECT s.draft_id,d.mute_noise,d.answer_mode,s.current_no "
+            "FROM contest_sessions s JOIN contest_drafts d ON d.id=s.draft_id "
+            "WHERE s.chat_id=? AND s.status='active' ORDER BY s.id DESC LIMIT 1",
+            (message.chat.id,)
+        )
         if not row or not row[1]:
             return False
-        if row[2] == "number" and re.fullmatch(r"\s*[1-4]\s*", message.text or ""):
+        if row[2] == "number" and re.fullmatch(r"\s*[1-4]\s*", text):
             return False
         return True
 
@@ -88,6 +98,13 @@ async def init_contests_db():
         display_name TEXT, answered_at REAL NOT NULL, PRIMARY KEY(session_id,question_no))""")
     await execute("CREATE INDEX IF NOT EXISTS idx_contest_questions_draft ON contest_questions(draft_id,question_no)")
     await execute("CREATE TABLE IF NOT EXISTS contest_question_orders(session_id INTEGER NOT NULL, question_no INTEGER NOT NULL, order_json TEXT NOT NULL, PRIMARY KEY(session_id,question_no))")
+    await execute("""CREATE TABLE IF NOT EXISTS contest_delegations(
+        session_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        granted_by INTEGER NOT NULL,
+        granted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(session_id,user_id)
+    )""")
 
 
 def normalize_question(text: str) -> str:
@@ -143,13 +160,38 @@ def can_start_contest_power(actor_power: int) -> bool:
     return actor_power >= ROLE_POWER["مالك اساسي"]
 
 
-def can_stop_contest_power(actor_power: int) -> bool:
-    return actor_power >= BASIC_POWER
+async def _can_stop(bot, session_id: int, user_id: int) -> bool:
+    """Only the group creator, contest starter, or a delegated member can stop it."""
+    session = await one(
+        "SELECT chat_id,creator_id FROM contest_sessions "
+        "WHERE id=? AND status IN ('active','paused','awaiting_more')",
+        (session_id,)
+    )
+    if not session:
+        return False
+    chat_id, creator_id = session
+    if user_id == creator_id:
+        return True
+    if await is_group_creator(bot, chat_id, user_id):
+        return True
+    delegated = await one(
+        "SELECT 1 FROM contest_delegations WHERE session_id=? AND user_id=?",
+        (session_id, user_id)
+    )
+    return bool(delegated)
 
 
-async def _can_stop(bot, chat_id, user_id):
-    """Stopping/pausing a contest is allowed to Group Owner and Basic or higher."""
-    return can_stop_contest_power(await power(bot, chat_id, user_id))
+async def _can_delegate_contest(bot, session_id: int, user_id: int) -> bool:
+    """Only the group creator or the person who started this contest may delegate."""
+    session = await one(
+        "SELECT chat_id,creator_id FROM contest_sessions "
+        "WHERE id=? AND status IN ('active','paused','awaiting_more')",
+        (session_id,)
+    )
+    if not session:
+        return False
+    chat_id, creator_id = session
+    return user_id == creator_id or await is_group_creator(bot, chat_id, user_id)
 
 
 async def _private_draft(user_id):
@@ -250,10 +292,10 @@ async def contest_callbacks(q: CallbackQuery):
 
     if action == "finish":
         session_id=int(parts[2])
-        s=await one("SELECT chat_id,status FROM contest_sessions WHERE id=?",(session_id,))
-        if not s or not await _can_stop(q.bot,s[0],user_id):
-            await q.answer("إنهاء المسابقة متاح للمالك والأساسي والرتب الأعلى.",show_alert=True); return
-        if not can_transition_contest(s[1], "finish"):
+        s=await one("SELECT status FROM contest_sessions WHERE id=?",(session_id,))
+        if not s or not await _can_stop(q.bot,session_id,user_id):
+            await q.answer("إنهاء المسابقة متاح لمالك المجموعة أو بادئ المسابقة أو من وكّله.",show_alert=True); return
+        if not can_transition_contest(s[0], "finish"):
             await q.answer("هذه المسابقة منتهية بالفعل.",show_alert=True); return
         finished=await _finish_contest(q.bot,session_id)
         await q.answer("تم إنهاء المسابقة." if finished else "المسابقة منتهية بالفعل.",show_alert=not finished)
@@ -385,11 +427,11 @@ async def contest_callbacks(q: CallbackQuery):
         session_id=int(parts[2])
         s=await one("SELECT id,draft_id,chat_id,creator_id,status,current_no,intro_message_id,question_message_id FROM contest_sessions WHERE id=?",(session_id,))
         if not s: await q.answer("المسابقة غير موجودة.",show_alert=True); return
-        if action == "pause":
-            if not await _can_stop(q.bot,s[2],user_id):
-                await q.answer("إيقاف المسابقة متاح للمالك والأساسي والرتب الأعلى.",show_alert=True); return
+        if action in ("pause", "resume"):
+            if not await _can_stop(q.bot,session_id,user_id):
+                await q.answer("التحكم بإيقاف واستكمال المسابقة متاح لمالك المجموعة أو بادئها أو من وكّله.",show_alert=True); return
         elif not await _can_control(q.bot,s[2],user_id):
-            await q.answer("إرسال الأسئلة واستكمالها للمالك الأساسي والرتب الأعلى.",show_alert=True); return
+            await q.answer("إرسال الأسئلة متاح للمالك الأساسي والرتب الأعلى.",show_alert=True); return
         if action in ("pause", "resume"):
             async with _session_lock(session_id):
                 fresh=await one("SELECT status,current_no,draft_id FROM contest_sessions WHERE id=?",(session_id,))
@@ -522,11 +564,20 @@ async def _publish_next_locked(bot,session_id):
     else:
         keyboard=None
     try:
-        sent_message=await bot.send_message(chat_id,
+        if draft[0] == "buttons":
+            answer_instruction = "🔘 اضغط على زر الإجابة الصحيحة."
+        else:
+            answer_instruction = "🔢 أرسل رقم الإجابة الصحيحة (1–4)."
+        if draft[1]:
+            answer_instruction += f"\n⏱ الوقت المتاح: {draft[1]} ثانية."
+
+        sent_message=await bot.send_message(
+            chat_id,
             f"🏆 <b>المسابقة — السؤال {qno}</b>\n\n{html.escape(text)}\n\n"+
             "\n".join(f"{LETTERS[i]} ) {html.escape(display[i])}" for i in range(4))+
-            (f"\n\n⏱ الوقت: {draft[1]} ثانية" if draft[1] else "\n\n🔢 أرسل رقم الإجابة الصحيحة (1–4)."),
-            reply_markup=keyboard)
+            f"\n\n{answer_instruction}",
+            reply_markup=keyboard
+        )
     except TelegramAPIError:
         # Roll back the reservation so the controller can retry this same question.
         await execute("UPDATE contest_questions SET sent=0 WHERE draft_id=? AND question_no=? AND sent=1",
@@ -647,6 +698,44 @@ async def _record_answer(event,session_id,qno,option):
     elif isinstance(event,Message):
         try: await event.delete()
         except TelegramAPIError: pass
+
+
+@router.message(F.text == "توكيل")
+async def delegate_contest_control(message: Message):
+    if message.chat.type == "private" or not message.from_user:
+        return
+    target_message = message.reply_to_message
+    target = target_message.from_user if target_message else None
+    if not target:
+        await message.reply("استخدم أمر «توكيل» بالرد على رسالة الشخص المراد توكيله.")
+        return
+    if target.is_bot or target.id == message.from_user.id:
+        await message.reply("لا يمكن توكيل بوت أو توكيل نفسك.")
+        return
+
+    session = await one(
+        "SELECT id,creator_id FROM contest_sessions "
+        "WHERE chat_id=? AND status IN ('active','paused','awaiting_more') "
+        "ORDER BY id DESC LIMIT 1",
+        (message.chat.id,)
+    )
+    if not session:
+        await message.reply("لا توجد مسابقة قائمة يمكن توكيل شخص للتحكم بها.")
+        return
+
+    session_id, contest_creator_id = session
+    if not await _can_delegate_contest(message.bot, session_id, message.from_user.id):
+        await message.reply("التوكيل متاح لمالك المجموعة أو الشخص الذي بدأ المسابقة فقط.")
+        return
+
+    await execute(
+        "INSERT OR IGNORE INTO contest_delegations(session_id,user_id,granted_by) VALUES(?,?,?)",
+        (session_id, target.id, message.from_user.id)
+    )
+    await message.reply(
+        f"✅ تم توكيل {html.escape(target.full_name or str(target.id))} "
+        "للتحكم بإيقاف المسابقة واستكمالها وإنهائها."
+    )
 
 
 @router.message(NumericContestFilter(), F.text.regexp(r"^\s*[1-4]\s*$"))
