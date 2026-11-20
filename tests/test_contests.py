@@ -1,9 +1,9 @@
 import unittest
 
 from zina.contests import (map_numeric_answer, normalize_question,
-                           can_start_contest_power, can_stop_contest_power)
-from zina.roles import BASIC_POWER, ROLE_POWER
-from zina.contests import _session_keyboard, can_transition_contest, CONTEST_START_PATTERN
+                           can_start_contest_power, can_stop_contest,
+                           _session_keyboard, can_transition_contest, CONTEST_START_PATTERN)
+from zina.roles import ROLE_POWER
 
 
 class ContestAnswerMappingTests(unittest.TestCase):
@@ -71,11 +71,11 @@ class ContestPermissionTests(unittest.TestCase):
         self.assertTrue(can_start_contest_power(ROLE_POWER["مالك اساسي"]))
         self.assertTrue(can_start_contest_power(ROLE_POWER["مطور"]))
 
-    def test_stop_allows_group_owner_and_basic_or_higher(self):
-        self.assertFalse(can_stop_contest_power(ROLE_POWER["منشئ"]))
-        self.assertTrue(can_stop_contest_power(ROLE_POWER["مالك المجموعة"]))
-        self.assertTrue(can_stop_contest_power(BASIC_POWER))
-        self.assertTrue(can_stop_contest_power(ROLE_POWER["مطور"]))
+    def test_stop_is_limited_to_group_owner_starter_or_delegated_user(self):
+        self.assertFalse(can_stop_contest(False, False, False))
+        self.assertTrue(can_stop_contest(True, False, False))
+        self.assertTrue(can_stop_contest(False, True, False))
+        self.assertTrue(can_stop_contest(False, False, True))
 
 
 if __name__ == "__main__":
