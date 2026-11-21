@@ -247,12 +247,11 @@ async def contest_deep_start(message: Message, command: CommandStart):
     if active:
         await message.answer("هناك مسابقة قائمة في هذه المجموعة. أنهِها أولاً قبل إعداد مسابقة جديدة.")
         return
-    await execute(
+    cur = await execute(
         "INSERT INTO contest_drafts(chat_id,creator_id,mode,state) VALUES(?,?,?,'answer_mode')",
         (chat_id, message.from_user.id, mode)
     )
-    row = await one("SELECT last_insert_rowid()")
-    draft_id = row[0]
+    draft_id = cur.lastrowid
     if mode == "manual":
         await message.answer(
             "📝 <b>إعداد مسابقة جديدة</b>\nاختر طريقة استقبال الإجابات:",
@@ -386,10 +385,9 @@ async def contest_callbacks(q: CallbackQuery):
             if not await _can_control(q.bot,d[1],user_id):
                 await q.answer("بدء المسابقة للمالك الأساسي والرتب الأعلى.",show_alert=True); return
             await execute("UPDATE contest_drafts SET state='launched' WHERE id=?",(draft_id,))
-            await execute("INSERT INTO contest_sessions(draft_id,chat_id,creator_id,started_at) VALUES(?,?,?,?)",
+            cur = await execute("INSERT INTO contest_sessions(draft_id,chat_id,creator_id,started_at) VALUES(?,?,?,?)",
                 (draft_id,d[1],user_id,time.time()))
-            session=await one("SELECT last_insert_rowid()")
-            session_id=session[0]
+            session_id=cur.lastrowid
             kb=_kb([[InlineKeyboardButton(text="🚀 إرسال السؤال الأول",callback_data=f"ct:next:{session_id}")],
                     [InlineKeyboardButton(text="⏸ إيقاف مؤقت",callback_data=f"ct:pause:{session_id}")],
                     [InlineKeyboardButton(text="🛑 إنهاء المسابقة",callback_data=f"ct:finish:{session_id}")]])
