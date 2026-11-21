@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from aiogram.dispatcher.event.bases import SkipHandler
-from aiogram.types import BufferedInputFile
+from aiogram.types import BufferedInputFile, FSInputFile, InputFile
 from PIL import Image
 
 from zina.blur_commands import blur_replied_photo
@@ -96,6 +96,12 @@ class RouterPropagationRegressionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ContentRegressionTests(unittest.TestCase):
+    def test_aiogram_322_file_types_use_supported_public_names(self):
+        # aiogram 3.22 exports FSInputFile (not FSInput) and
+        # BufferedInputFile for in-memory uploads used by the blur command.
+        self.assertTrue(issubclass(FSInputFile, InputFile))
+        self.assertTrue(issubclass(BufferedInputFile, InputFile))
+
     def test_fun_rank_index_has_no_duplicate_entries(self):
         self.assertEqual(len(FUN_RANKS), len(set(FUN_RANKS)))
 
