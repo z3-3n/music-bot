@@ -6,7 +6,7 @@ from zina.roles import get_role, ROLE_POWER
 
 def markdown_to_html(source: str) -> str:
     """Convert a safe, deliberately small Markdown subset to Telegram HTML."""
-    text = html.escape(source or "")
+    text = source or ""
     links = []
 
     def hold_link(match):
@@ -15,10 +15,13 @@ def markdown_to_html(source: str) -> str:
         if not re.match(r"^https?://", url, re.I):
             return match.group(0)
         token = f"ZEENALINKTOKEN{len(links)}"
-        links.append(f'<a href="{html.escape(url, quote=True)}">{label}</a>')
+        links.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>')
         return token
 
+    # Extract links before escaping so ampersands are escaped exactly once in
+    # the Telegram HTML attribute, and labels cannot inject HTML.
     text = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", hold_link, text)
+    text = html.escape(text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
     text = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"<i>\1</i>", text)
     text = re.sub(r"_(.+?)_", r"<i>\1</i>", text)

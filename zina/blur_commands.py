@@ -1,7 +1,7 @@
 from io import BytesIO
 
 from aiogram import Router, F
-from aiogram.types import Message
+from aiogram.types import BufferedInputFile, Message
 from PIL import Image, ImageFilter
 
 router = Router()
@@ -25,9 +25,8 @@ async def blur_replied_photo(message: Message):
             radius = max(10, min(image.size) / 14)
             blurred = image.filter(ImageFilter.GaussianBlur(radius=radius))
             output = BytesIO()
-            output.name = "zeena-blurred.jpg"
             blurred.save(output, format="JPEG", quality=88, optimize=True)
-            output.seek(0)
-        await message.answer_photo(output, caption="🌀 تم تطبيق التشويش بواسطة زينا.")
+            photo_file = BufferedInputFile(output.getvalue(), filename="zeena-blurred.jpg")
+        await message.answer_photo(photo_file, caption="🌀 تم تطبيق التشويش بواسطة زينا.")
     except Exception:
         await message.reply("تعذر معالجة الصورة. جرّب صورة أصغر أو أعد إرسالها.")
