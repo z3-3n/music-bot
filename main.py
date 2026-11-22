@@ -1,11 +1,26 @@
 import asyncio
 import logging
+import os
+from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
-# Load local .env values before importing modules that read environment settings.
-# Production hosts may inject environment variables directly; this remains optional.
-load_dotenv()
+
+def load_runtime_environment(env_file: Path) -> None:
+    """Load project environment settings without allowing a blank host token to mask .env."""
+    load_dotenv(dotenv_path=env_file, override=False)
+    if not os.getenv("BOT_TOKEN", "").strip():
+        # python-dotenv deliberately does not override an existing (even empty)
+        # environment variable. Recover only BOT_TOKEN from the project file,
+        # while retaining non-empty host-provided secrets as the source of truth.
+        file_token = dotenv_values(dotenv_path=env_file).get("BOT_TOKEN")
+        if file_token and file_token.strip():
+            os.environ["BOT_TOKEN"] = file_token.strip()
+
+
+# Resolve .env relative to this entrypoint, not the process working directory.
+# Production hosts may inject environment variables directly; those take priority.
+load_runtime_environment(Path(__file__).resolve().parent / ".env")
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -45,7 +60,9 @@ async def ai_memory_cleanup_worker():
 
 async def main():
     if not BOT_TOKEN:
-        raise RuntimeError("ضع BOT_TOKEN في متغيرات البيئة داخل لوحة الاستضافة")
+        raise RuntimeError(
+            "BOT_TOKEN فارغ أو غير متاح. اضبطه في متغيرات التشغيل أو في ملف .env بجانب main.py."
+        )
     await init_db()
     await init_contests_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
