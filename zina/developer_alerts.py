@@ -3,8 +3,10 @@ import logging
 import re
 
 from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import BaseFilter
 from aiogram.types import (
     Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton,
 )
@@ -347,35 +349,48 @@ async def group_settings_audit(message: Message):
     await _send_dev_channel(message.bot, "⚙️ <b>تعديل إعدادات مجموعة</b>\n" + text)
 
 
-@router.message()
-async def owner_mention_monitor(message: Message):
-    if not message.from_user or message.chat.type == "private":
-        return
-    text = message.text or message.caption or ""
-    if not text:
-        return
-    mentioned_owner = any(
-        (entity.type == "text_mention" and entity.user and entity.user.id in OWNER_IDS)
-        for entity in (message.entities or []) + (message.caption_entities or [])
-    )
-    if not mentioned_owner and MENTION_RE.search(text):
+class OwnerMentionFilter(BaseFilter):
+    """Match only messages that mention a configured ZEENA owner.
+
+    Keeping this condition in a filter is important: a message handler with no
+    filters consumes every message and prevents later routers from handling it.
+    """
+
+    async def __call__(self, message: Message) -> bool:
+        if not message.from_user or message.chat.type == "private":
+            return False
+        text = message.text or message.caption or ""
+        if not text:
+            return False
+        entities = (message.entities or []) + (message.caption_entities or [])
+        if any(
+            entity.type == "text_mention" and entity.user and entity.user.id in OWNER_IDS
+            for entity in entities
+        ):
+            return True
+        if not MENTION_RE.search(text):
+            return False
         for owner_id in OWNER_IDS:
             try:
-                owner_profile = await message.bot.get_chat(owner_id)
-                owner_username = getattr(owner_profile, "username", None)
-                if owner_username and re.search(
-                    rf"(?<!\\w)@{re.escape(owner_username)}(?![A-Za-z0-9_])",
-                    text,
-                    re.IGNORECASE,
-                ):
-                    mentioned_owner = True
-                    break
+                profile = await message.bot.get_chat(owner_id)
             except TelegramAPIError:
                 continue
-    if not mentioned_owner:
-        return
+            username = getattr(profile, "username", None)
+            if username and re.search(
+                rf"(?<!\w)@{re.escape(username)}(?![A-Za-z0-9_])",
+                text,
+                re.IGNORECASE,
+            ):
+                return True
+        return False
+
+
+@router.message(OwnerMentionFilter())
+async def owner_mention_monitor(message: Message):
     details = await _format_person(message.bot, message.from_user)
     group = f'<a href="{_chat_link(message.chat)}">{html.escape(message.chat.title or "المجموعة")}</a>'
     report = f"👑 <b>تمت مناداة المالك</b>\nالمنادي: {details}\nالمجموعة: {group}"
     await _send_owner_dm(message.bot, report)
     await _group_alert(message.bot, message.chat.id, report)
+    # Alerts are an additional side effect; continue normal command/message routing.
+    raise SkipHandler

@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from aiogram import Router, F
 from aiogram.types import Message
 from aiogram.filters import Command
+from aiogram.dispatcher.event.bases import SkipHandler
 
 from zina.db import all_rows, one, execute
 from zina.roles import ROLE_NAMES, ROLE_POWER, power, get_role
@@ -226,15 +227,16 @@ async def record_added_members(m: Message):
     # Attribute additions only when another member performed the add action.
     # Joining via one's own invite link/self-join is not counted as an addition.
     actor = m.from_user
-    if not actor or actor.is_bot or m.chat.type == "private":
-        return
-    for member in (m.new_chat_members or []):
-        if member.is_bot or member.id == actor.id:
-            continue
-        await execute(
-            "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
-            (m.chat.id, member.id, actor.id),
-        )
+    if actor and not actor.is_bot and m.chat.type != "private":
+        for member in (m.new_chat_members or []):
+            if member.is_bot or member.id == actor.id:
+                continue
+            await execute(
+                "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
+                (m.chat.id, member.id, actor.id),
+            )
+    # This router precedes the core welcome handler; let both process join events.
+    raise SkipHandler
 
 
 @router.message(F.text.in_({".ايدي", "ايدي"}))
