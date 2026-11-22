@@ -1053,6 +1053,8 @@ async def text_handler(m: Message):
                     await m.bot.ban_chat_member(chat_id, target.id)
                 elif action == "unban":
                     await m.bot.unban_chat_member(chat_id, target.id, only_if_banned=True)
+                    # A restored member starts a fresh warning cycle.
+                    await execute("DELETE FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id))
                 elif action == "kick":
                     await m.bot.ban_chat_member(chat_id, target.id)
                     await m.bot.unban_chat_member(chat_id, target.id, only_if_banned=True)
@@ -1086,6 +1088,10 @@ async def text_handler(m: Message):
                     await m.reply(f"⚠️ تم تحذير {html.escape(target.full_name)}. التحذيرات: {count}/3")
                     if count >= 3:
                         await m.bot.ban_chat_member(chat_id, target.id)
+                        # Clear only after Telegram confirms the automatic ban.
+                        # If the API call fails, retain the count so the next
+                        # warning attempt can retry the ban instead of losing it.
+                        await execute("DELETE FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id))
                 await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,action,target.id))
                 action_names = {
                     "ban": "حظر عضو", "unban": "رفع حظر عضو", "kick": "طرد عضو",

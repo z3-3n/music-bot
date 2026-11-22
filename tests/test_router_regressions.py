@@ -306,6 +306,43 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await bot.session.close()
 
+    async def test_third_warning_ban_resets_warning_counter(self):
+        target = SimpleNamespace(id=77, full_name="Target")
+        bot = SimpleNamespace(
+            set_message_reaction=AsyncMock(),
+            ban_chat_member=AsyncMock(),
+        )
+        message = SimpleNamespace(
+            text=".تحذير",
+            caption=None,
+            chat=SimpleNamespace(id=-10055, type="supergroup", title="Test group"),
+            from_user=SimpleNamespace(id=55, is_bot=False),
+            bot=bot,
+            message_id=123,
+            entities=[],
+            caption_entities=[],
+            reply_to_message=SimpleNamespace(from_user=target),
+            reply=AsyncMock(),
+        )
+        execute = AsyncMock()
+        with (
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(side_effect=[(0, 0), (3,)])),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
+            patch("zina.handlers.execute", new=execute),
+            patch("zina.handlers.apply_points", new=AsyncMock()),
+            patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
+            patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
+            patch("zina.handlers.notify_group_event", new=AsyncMock()),
+        ):
+            await text_handler(message)
+        bot.ban_chat_member.assert_awaited_once_with(-10055, 77)
+        self.assertTrue(any(
+            call.args[0] == "DELETE FROM warns WHERE chat_id=? AND user_id=?"
+            for call in execute.await_args_list
+        ))
+
     async def test_pending_alias_input_is_cancelled_after_owner_rank_is_lost(self):
         message = self.message("new alias")
         message.reply = AsyncMock()
