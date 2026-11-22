@@ -1,6 +1,7 @@
+import json
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -22,6 +23,8 @@ from zina.handlers import (
     edited_message_protection,
     help_command,
     router as core_router,
+    restore_mute_permissions,
+    save_mute_permission_snapshot,
     settings_callback,
     settings_keyboard,
     start_settings_callback,
@@ -306,6 +309,43 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await bot.session.close()
 
+    async def test_mute_snapshot_restores_preexisting_user_restrictions(self):
+        original = ChatPermissions(can_send_messages=False, can_send_photos=False)
+        until_date = datetime.now(timezone.utc) + timedelta(hours=1)
+        bot = SimpleNamespace(
+            get_chat_member=AsyncMock(return_value=SimpleNamespace(
+                status="restricted", permissions=original, until_date=until_date,
+            )),
+            get_chat=AsyncMock(return_value=SimpleNamespace(
+                permissions=ChatPermissions(can_send_messages=True, can_send_photos=True),
+            )),
+            restrict_chat_member=AsyncMock(),
+        )
+        execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+        with (
+            patch("zina.handlers.one", new=AsyncMock(return_value=None)),
+            patch("zina.handlers.execute", new=execute),
+        ):
+            created = await save_mute_permission_snapshot(bot, -10055, 77)
+        self.assertTrue(created)
+        saved_payload = json.loads(execute.await_args.args[1][2])
+        self.assertFalse(saved_payload["can_send_messages"])
+        self.assertFalse(saved_payload["can_send_photos"])
+        self.assertAlmostEqual(execute.await_args.args[1][3], until_date.timestamp(), delta=1)
+
+        with (
+            patch("zina.handlers.one", new=AsyncMock(return_value=(
+                json.dumps(saved_payload), until_date.timestamp(),
+            ))),
+            patch("zina.handlers.execute", new=AsyncMock()) as execute_restore,
+        ):
+            await restore_mute_permissions(bot, -10055, 77)
+        restored = bot.restrict_chat_member.await_args.kwargs
+        self.assertFalse(restored["permissions"].can_send_messages)
+        self.assertFalse(restored["permissions"].can_send_photos)
+        self.assertEqual(restored["until_date"].timestamp(), until_date.timestamp())
+        self.assertIn("DELETE FROM mute_permission_snapshots", execute_restore.await_args.args[0])
+
     async def test_unmute_restores_group_default_permissions(self):
         target = SimpleNamespace(id=77, full_name="Target")
         defaults = ChatPermissions(can_send_messages=True, can_send_photos=False)
@@ -328,7 +368,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch("zina.handlers.ensure_group", new=AsyncMock()),
-            patch("zina.handlers.one", new=AsyncMock(return_value=(0, 0))),
+            patch("zina.handlers.one", new=AsyncMock(side_effect=[(0, 0), None])),
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
             patch("zina.handlers.execute", new=AsyncMock()),
             patch("zina.handlers.apply_points", new=AsyncMock()),

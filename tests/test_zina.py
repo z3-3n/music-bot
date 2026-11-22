@@ -175,7 +175,7 @@ class ZinaCoreTests(unittest.TestCase):
             }
             for table in (
                 "groups_cfg", "roles", "warns", "filters", "points", "stats",
-                "audit", "votes", "poll_registry", "command_locks", "content_locks", "ai_settings",
+                "audit", "votes", "poll_registry", "command_locks", "content_locks", "mute_permission_snapshots", "ai_settings",
                 "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
                 "special_replies", "markdown_replies", "audios", "feature_settings",
                 "points_ledger", "game_sessions", "ai_messages", "member_replies", "xo_games",

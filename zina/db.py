@@ -9,6 +9,14 @@ CREATE TABLE IF NOT EXISTS groups_cfg(
 );
 CREATE TABLE IF NOT EXISTS roles(chat_id INTEGER, user_id INTEGER, role TEXT, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS warns(chat_id INTEGER, user_id INTEGER, count INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
+CREATE TABLE IF NOT EXISTS mute_permission_snapshots(
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ permissions_json TEXT NOT NULL,
+ until_date REAL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,user_id)
+);
 CREATE TABLE IF NOT EXISTS filters(chat_id INTEGER, keyword TEXT, answer TEXT, PRIMARY KEY(chat_id,keyword));
 CREATE TABLE IF NOT EXISTS points(chat_id INTEGER, user_id INTEGER, points INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS stats(chat_id INTEGER, user_id INTEGER, messages INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));

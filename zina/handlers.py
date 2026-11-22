@@ -1,5 +1,5 @@
-import time, re, html, logging
-from datetime import datetime
+import time, re, html, json, logging
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from collections import defaultdict, deque
 from aiogram import Router, F, Bot
@@ -38,6 +38,89 @@ def contains_link(text: str, entities=None) -> bool:
 
 async def target_reply(m):
     return m.reply_to_message.from_user if m.reply_to_message else None
+
+def _default_member_permissions(group_permissions=None):
+    return group_permissions or ChatPermissions(
+        can_send_messages=True,
+        can_send_audios=True,
+        can_send_documents=True,
+        can_send_photos=True,
+        can_send_videos=True,
+        can_send_video_notes=True,
+        can_send_voice_notes=True,
+        can_send_polls=True,
+        can_send_other_messages=True,
+        can_add_web_page_previews=True,
+    )
+
+
+def _permission_expiry_timestamp(value):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.timestamp()
+    return float(value)
+
+
+async def save_mute_permission_snapshot(bot, chat_id: int, user_id: int) -> bool:
+    """Persist pre-mute permissions once, preserving older member restrictions."""
+    if await one(
+        "SELECT 1 FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+        (chat_id, user_id),
+    ):
+        return False
+    member = await bot.get_chat_member(chat_id, user_id)
+    status = getattr(member.status, "value", member.status)
+    until_date = None
+    if status == "restricted" and getattr(member, "permissions", None):
+        permissions = member.permissions
+        until_date = getattr(member, "until_date", None)
+    else:
+        chat = await bot.get_chat(chat_id)
+        permissions = _default_member_permissions(chat.permissions)
+    payload = json.dumps(
+        permissions.model_dump(exclude_none=True, mode="json"),
+        ensure_ascii=False,
+    )
+    cursor = await execute(
+        "INSERT OR IGNORE INTO mute_permission_snapshots(chat_id,user_id,permissions_json,until_date) "
+        "VALUES(?,?,?,?)",
+        (chat_id, user_id, payload, _permission_expiry_timestamp(until_date)),
+    )
+    return cursor.rowcount == 1
+
+
+async def restore_mute_permissions(bot, chat_id: int, user_id: int):
+    """Restore saved member restrictions, or group defaults when no snapshot exists."""
+    snapshot = await one(
+        "SELECT permissions_json,until_date FROM mute_permission_snapshots "
+        "WHERE chat_id=? AND user_id=?",
+        (chat_id, user_id),
+    )
+    chat = await bot.get_chat(chat_id)
+    permissions = _default_member_permissions(chat.permissions)
+    restore_until = None
+    if snapshot:
+        until_timestamp = snapshot[1]
+        if until_timestamp is None or until_timestamp > time.time():
+            try:
+                permissions = ChatPermissions(**json.loads(snapshot[0]))
+                if until_timestamp is not None:
+                    restore_until = datetime.fromtimestamp(until_timestamp, timezone.utc)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                logging.exception("Invalid saved mute permission snapshot for %s in %s", user_id, chat_id)
+    kwargs = {"chat_id": chat_id, "user_id": user_id, "permissions": permissions}
+    if restore_until is not None:
+        kwargs["until_date"] = restore_until
+    await bot.restrict_chat_member(**kwargs)
+    if snapshot:
+        await execute(
+            "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+            (chat_id, user_id),
+        )
+
 
 async def require_admin(m):
     if not m.from_user or not await can_manage_group(m.bot, m.chat.id, m.from_user.id):
@@ -1051,37 +1134,48 @@ async def text_handler(m: Message):
             try:
                 if action == "ban":
                     await m.bot.ban_chat_member(chat_id, target.id)
+                    await execute(
+                        "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                        (chat_id, target.id),
+                    )
                 elif action == "unban":
                     await m.bot.unban_chat_member(chat_id, target.id, only_if_banned=True)
                     # A restored member starts a fresh warning cycle.
                     await execute("DELETE FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+                    await execute(
+                        "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                        (chat_id, target.id),
+                    )
                 elif action == "kick":
                     await m.bot.ban_chat_member(chat_id, target.id)
                     await m.bot.unban_chat_member(chat_id, target.id, only_if_banned=True)
+                    await execute(
+                        "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                        (chat_id, target.id),
+                    )
                 elif action == "mute":
-                    await m.bot.restrict_chat_member(chat_id, target.id, permissions={
-                        "can_send_messages":False, "can_send_audios":False,
-                        "can_send_documents":False, "can_send_photos":False,
-                        "can_send_videos":False, "can_send_video_notes":False,
-                        "can_send_voice_notes":False, "can_send_polls":False,
-                        "can_send_other_messages":False, "can_add_web_page_previews":False})
+                    snapshot_created = await save_mute_permission_snapshot(
+                        m.bot, chat_id, target.id
+                    )
+                    try:
+                        await m.bot.restrict_chat_member(chat_id, target.id, permissions={
+                            "can_send_messages":False, "can_send_audios":False,
+                            "can_send_documents":False, "can_send_photos":False,
+                            "can_send_videos":False, "can_send_video_notes":False,
+                            "can_send_voice_notes":False, "can_send_polls":False,
+                            "can_send_other_messages":False, "can_add_web_page_previews":False})
+                    except Exception:
+                        if snapshot_created:
+                            try:
+                                await execute(
+                                    "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                                    (chat_id, target.id),
+                                )
+                            except Exception:
+                                logging.exception("Could not discard failed mute snapshot for %s", target.id)
+                        raise
                 elif action == "unmute":
-                    chat = await m.bot.get_chat(chat_id)
-                    default_permissions = chat.permissions or ChatPermissions(
-                        can_send_messages=True,
-                        can_send_audios=True,
-                        can_send_documents=True,
-                        can_send_photos=True,
-                        can_send_videos=True,
-                        can_send_video_notes=True,
-                        can_send_voice_notes=True,
-                        can_send_polls=True,
-                        can_send_other_messages=True,
-                        can_add_web_page_previews=True,
-                    )
-                    await m.bot.restrict_chat_member(
-                        chat_id, target.id, permissions=default_permissions
-                    )
+                    await restore_mute_permissions(m.bot, chat_id, target.id)
                 elif action == "warn":
                     await execute("INSERT INTO warns(chat_id,user_id,count) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET count=count+1", (chat_id,target.id))
                     count = (await one("SELECT count FROM warns WHERE chat_id=? AND user_id=?", (chat_id,target.id)))[0]
@@ -1092,6 +1186,10 @@ async def text_handler(m: Message):
                         # If the API call fails, retain the count so the next
                         # warning attempt can retry the ban instead of losing it.
                         await execute("DELETE FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+                        await execute(
+                            "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                            (chat_id, target.id),
+                        )
                 await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,action,target.id))
                 action_names = {
                     "ban": "حظر عضو", "unban": "رفع حظر عضو", "kick": "طرد عضو",
