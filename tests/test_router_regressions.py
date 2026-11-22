@@ -12,7 +12,15 @@ from zina.developer_alerts import (
     owner_mention_monitor,
     router as developer_alerts_router,
 )
-from zina.handlers import help_command, router as core_router
+from zina.handlers import (
+    BOT_CALL_PATTERN,
+    BOT_CHANNEL_URL,
+    ZEENA_PROFILE_PATTERN,
+    bot_call_reply,
+    help_command,
+    router as core_router,
+    zeena_profile_call,
+)
 from zina.rank_commands import record_added_members
 
 
@@ -20,13 +28,69 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def message(text, *, chat_type="group", entities=None, caption_entities=None, bot=None):
         return SimpleNamespace(
-            from_user=SimpleNamespace(id=55, is_bot=False),
+            from_user=SimpleNamespace(id=55, is_bot=False, first_name="Tester"),
             chat=SimpleNamespace(id=-10055, type=chat_type, title="Test group"),
             text=text,
             caption=None,
             entities=entities or [],
             caption_entities=caption_entities or [],
             bot=bot or SimpleNamespace(get_chat=AsyncMock()),
+        )
+
+    async def test_plain_bot_call_replies_without_a_keyboard(self):
+        message = self.message("بوت")
+        message.reply = AsyncMock()
+        await bot_call_reply(message)
+        message.reply.assert_awaited_once_with("هلا Tester 🖤 أنا زينا، كيف أقدر أساعدك؟")
+        self.assertNotIn("reply_markup", message.reply.await_args.kwargs)
+        self.assertTrue(BOT_CALL_PATTERN.fullmatch("بوت"))
+        self.assertTrue(BOT_CALL_PATTERN.fullmatch("يا بوت"))
+        self.assertFalse(BOT_CALL_PATTERN.fullmatch("اكتب بوت"))
+
+    async def test_zeena_bot_call_returns_profile_and_channel_button(self):
+        photo = SimpleNamespace(file_id="zeena-photo", width=320, height=320)
+        bot = SimpleNamespace(
+            get_me=AsyncMock(return_value=SimpleNamespace(id=999)),
+            get_chat=AsyncMock(return_value=SimpleNamespace(bio="نبذة زينا")),
+            get_user_profile_photos=AsyncMock(
+                return_value=SimpleNamespace(total_count=1, photos=[[photo]])
+            ),
+        )
+        message = self.message("زينا البوت", bot=bot)
+        message.reply_photo = AsyncMock()
+        message.reply = AsyncMock()
+
+        await zeena_profile_call(message)
+
+        message.reply_photo.assert_awaited_once()
+        args = message.reply_photo.await_args
+        self.assertEqual(args.args[0], "zeena-photo")
+        self.assertIn("نبذة زينا", args.kwargs["caption"])
+        button = args.kwargs["reply_markup"].inline_keyboard[0][0]
+        self.assertEqual(button.text, "♛ ZEENA | زينا")
+        self.assertEqual(button.url, BOT_CHANNEL_URL)
+        self.assertTrue(ZEENA_PROFILE_PATTERN.fullmatch("زينا البوت"))
+        message.reply.assert_not_awaited()
+
+    async def test_profile_call_degrades_gracefully_when_profile_data_is_unavailable(self):
+        bot = SimpleNamespace(
+            get_me=AsyncMock(return_value=SimpleNamespace(id=999)),
+            get_chat=AsyncMock(return_value=SimpleNamespace(bio=None, description=None)),
+            get_user_profile_photos=AsyncMock(
+                return_value=SimpleNamespace(total_count=0, photos=[])
+            ),
+        )
+        message = self.message("زينا البوت", bot=bot)
+        message.reply_photo = AsyncMock()
+        message.reply = AsyncMock()
+
+        await zeena_profile_call(message)
+
+        message.reply.assert_awaited_once()
+        self.assertIn("النبذة غير متاحة", message.reply.await_args.args[0])
+        self.assertEqual(
+            message.reply.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url,
+            BOT_CHANNEL_URL,
         )
 
     async def test_unrelated_messages_do_not_match_owner_alert_filter(self):

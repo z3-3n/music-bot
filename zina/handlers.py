@@ -15,6 +15,9 @@ from zina.developer_alerts import notify_group_event
 
 router = Router()
 flood = defaultdict(lambda: deque(maxlen=8))
+BOT_CHANNEL_URL = "https://t.me/P3_3g"
+BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.I)
+ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?زينا\s+(?:ال)?بوت[.!؟،\s]*$", re.I)
 
 def get_text(m: Message):
     return (m.text or m.caption or "").strip()
@@ -65,6 +68,49 @@ async def start(m: Message):
         "بوت إدارة وحماية المجموعات. أضفني إلى مجموعتك، ثم افتح الإعدادات من داخلها.",
         reply_markup=keyboard
     )
+
+@router.message(F.text.regexp(ZEENA_PROFILE_PATTERN))
+async def zeena_profile_call(m: Message):
+    """Reply with ZEENA's available Telegram profile details and channel link."""
+    try:
+        bot_user = await m.bot.get_me()
+    except TelegramAPIError:
+        await m.reply("تعذر جلب معلومات حساب زينا الآن.")
+        return
+
+    bio = None
+    try:
+        profile = await m.bot.get_chat(bot_user.id)
+        bio = getattr(profile, "bio", None) or getattr(profile, "description", None)
+    except TelegramAPIError:
+        # Telegram may not expose the bot's profile bio through getChat.
+        pass
+
+    caption = "🖤 <b>ZEENA | زينا</b>"
+    caption += f"\n{html.escape(bio)}" if bio else "\nالنبذة غير متاحة عبر Telegram Bot API."
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="♛ ZEENA | زينا", url=BOT_CHANNEL_URL)]
+    ])
+
+    try:
+        photos = await m.bot.get_user_profile_photos(bot_user.id, limit=1)
+        if photos.total_count and photos.photos:
+            photo = max(photos.photos[0], key=lambda item: item.width * item.height)
+            await m.reply_photo(photo.file_id, caption=caption, reply_markup=keyboard)
+            return
+    except TelegramAPIError:
+        # Preserve the profile response even if Telegram does not expose photos.
+        pass
+    await m.reply(caption, reply_markup=keyboard)
+
+
+@router.message(F.text.regexp(BOT_CALL_PATTERN))
+async def bot_call_reply(m: Message):
+    """Respond conversationally to a plain group call without showing a menu."""
+    name = html.escape(m.from_user.first_name if m.from_user else "")
+    greeting = f"هلا {name} 🖤 أنا زينا، كيف أقدر أساعدك؟" if name else "هلا 🖤 أنا زينا، كيف أقدر أساعدك؟"
+    await m.reply(greeting)
+
 
 @router.message(Command("help"))
 async def help_command(m: Message):
