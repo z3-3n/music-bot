@@ -1,10 +1,12 @@
 import asyncio
 import html
+import logging
 import random
 import re
 import time
 import aiosqlite
 from aiogram import Router, F
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import BaseFilter
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from zina.config import DB_PATH
@@ -176,17 +178,28 @@ async def start_game(m: Message, game_name: str):
                 "AND status='active' AND expires_at<=?",
                 (m.chat.id, now),
             )
-            await db.execute(
+            cursor = await db.execute(
                 "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at) "
                 "VALUES(?,?,?,?,?,?,?)",
                 (m.chat.id, canonical, question, answer, m.from_user.id,
                  REWARD_POINTS, now + duration),
             )
+            session_id = cursor.lastrowid
             await db.commit()
     except aiosqlite.IntegrityError:
         await m.answer("هناك لعبة نشطة حالياً في هذه المجموعة. أكملوا السؤال الحالي أولاً.")
         return
-    await m.answer(format_game_prompt(canonical, question, REWARD_POINTS, duration_label))
+    try:
+        await m.answer(format_game_prompt(canonical, question, REWARD_POINTS, duration_label))
+    except TelegramAPIError:
+        # Do not leave a hidden active session if Telegram rejected the prompt.
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE game_sessions SET status='cancelled' WHERE id=? AND status='active'",
+                (session_id,),
+            )
+            await db.commit()
+        logging.exception("Telegram rejected game prompt for session %s", session_id)
 
 
 SAFE_ENTERTAINMENT = {

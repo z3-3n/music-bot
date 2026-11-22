@@ -1,11 +1,21 @@
 import sqlite3
+import tempfile
+import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
 import aiosqlite
+from aiogram.exceptions import TelegramAPIError
+from aiogram.methods import SendMessage
 
 from zina.bank import apply_points_in_transaction, transfer_points_in_transaction
 
 from zina.db import SCHEMA
-from zina.games import normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES, format_game_prompt, SAFE_ENTERTAINMENT
+from zina.games import (
+    normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES,
+    format_game_prompt, SAFE_ENTERTAINMENT, start_game,
+)
 
 
 
@@ -46,6 +56,56 @@ class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await apply_points_in_transaction(db, -100, 7, -1, "خصم", "debit:1")
             await db.rollback()
+
+
+class GameExpiryTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def message(answer):
+        return SimpleNamespace(
+            chat=SimpleNamespace(id=-10077, type="supergroup"),
+            from_user=SimpleNamespace(id=77),
+            answer=answer,
+        )
+
+    async def test_starting_a_new_game_expires_an_old_stale_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = f"{directory}/games.sqlite3"
+            async with aiosqlite.connect(db_path) as db:
+                await db.executescript(SCHEMA)
+                await db.execute(
+                    "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at) "
+                    "VALUES(-10077,'لغز','قديم','جواب',1,5,?)",
+                    (time.time() - 1,),
+                )
+                await db.commit()
+            answer = AsyncMock()
+            with patch("zina.games.DB_PATH", db_path):
+                await start_game(self.message(answer), "لغز")
+            answer.assert_awaited_once()
+            async with aiosqlite.connect(db_path) as db:
+                rows = await (await db.execute(
+                    "SELECT status FROM game_sessions WHERE chat_id=-10077 ORDER BY id"
+                )).fetchall()
+            self.assertEqual([row[0] for row in rows], ["expired", "active"])
+
+    async def test_failed_game_announcement_cancels_the_active_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = f"{directory}/games.sqlite3"
+            async with aiosqlite.connect(db_path) as db:
+                await db.executescript(SCHEMA)
+            error = TelegramAPIError(SendMessage(chat_id=-10077, text="game"), "send failed")
+            answer = AsyncMock(side_effect=error)
+            with (
+                patch("zina.games.DB_PATH", db_path),
+                patch("zina.games.logging.exception"),
+            ):
+                await start_game(self.message(answer), "لغز")
+            answer.assert_awaited_once()
+            async with aiosqlite.connect(db_path) as db:
+                rows = await (await db.execute(
+                    "SELECT status FROM game_sessions WHERE chat_id=-10077"
+                )).fetchall()
+            self.assertEqual([row[0] for row in rows], ["cancelled"])
 
 
 class SharedBankAndGamesTests(unittest.TestCase):

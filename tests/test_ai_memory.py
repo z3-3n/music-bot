@@ -2,8 +2,9 @@ import unittest
 
 from zina.ai_memory import WEEK_SECONDS, MAX_HISTORY_MESSAGES, is_followup_question, build_messages
 from zina.db import SCHEMA
-from zina.extra import AI_QUESTION_PATTERN
+from zina.extra import AI_QUESTION_PATTERN, _ai_is_enabled
 import sqlite3
+from unittest.mock import AsyncMock, patch
 
 
 class AIMemoryTests(unittest.TestCase):
@@ -42,6 +43,18 @@ class AIMemoryTests(unittest.TestCase):
             self.assertIn("idx_ai_messages_owner_time", indexes)
         finally:
             db.close()
+
+
+class AISettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_group_setting_overrides_global_and_global_is_fallback(self):
+        with patch("zina.extra.one", new=AsyncMock(side_effect=[(1,), (0,), (0,), (1,), None, (0,)])):
+            self.assertTrue(await _ai_is_enabled(-1001))  # Explicit group-on beats global-off.
+            self.assertFalse(await _ai_is_enabled(-1002))  # Explicit group-off beats global-on.
+            self.assertFalse(await _ai_is_enabled(-1003))  # No group override uses global-off.
+
+    async def test_ai_is_enabled_defaults_on_without_any_saved_setting(self):
+        with patch("zina.extra.one", new=AsyncMock(return_value=None)):
+            self.assertTrue(await _ai_is_enabled(-1001))
 
 
 if __name__ == "__main__":
