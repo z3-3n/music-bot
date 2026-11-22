@@ -1,8 +1,57 @@
+import logging
+
 from aiogram import BaseMiddleware
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 
 from zina.db import all_rows, execute
-from zina.roles import power, ROLE_POWER
+from zina.roles import can_manage_group, power, ROLE_POWER
+
+CONTENT_LOCK_TYPES = (
+    ("forwards", "التوجيه"),
+    ("photos", "الصور"),
+    ("videos", "الفيديو"),
+    ("audios", "الصوتيات"),
+    ("voice", "البصمات"),
+    ("video_notes", "رسائل الفيديو الدائرية"),
+    ("stickers", "الملصقات"),
+    ("animations", "المتحركة"),
+    ("documents", "الملفات"),
+    ("contacts", "جهات الاتصال"),
+    ("mentions", "المنشن"),
+    ("locations", "المواقع"),
+    ("games", "الألعاب"),
+    ("polls", "التصويتات"),
+)
+
+
+def message_content_types(message: Message) -> set[str]:
+    """Return lockable content types present in a Telegram message."""
+    found = set()
+    if getattr(message, "forward_origin", None) or getattr(message, "forward_date", None):
+        found.add("forwards")
+    fields = {
+        "photos": "photo",
+        "videos": "video",
+        "audios": "audio",
+        "voice": "voice",
+        "video_notes": "video_note",
+        "stickers": "sticker",
+        "animations": "animation",
+        "documents": "document",
+        "contacts": "contact",
+        "games": "game",
+        "polls": "poll",
+    }
+    for content_type, field in fields.items():
+        if getattr(message, field, None):
+            found.add(content_type)
+    if getattr(message, "location", None) or getattr(message, "venue", None):
+        found.add("locations")
+    entities = (getattr(message, "entities", None) or []) + (getattr(message, "caption_entities", None) or [])
+    if any(getattr(entity.type, "value", entity.type) in ("mention", "text_mention") for entity in entities):
+        found.add("mentions")
+    return found
 
 # Commands are written without a dot by users. The dot remains an internal
 # dispatch marker so ordinary conversation text is not mistaken for commands.
@@ -87,7 +136,32 @@ class CommandTextMiddleware(BaseMiddleware):
 
 class CommandLockMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
-        if not isinstance(event, Message) or not event.text or event.chat.type == "private":
+        if not isinstance(event, Message) or event.chat.type == "private":
+            return await handler(event, data)
+
+        if event.from_user:
+            content_types = message_content_types(event)
+            if content_types:
+                rows = await all_rows(
+                    "SELECT content_type FROM content_locks WHERE chat_id=? AND enabled=1",
+                    (event.chat.id,),
+                )
+                locked_types = content_types.intersection(row[0] for row in rows)
+                if locked_types and not await can_manage_group(
+                    event.bot, event.chat.id, event.from_user.id
+                ):
+                    try:
+                        await event.delete()
+                    except TelegramAPIError:
+                        logging.info(
+                            "Could not delete locked content (%s) in chat %s",
+                            ",".join(sorted(locked_types)), event.chat.id,
+                        )
+                    # Never pass locked content to downstream feature handlers,
+                    # even if Telegram permissions prevented deletion.
+                    return
+
+        if not event.text:
             return await handler(event, data)
         text = event.text.strip()
         incoming = normalize_command(text)

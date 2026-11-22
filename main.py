@@ -69,7 +69,9 @@ async def main():
     await restore_contest_timers(bot)
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
-    dp.message.middleware(CommandLockMiddleware())
+    # Content and command locks must run before handler filters so unmatched
+    # media messages are protected too.
+    dp.message.outer_middleware(CommandLockMiddleware())
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
     dp.include_router(developers_router)

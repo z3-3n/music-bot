@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot, Dispatcher
 from aiogram.dispatcher.event.bases import SkipHandler
-from aiogram.types import Chat, Message, Update, User
+from aiogram.types import Chat, Message, PhotoSize, Update, User
 
 from zina.developer_alerts import (
     OwnerMentionFilter,
@@ -17,6 +17,7 @@ from zina.handlers import (
     BOT_CHANNEL_URL,
     ZEENA_PROFILE_PATTERN,
     bot_call_reply,
+    edited_message_protection,
     help_command,
     router as core_router,
     settings_callback,
@@ -26,6 +27,7 @@ from zina.handlers import (
     zeena_profile_call,
 )
 from zina.rank_commands import record_added_members
+from zina.command_locks import CONTENT_LOCK_TYPES, CommandLockMiddleware, message_content_types
 
 
 class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
@@ -211,6 +213,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                 *(submenu_keyboard(section, (1, 1, 0)) for section in (
                     "security", "moderation", "roles", "rules", "responses",
                     "welcome", "links", "ai", "fun", "points", "locks", "stats",
+                    "content_locks",
                 )),
             )
             for row in keyboard.inline_keyboard
@@ -223,12 +226,159 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             "bot_permissions", "moderation_info", "roles_list", "roles_info",
             "locks_list", "locks_info", "edit_rules", "show_rules", "add_reply",
             "delete_reply", "ai_toggle", "ai_info", "fun_info", "points_me",
-            "points_top", "points_info",
+            "points_top", "points_info", "content_locks",
+            *(f"content_toggle:{key}" for key, _label in CONTENT_LOCK_TYPES),
         }
         self.assertTrue(all(callback.startswith("zina:") for callback in callbacks))
         self.assertLessEqual(
             {callback.split(":", 1)[1] for callback in callbacks}, route_actions
         )
+
+    def test_content_lock_keyboard_covers_supported_per_group_types(self):
+        keyboard = submenu_keyboard(
+            "content_locks", (1, 1, 0), content_lock_state={"photos": True}
+        )
+        buttons = [button for row in keyboard.inline_keyboard for button in row]
+        callback_types = {
+            button.callback_data.split(":", 2)[2]
+            for button in buttons
+            if button.callback_data and button.callback_data.startswith("zina:content_toggle:")
+        }
+        self.assertEqual(callback_types, {key for key, _label in CONTENT_LOCK_TYPES})
+        labels = [button.text for button in buttons]
+        self.assertIn("🟠 إيقاف قفل الصور", labels)
+        self.assertIn("🩵 تشغيل قفل الفيديو", labels)
+
+    def test_content_type_detection_covers_forward_photo_and_mention(self):
+        message = SimpleNamespace(
+            forward_origin=object(),
+            forward_date=None,
+            photo=[object()],
+            video=None,
+            audio=None,
+            voice=None,
+            video_note=None,
+            sticker=None,
+            animation=None,
+            document=None,
+            contact=None,
+            game=None,
+            poll=None,
+            location=None,
+            venue=None,
+            entities=[SimpleNamespace(type="mention")],
+            caption_entities=[],
+        )
+        self.assertEqual(
+            message_content_types(message), {"forwards", "photos", "mentions"}
+        )
+
+    async def test_content_lock_middleware_deletes_and_stops_locked_media(self):
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        message = Message(
+            message_id=1,
+            date=datetime.now(timezone.utc),
+            chat=Chat(id=-10055, type="supergroup"),
+            from_user=User(id=55, is_bot=False, first_name="Tester"),
+            photo=[PhotoSize(file_id="photo", file_unique_id="photo", width=10, height=10)],
+        ).as_(bot)
+        handler = AsyncMock()
+        try:
+            with (
+                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos",)])),
+                patch("zina.command_locks.can_manage_group", new=AsyncMock(return_value=False)),
+                patch.object(Message, "delete", new=AsyncMock()) as delete,
+            ):
+                await CommandLockMiddleware()(handler, message, {})
+            delete.assert_awaited_once()
+            handler.assert_not_awaited()
+        finally:
+            await bot.session.close()
+
+    async def test_content_lock_toggle_is_persisted_per_group_and_refreshed(self):
+        query = SimpleNamespace(
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=-10055, type="group"),
+                edit_text=AsyncMock(),
+            ),
+            from_user=SimpleNamespace(id=55),
+            bot=SimpleNamespace(),
+            data="zina:content_toggle:photos",
+            answer=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(side_effect=[(1, 1, 0), (0,)])),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[("photos", 1)])),
+            patch("zina.handlers.execute", new=AsyncMock()) as execute,
+        ):
+            await settings_callback(query)
+        execute.assert_awaited_once()
+        self.assertIn("content_locks", execute.await_args.args[0])
+        self.assertEqual(execute.await_args.args[1], (-10055, "photos", 1, 55))
+        keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
+        self.assertIn(
+            "🟠 إيقاف قفل الصور",
+            [button.text for row in keyboard.inline_keyboard for button in row],
+        )
+
+    async def test_edited_content_lock_removes_newly_added_locked_media(self):
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=55),
+            chat=SimpleNamespace(id=-10055, type="group", title="Test group"),
+            bot=SimpleNamespace(),
+            text=None,
+            caption=None,
+            entities=[],
+            caption_entities=[],
+            photo=[object()],
+            video=None,
+            audio=None,
+            voice=None,
+            video_note=None,
+            sticker=None,
+            animation=None,
+            document=None,
+            contact=None,
+            game=None,
+            poll=None,
+            location=None,
+            venue=None,
+            forward_origin=None,
+            forward_date=None,
+            delete=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.one", new=AsyncMock(return_value=(0,))),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[("photos",)])),
+            patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=False)),
+            patch("zina.handlers.notify_group_event", new=AsyncMock()) as notify,
+        ):
+            await edited_message_protection(message)
+        message.delete.assert_awaited_once()
+        notify.assert_awaited_once()
+
+    async def test_edited_link_guard_removes_links_added_after_original_message(self):
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=55),
+            chat=SimpleNamespace(id=-10055, type="group", title="Test group"),
+            bot=SimpleNamespace(),
+            text="new telegram.me/spam link",
+            caption=None,
+            entities=[],
+            caption_entities=[],
+            delete=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.one", new=AsyncMock(return_value=(1,))),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
+            patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=False)),
+            patch("zina.handlers.notify_group_event", new=AsyncMock()) as notify,
+        ):
+            await edited_message_protection(message)
+        message.delete.assert_awaited_once()
+        notify.assert_awaited_once()
 
     async def test_unrelated_messages_do_not_match_owner_alert_filter(self):
         message = self.message("ordinary group message")

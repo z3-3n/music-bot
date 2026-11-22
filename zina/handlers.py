@@ -9,6 +9,7 @@ from aiogram.exceptions import TelegramAPIError
 from zina.db import execute, one, all_rows, ensure_group
 from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER, can_unlock_command, can_change_group_role
 from zina.config import OWNER_IDS
+from zina.command_locks import CONTENT_LOCK_TYPES, message_content_types
 from zina.bank import apply_points
 from zina.reply_templates import render_reply_template
 from zina.developer_alerts import notify_group_event
@@ -27,7 +28,7 @@ def after(text, prefix):
 
 
 def contains_link(text: str, entities=None) -> bool:
-    if re.search(r"(https?://|t\.me/|www\.)", text or "", re.I):
+    if re.search(r"(https?://|(?:t|telegram)\.me/|www\.)", text or "", re.I):
         return True
     for entity in entities or ():
         entity_type = getattr(entity.type, "value", entity.type)
@@ -198,7 +199,7 @@ def settings_keyboard(cfg):
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
 
-def submenu_keyboard(section, cfg, ai_enabled=True):
+def submenu_keyboard(section, cfg, ai_enabled=True, content_lock_state=None):
     rows = []
     if section == "security":
         rows = [
@@ -225,7 +226,17 @@ def submenu_keyboard(section, cfg, ai_enabled=True):
     elif section == "locks":
         rows = [
             [InlineKeyboardButton(text="📋 عرض الأوامر المقفلة", callback_data="zina:locks_list")],
+            [InlineKeyboardButton(text="🔐 أقفال أنواع المحتوى", callback_data="zina:content_locks")],
             [InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")],
+        ]
+    elif section == "content_locks":
+        content_lock_state = content_lock_state or {}
+        rows = [
+            [InlineKeyboardButton(
+                text=f"{'🟠 إيقاف' if content_lock_state.get(lock_type, False) else '🩵 تشغيل'} قفل {label}",
+                callback_data=f"zina:content_toggle:{lock_type}",
+            )]
+            for lock_type, label in CONTENT_LOCK_TYPES
         ]
     elif section == "ai":
         rows = [
@@ -304,6 +315,46 @@ async def settings_callback(q: CallbackQuery):
         "points": "⭐ إعدادات النقاط",
         "locks": "🔒 إعدادات قفل الأوامر",
     }
+    if action == "content_locks":
+        rows = await all_rows(
+            "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
+            (chat_id,),
+        )
+        state = {content_type: bool(enabled) for content_type, enabled in rows}
+        await q.message.edit_text(
+            "🔐 <b>أقفال أنواع المحتوى</b>\nاختر النوع لتفعيله أو إيقافه لهذه المجموعة:",
+            reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state),
+        )
+        await q.answer()
+        return
+    if action.startswith("content_toggle:"):
+        content_type = action.split(":", 1)[1]
+        allowed_types = {key for key, _label in CONTENT_LOCK_TYPES}
+        if content_type not in allowed_types:
+            await q.answer("نوع القفل غير معروف.", show_alert=True)
+            return
+        row = await one(
+            "SELECT enabled FROM content_locks WHERE chat_id=? AND content_type=?",
+            (chat_id, content_type),
+        )
+        enabled = 0 if row and row[0] else 1
+        await execute(
+            "INSERT INTO content_locks(chat_id,content_type,enabled,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,content_type) DO UPDATE SET enabled=excluded.enabled, "
+            "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, content_type, enabled, q.from_user.id),
+        )
+        rows = await all_rows(
+            "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
+            (chat_id,),
+        )
+        state = {key: bool(value) for key, value in rows}
+        await q.message.edit_text(
+            "🔐 <b>أقفال أنواع المحتوى</b>\nتم حفظ الحالة لهذه المجموعة:",
+            reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state),
+        )
+        await q.answer("تم حفظ إعداد القفل.")
+        return
     if action == "bot_permissions":
         bot_user = await q.bot.get_me()
         member = await q.bot.get_chat_member(chat_id, bot_user.id)
@@ -486,6 +537,35 @@ async def settings_callback(q: CallbackQuery):
         await q.answer("هذا الخيار غير متاح حالياً.", show_alert=True)
         return
     await q.answer()
+
+
+@router.edited_message(
+    F.text | F.caption | F.photo | F.video | F.audio | F.voice | F.video_note |
+    F.animation | F.document | F.sticker | F.contact | F.location | F.venue | F.game | F.poll
+)
+async def edited_message_protection(m: Message):
+    """Reapply enabled link and content locks when a group message is edited."""
+    if not m.from_user or m.chat.type == "private":
+        return
+    cfg = await one("SELECT anti_links FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
+    blocked_types = message_content_types(m)
+    if cfg and cfg[0] and contains_link(m.text or m.caption or "", m.entities or m.caption_entities):
+        blocked_types.add("links")
+    enabled_rows = await all_rows(
+        "SELECT content_type FROM content_locks WHERE chat_id=? AND enabled=1",
+        (m.chat.id,),
+    )
+    blocked_types.intersection_update({row[0] for row in enabled_rows} | {"links"})
+    if not blocked_types or await can_manage_group(m.bot, m.chat.id, m.from_user.id):
+        return
+    try:
+        await m.delete()
+    except TelegramAPIError:
+        logging.info("Could not delete edited message with locked content in chat %s", m.chat.id)
+    await notify_group_event(
+        m.bot, m.chat, m.from_user, None, "مخالفة قفل المحتوى بعد تعديل رسالة",
+        "تم رصد محتوى محظور في تعديل رسالة.",
+    )
 
 
 @router.message(F.new_chat_members)
