@@ -2,8 +2,9 @@ import unittest
 
 from zina.ai_memory import WEEK_SECONDS, MAX_HISTORY_MESSAGES, is_followup_question, build_messages
 from zina.db import SCHEMA
-from zina.extra import AI_QUESTION_PATTERN, _ai_is_enabled
+from zina.extra import AI_QUESTION_PATTERN, _ai_is_enabled, _answer_with_ai
 import sqlite3
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 
@@ -46,6 +47,12 @@ class AIMemoryTests(unittest.TestCase):
 
 
 class AISettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ai_ignores_channel_posts_without_users_and_bot_senders(self):
+        for sender in (None, SimpleNamespace(is_bot=True)):
+            message = SimpleNamespace(from_user=sender, reply=AsyncMock())
+            await _answer_with_ai(message, "سؤال")
+            message.reply.assert_not_awaited()
+
     async def test_group_setting_overrides_global_and_global_is_fallback(self):
         with patch("zina.extra.one", new=AsyncMock(side_effect=[(1,), (0,), (0,), (1,), None, (0,)])):
             self.assertTrue(await _ai_is_enabled(-1001))  # Explicit group-on beats global-off.

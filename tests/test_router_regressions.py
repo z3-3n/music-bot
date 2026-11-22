@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot, Dispatcher
 from aiogram.dispatcher.event.bases import SkipHandler
-from aiogram.types import Chat, Message, PhotoSize, Update, User
+from aiogram.types import Chat, ChatPermissions, Message, PhotoSize, Update, User
 
 import zina.handlers as handlers_module
 from zina.developer_alerts import (
@@ -305,6 +305,43 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(message.text, text)
         finally:
             await bot.session.close()
+
+    async def test_unmute_restores_group_default_permissions(self):
+        target = SimpleNamespace(id=77, full_name="Target")
+        defaults = ChatPermissions(can_send_messages=True, can_send_photos=False)
+        bot = SimpleNamespace(
+            set_message_reaction=AsyncMock(),
+            get_chat=AsyncMock(return_value=SimpleNamespace(permissions=defaults)),
+            restrict_chat_member=AsyncMock(),
+        )
+        message = SimpleNamespace(
+            text=".فك كتم",
+            caption=None,
+            chat=SimpleNamespace(id=-10055, type="supergroup", title="Test group"),
+            from_user=SimpleNamespace(id=55, is_bot=False),
+            bot=bot,
+            message_id=124,
+            entities=[],
+            caption_entities=[],
+            reply_to_message=SimpleNamespace(from_user=target),
+            reply=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(return_value=(0, 0))),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
+            patch("zina.handlers.execute", new=AsyncMock()),
+            patch("zina.handlers.apply_points", new=AsyncMock()),
+            patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
+            patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
+            patch("zina.handlers.notify_group_event", new=AsyncMock()),
+        ):
+            await text_handler(message)
+        bot.restrict_chat_member.assert_awaited_once()
+        self.assertEqual(bot.restrict_chat_member.await_args.kwargs["permissions"], defaults)
+        self.assertTrue(bot.restrict_chat_member.await_args.kwargs["permissions"].can_send_messages)
+        self.assertFalse(bot.restrict_chat_member.await_args.kwargs["permissions"].can_send_photos)
 
     async def test_third_warning_ban_resets_warning_counter(self):
         target = SimpleNamespace(id=77, full_name="Target")

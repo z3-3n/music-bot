@@ -1,0 +1,31 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from zina.roles import ROLE_POWER, power
+
+
+class EffectiveRolePowerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_higher_custom_role_applies_to_telegram_administrator(self):
+        bot = SimpleNamespace(
+            get_chat_member=AsyncMock(return_value=SimpleNamespace(status="administrator"))
+        )
+        with (
+            patch("zina.roles.OWNER_IDS", set()),
+            patch("zina.roles.get_role", new=AsyncMock(return_value="مالك اساسي")),
+        ):
+            self.assertEqual(await power(bot, -1001, 55), ROLE_POWER["مالك اساسي"])
+
+    async def test_lower_custom_role_does_not_downgrade_telegram_creator(self):
+        bot = SimpleNamespace(
+            get_chat_member=AsyncMock(return_value=SimpleNamespace(status="creator"))
+        )
+        with (
+            patch("zina.roles.OWNER_IDS", set()),
+            patch("zina.roles.get_role", new=AsyncMock(return_value="مدير")),
+        ):
+            self.assertEqual(await power(bot, -1001, 55), ROLE_POWER["مالك المجموعة"])
+
+
+if __name__ == "__main__":
+    unittest.main()
