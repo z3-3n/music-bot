@@ -352,8 +352,9 @@ async def group_settings_audit(message: Message):
 class OwnerMentionFilter(BaseFilter):
     """Match only messages that mention a configured ZEENA owner.
 
-    Keeping this condition in a filter is important: a message handler with no
-    filters consumes every message and prevents later routers from handling it.
+    Keep this condition in a filter: a plain ``@router.message()`` catch-all
+    would consume every update and block later routers; non-mentions must return
+    False so normal command and message handlers can continue.
     """
 
     async def __call__(self, message: Message) -> bool:
@@ -392,5 +393,6 @@ async def owner_mention_monitor(message: Message):
     report = f"👑 <b>تمت مناداة المالك</b>\nالمنادي: {details}\nالمجموعة: {group}"
     await _send_owner_dm(message.bot, report)
     await _group_alert(message.bot, message.chat.id, report)
-    # Alerts are an additional side effect; continue normal command/message routing.
+    # Alerts are an additional side effect; continue normal group routing so
+    # commands, stats, reactions, and other handlers can process this message.
     raise SkipHandler

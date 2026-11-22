@@ -115,6 +115,9 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertIn("<i>italic</i>", rendered)
         self.assertIn("<code>code</code>", rendered)
         self.assertIn('<a href="https://example.com">site</a>', rendered)
+        linked_query = markdown_to_html("[site](https://example.com?a=1&b=2)")
+        self.assertIn('<a href="https://example.com?a=1&amp;b=2">site</a>', linked_query)
+        self.assertNotIn("&amp;amp;", linked_query)
         self.assertNotIn("<script>", markdown_to_html("<script>alert(1)</script>"))
         self.assertIn("&lt;script&gt;", markdown_to_html("<script>alert(1)</script>"))
 
