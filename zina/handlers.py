@@ -763,6 +763,9 @@ async def text_handler(m: Message):
             pending_custom_command.pop((chat_id, uid), None)
             await m.reply("انتهت مهلة إضافة الأمر. ابدأ من جديد بكتابة: اضف امر")
             return
+        if not await require_owner_basic(m):
+            pending_custom_command.pop((chat_id, uid), None)
+            return
         if stage == "old":
             old_command = text.strip().lstrip(".").strip()
             if not old_command or len(old_command) > 100:
@@ -790,6 +793,10 @@ async def text_handler(m: Message):
         if time.monotonic() > expires_at:
             pending_word_reaction.pop((chat_id, uid), None)
             await m.reply("انتهت مهلة اختيار التفاعل. ابدأ من جديد.")
+            return
+        if await power(m.bot, chat_id, uid) < BASIC_POWER:
+            pending_word_reaction.pop((chat_id, uid), None)
+            await m.reply("لم تعد تملك صلاحية تعديل التفاعلات لهذه المجموعة.")
             return
         emoji = text.strip()
         if not emoji or len(emoji) > 16:

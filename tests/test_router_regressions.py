@@ -1,3 +1,4 @@
+import time
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -7,6 +8,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.types import Chat, Message, PhotoSize, Update, User
 
+import zina.handlers as handlers_module
 from zina.developer_alerts import (
     OwnerMentionFilter,
     owner_mention_monitor,
@@ -24,6 +26,7 @@ from zina.handlers import (
     settings_keyboard,
     start_settings_callback,
     submenu_keyboard,
+    text_handler,
     zeena_profile_call,
 )
 from zina.rank_commands import record_added_members
@@ -302,6 +305,29 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(message.text, text)
         finally:
             await bot.session.close()
+
+    async def test_pending_alias_input_is_cancelled_after_owner_rank_is_lost(self):
+        message = self.message("new alias")
+        message.reply = AsyncMock()
+        key = (-10055, 55)
+        with (
+            patch.dict("zina.handlers.pending_custom_command", {key: ("new", "نكتة", time.monotonic() + 300)}, clear=True),
+            patch("zina.handlers.require_owner_basic", new=AsyncMock(return_value=False)),
+        ):
+            await text_handler(message)
+            self.assertNotIn(key, handlers_module.pending_custom_command)
+
+    async def test_pending_reaction_input_is_cancelled_after_rank_is_lost(self):
+        message = self.message("❤️")
+        message.reply = AsyncMock()
+        key = (-10055, 55)
+        with (
+            patch.dict("zina.handlers.pending_word_reaction", {key: ("زينا", time.monotonic() + 300)}, clear=True),
+            patch("zina.handlers.power", new=AsyncMock(return_value=0)),
+        ):
+            await text_handler(message)
+            self.assertNotIn(key, handlers_module.pending_word_reaction)
+        message.reply.assert_awaited_once()
 
     async def test_content_lock_middleware_deletes_and_stops_locked_media(self):
         bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
