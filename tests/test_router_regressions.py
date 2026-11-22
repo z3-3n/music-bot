@@ -56,7 +56,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                 return_value=SimpleNamespace(total_count=1, photos=[[photo]])
             ),
         )
-        message = self.message("زينا البوت", bot=bot)
+        message = self.message("زينا", bot=bot)
         message.reply_photo = AsyncMock()
         message.reply = AsyncMock()
 
@@ -69,7 +69,9 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         button = args.kwargs["reply_markup"].inline_keyboard[0][0]
         self.assertEqual(button.text, "♛ ZEENA | زينا")
         self.assertEqual(button.url, BOT_CHANNEL_URL)
-        self.assertTrue(ZEENA_PROFILE_PATTERN.fullmatch("زينا البوت"))
+        self.assertTrue(ZEENA_PROFILE_PATTERN.fullmatch("زينا"))
+        self.assertFalse(ZEENA_PROFILE_PATTERN.fullmatch("يا زينا"))
+        self.assertFalse(ZEENA_PROFILE_PATTERN.fullmatch("زينا البوت"))
         message.reply.assert_not_awaited()
 
     async def test_profile_call_degrades_gracefully_when_profile_data_is_unavailable(self):
@@ -80,7 +82,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                 return_value=SimpleNamespace(total_count=0, photos=[])
             ),
         )
-        message = self.message("زينا البوت", bot=bot)
+        message = self.message("زينا", bot=bot)
         message.reply_photo = AsyncMock()
         message.reply = AsyncMock()
 

@@ -17,7 +17,7 @@ router = Router()
 flood = defaultdict(lambda: deque(maxlen=8))
 BOT_CHANNEL_URL = "https://t.me/P3_3g"
 BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.I)
-ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?زينا\s+(?:ال)?بوت[.!؟،\s]*$", re.I)
+ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*زينا[.!؟،\s]*$", re.I)
 
 def get_text(m: Message):
     return (m.text or m.caption or "").strip()
