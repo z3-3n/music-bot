@@ -144,7 +144,23 @@ async def help_command(m: Message):
 
 @router.callback_query(F.data == "zinastart:settings")
 async def start_settings_callback(q: CallbackQuery):
-    await q.answer("افتح /settings داخل المجموعة لإدارة إعداداتها.", show_alert=True)
+    if not q.message or q.message.chat.type == "private":
+        await q.answer("افتح /settings داخل المجموعة لإدارة إعداداتها.", show_alert=True)
+        return
+    chat_id = q.message.chat.id
+    if not q.from_user or not await can_manage_group(q.bot, chat_id, q.from_user.id):
+        await q.answer("لوحة الإعدادات متاحة للمدير والرتب الأعلى فقط.", show_alert=True)
+        return
+    await ensure_group(chat_id)
+    cfg = await one(
+        "SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",
+        (chat_id,),
+    )
+    await q.message.edit_text(
+        "⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",
+        reply_markup=settings_keyboard(cfg),
+    )
+    await q.answer()
 
 @router.message(Command("id"))
 async def id_cmd(m: Message):

@@ -19,6 +19,10 @@ from zina.handlers import (
     bot_call_reply,
     help_command,
     router as core_router,
+    settings_callback,
+    settings_keyboard,
+    start_settings_callback,
+    submenu_keyboard,
     zeena_profile_call,
 )
 from zina.rank_commands import record_added_members
@@ -121,6 +125,109 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             message.reply.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url,
             BOT_CHANNEL_URL,
+        )
+
+    async def test_start_settings_button_opens_group_panel_for_authorized_manager(self):
+        query = SimpleNamespace(
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=-10055, type="group"),
+                edit_text=AsyncMock(),
+            ),
+            from_user=SimpleNamespace(id=55),
+            bot=SimpleNamespace(),
+            answer=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.ensure_group", new=AsyncMock()) as ensure_group,
+            patch("zina.handlers.one", new=AsyncMock(return_value=(1, 1, 0))),
+        ):
+            await start_settings_callback(query)
+
+        ensure_group.assert_awaited_once_with(-10055)
+        query.message.edit_text.assert_awaited_once()
+        keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
+        callbacks = {
+            button.callback_data
+            for row in keyboard.inline_keyboard
+            for button in row
+        }
+        self.assertIn("zina:security", callbacks)
+        self.assertIn("zina:toggle:welcome", callbacks)
+        query.answer.assert_awaited_once()
+
+    async def test_settings_callback_denies_non_manager_before_database_access(self):
+        query = SimpleNamespace(
+            message=SimpleNamespace(chat=SimpleNamespace(id=-10055, type="group")),
+            from_user=SimpleNamespace(id=55),
+            bot=SimpleNamespace(),
+            data="zina:toggle:welcome",
+            answer=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=False)),
+            patch("zina.handlers.one", new=AsyncMock()) as one,
+        ):
+            await settings_callback(query)
+        query.answer.assert_awaited_once_with(
+            "هذه اللوحة للمخولين فقط.", show_alert=True
+        )
+        one.assert_not_awaited()
+
+    async def test_settings_toggle_persists_and_refreshes_current_action(self):
+        query = SimpleNamespace(
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=-10055, type="group"),
+                edit_text=AsyncMock(),
+            ),
+            from_user=SimpleNamespace(id=55),
+            bot=SimpleNamespace(),
+            data="zina:toggle:welcome",
+            answer=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch(
+                "zina.handlers.one",
+                new=AsyncMock(side_effect=[(1, 1, 0), (1,), (0, 1, 0)]),
+            ),
+            patch("zina.handlers.execute", new=AsyncMock()) as execute,
+        ):
+            await settings_callback(query)
+        execute.assert_awaited_once_with(
+            "UPDATE groups_cfg SET welcome=? WHERE chat_id=?", (0, -10055)
+        )
+        keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
+        labels = [button.text for row in keyboard.inline_keyboard for button in row]
+        self.assertIn("🩵 تشغيل الترحيب", labels)
+        query.answer.assert_awaited_once_with("تم حفظ الإعداد.")
+
+    def test_settings_keyboard_callbacks_have_matching_routes(self):
+        callbacks = {
+            button.callback_data
+            for keyboard in (
+                settings_keyboard((1, 1, 0)),
+                *(submenu_keyboard(section, (1, 1, 0)) for section in (
+                    "security", "moderation", "roles", "rules", "responses",
+                    "welcome", "links", "ai", "fun", "points", "locks", "stats",
+                )),
+            )
+            for row in keyboard.inline_keyboard
+            for button in row
+        }
+        route_actions = {
+            "security", "moderation", "roles", "rules", "responses", "welcome",
+            "links", "ai", "fun", "points", "locks", "stats", "refresh",
+            "toggle:welcome", "toggle:antiflood", "toggle:anti_links",
+            "bot_permissions", "moderation_info", "roles_list", "roles_info",
+            "locks_list", "locks_info", "edit_rules", "show_rules", "add_reply",
+            "delete_reply", "ai_toggle", "ai_info", "fun_info", "points_me",
+            "points_top", "points_info",
+        }
+        self.assertTrue(all(callback.startswith("zina:") for callback in callbacks))
+        self.assertLessEqual(
+            {callback.split(":", 1)[1] for callback in callbacks}, route_actions
         )
 
     async def test_unrelated_messages_do_not_match_owner_alert_filter(self):
