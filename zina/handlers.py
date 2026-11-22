@@ -80,11 +80,16 @@ async def zeena_profile_call(m: Message):
 
     bio = None
     try:
-        profile = await m.bot.get_chat(bot_user.id)
-        bio = getattr(profile, "bio", None) or getattr(profile, "description", None)
+        short_description = await m.bot.get_my_short_description()
+        bio = getattr(short_description, "short_description", None)
     except TelegramAPIError:
-        # Telegram may not expose the bot's profile bio through getChat.
         pass
+    if not bio:
+        try:
+            description = await m.bot.get_my_description()
+            bio = getattr(description, "description", None)
+        except TelegramAPIError:
+            pass
 
     caption = "🖤 <b>ZEENA | زينا</b>"
     caption += f"\n{html.escape(bio)}" if bio else "\nالنبذة غير متاحة عبر Telegram Bot API."

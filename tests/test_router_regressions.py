@@ -51,7 +51,10 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         photo = SimpleNamespace(file_id="zeena-photo", width=320, height=320)
         bot = SimpleNamespace(
             get_me=AsyncMock(return_value=SimpleNamespace(id=999)),
-            get_chat=AsyncMock(return_value=SimpleNamespace(bio="نبذة زينا")),
+            get_my_short_description=AsyncMock(
+                return_value=SimpleNamespace(short_description="نبذة زينا")
+            ),
+            get_my_description=AsyncMock(return_value=SimpleNamespace(description="")),
             get_user_profile_photos=AsyncMock(
                 return_value=SimpleNamespace(total_count=1, photos=[[photo]])
             ),
@@ -74,10 +77,35 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ZEENA_PROFILE_PATTERN.fullmatch("زينا البوت"))
         message.reply.assert_not_awaited()
 
+    async def test_profile_call_uses_full_description_if_short_bio_is_empty(self):
+        bot = SimpleNamespace(
+            get_me=AsyncMock(return_value=SimpleNamespace(id=999)),
+            get_my_short_description=AsyncMock(
+                return_value=SimpleNamespace(short_description="")
+            ),
+            get_my_description=AsyncMock(
+                return_value=SimpleNamespace(description="الوصف الكامل")
+            ),
+            get_user_profile_photos=AsyncMock(
+                return_value=SimpleNamespace(total_count=0, photos=[])
+            ),
+        )
+        message = self.message("زينا", bot=bot)
+        message.reply_photo = AsyncMock()
+        message.reply = AsyncMock()
+
+        await zeena_profile_call(message)
+
+        self.assertIn("الوصف الكامل", message.reply.await_args.args[0])
+        bot.get_my_description.assert_awaited_once()
+
     async def test_profile_call_degrades_gracefully_when_profile_data_is_unavailable(self):
         bot = SimpleNamespace(
             get_me=AsyncMock(return_value=SimpleNamespace(id=999)),
-            get_chat=AsyncMock(return_value=SimpleNamespace(bio=None, description=None)),
+            get_my_short_description=AsyncMock(
+                return_value=SimpleNamespace(short_description="")
+            ),
+            get_my_description=AsyncMock(return_value=SimpleNamespace(description=None)),
             get_user_profile_photos=AsyncMock(
                 return_value=SimpleNamespace(total_count=0, photos=[])
             ),
