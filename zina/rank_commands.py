@@ -235,8 +235,7 @@ async def record_added_members(m: Message):
                 "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
                 (m.chat.id, member.id, actor.id),
             )
-    # This router is registered before the core welcome router. Let the update
-    # continue so the existing welcome feature can handle the same join event.
+    # This router precedes the core welcome handler; let both process join events.
     raise SkipHandler
 
 

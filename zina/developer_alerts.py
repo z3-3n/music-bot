@@ -352,9 +352,9 @@ async def group_settings_audit(message: Message):
 class OwnerMentionFilter(BaseFilter):
     """Match only messages that mention a configured ZEENA owner.
 
-    A plain ``@router.message()`` catch-all would swallow every update and
-    block all later routers, so the mention check must live in the filter:
-    non-mention messages return False and propagate to the next router.
+    Keep this condition in a filter: a plain ``@router.message()`` catch-all
+    would consume every update and block later routers; non-mentions must return
+    False so normal command and message handlers can continue.
     """
 
     async def __call__(self, message: Message) -> bool:
@@ -363,26 +363,26 @@ class OwnerMentionFilter(BaseFilter):
         text = message.text or message.caption or ""
         if not text:
             return False
-        mentioned_owner = any(
-            (entity.type == "text_mention" and entity.user and entity.user.id in OWNER_IDS)
-            for entity in (message.entities or []) + (message.caption_entities or [])
-        )
-        if mentioned_owner:
+        entities = (message.entities or []) + (message.caption_entities or [])
+        if any(
+            entity.type == "text_mention" and entity.user and entity.user.id in OWNER_IDS
+            for entity in entities
+        ):
             return True
         if not MENTION_RE.search(text):
             return False
         for owner_id in OWNER_IDS:
             try:
-                owner_profile = await message.bot.get_chat(owner_id)
-                owner_username = getattr(owner_profile, "username", None)
-                if owner_username and re.search(
-                    rf"(?<!\w)@{re.escape(owner_username)}(?![A-Za-z0-9_])",
-                    text,
-                    re.IGNORECASE,
-                ):
-                    return True
+                profile = await message.bot.get_chat(owner_id)
             except TelegramAPIError:
                 continue
+            username = getattr(profile, "username", None)
+            if username and re.search(
+                rf"(?<!\w)@{re.escape(username)}(?![A-Za-z0-9_])",
+                text,
+                re.IGNORECASE,
+            ):
+                return True
         return False
 
 
@@ -393,6 +393,6 @@ async def owner_mention_monitor(message: Message):
     report = f"👑 <b>تمت مناداة المالك</b>\nالمنادي: {details}\nالمجموعة: {group}"
     await _send_owner_dm(message.bot, report)
     await _group_alert(message.bot, message.chat.id, report)
-    # An alert is an additional side effect; allow normal group handlers to
-    # continue processing the original message (stats, reactions, replies, etc.).
+    # Alerts are an additional side effect; continue normal group routing so
+    # commands, stats, reactions, and other handlers can process this message.
     raise SkipHandler

@@ -87,13 +87,15 @@ class ZinaCoreTests(unittest.TestCase):
     def test_command_lock_normalizes_telegram_mentions(self):
         self.assertEqual(normalize_command("/stats@ZeenaBot"), "stats")
         self.assertEqual(normalize_command(".نكتة"), "نكتة")
-        self.assertEqual(normalize_command("  /settings@my_bot extra"), "settings")
+        self.assertEqual(normalize_command("  /settings@my_bot extra words"), "settings extra words")
+        self.assertEqual(normalize_command(".run   --safe"), "run --safe")
         self.assertEqual(normalize_command(""), "")
 
     def test_link_detection_in_text_and_hidden_entities(self):
         self.assertTrue(contains_link("visit https://example.com"))
         self.assertTrue(contains_link("open this", [SimpleNamespace(type="text_link")]))
         self.assertTrue(contains_link("t.me/example"))
+        self.assertTrue(contains_link("telegram.me/example"))
         self.assertFalse(contains_link("رسالة عادية بدون رابط"))
 
     def test_supported_owner_clear_lists_are_scoped(self):
@@ -173,7 +175,7 @@ class ZinaCoreTests(unittest.TestCase):
             }
             for table in (
                 "groups_cfg", "roles", "warns", "filters", "points", "stats",
-                "audit", "votes", "poll_registry", "command_locks", "ai_settings",
+                "audit", "votes", "poll_registry", "command_locks", "content_locks", "mute_permission_snapshots", "ai_settings",
                 "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
                 "special_replies", "markdown_replies", "audios", "feature_settings",
                 "points_ledger", "game_sessions", "ai_messages", "member_replies", "xo_games",
