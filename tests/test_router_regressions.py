@@ -27,7 +27,12 @@ from zina.handlers import (
     zeena_profile_call,
 )
 from zina.rank_commands import record_added_members
-from zina.command_locks import CONTENT_LOCK_TYPES, CommandLockMiddleware, message_content_types
+from zina.command_locks import (
+    CONTENT_LOCK_TYPES,
+    CommandLockMiddleware,
+    CommandTextMiddleware,
+    message_content_types,
+)
 
 
 class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
@@ -272,6 +277,31 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             message_content_types(message), {"forwards", "photos", "mentions"}
         )
+
+    async def test_builtin_and_custom_aliases_preserve_arguments(self):
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        handler = AsyncMock()
+        try:
+            for text, aliases, expected in (
+                ("مت 25", [], ".المتفاعلين 25"),
+                ("short count", [("short", "المتفاعلين")], ".المتفاعلين count"),
+            ):
+                message = Message(
+                    message_id=1,
+                    date=datetime.now(timezone.utc),
+                    chat=Chat(id=-10055, type="supergroup"),
+                    from_user=User(id=55, is_bot=False, first_name="Tester"),
+                    text=text,
+                ).as_(bot)
+                with (
+                    patch("zina.command_locks.execute", new=AsyncMock()),
+                    patch("zina.command_locks.all_rows", new=AsyncMock(return_value=aliases)),
+                ):
+                    await CommandTextMiddleware()(handler, message, {})
+                self.assertEqual(handler.await_args.args[0].text, expected)
+                self.assertEqual(message.text, text)
+        finally:
+            await bot.session.close()
 
     async def test_content_lock_middleware_deletes_and_stops_locked_media(self):
         bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")

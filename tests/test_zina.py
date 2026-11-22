@@ -87,7 +87,8 @@ class ZinaCoreTests(unittest.TestCase):
     def test_command_lock_normalizes_telegram_mentions(self):
         self.assertEqual(normalize_command("/stats@ZeenaBot"), "stats")
         self.assertEqual(normalize_command(".نكتة"), "نكتة")
-        self.assertEqual(normalize_command("  /settings@my_bot extra"), "settings")
+        self.assertEqual(normalize_command("  /settings@my_bot extra words"), "settings extra words")
+        self.assertEqual(normalize_command(".run   --safe"), "run --safe")
         self.assertEqual(normalize_command(""), "")
 
     def test_link_detection_in_text_and_hidden_entities(self):
