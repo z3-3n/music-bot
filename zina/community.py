@@ -3,19 +3,21 @@ import html
 import logging
 import random
 import time
-from collections import defaultdict, deque
 
-from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
-from zina.db import execute, one, all_rows
-from zina.roles import power, ROLE_POWER
+from zina.db import all_rows, execute, one
+from zina.roles import ROLE_POWER, power
 
 router = Router()
-_whisper_rate = defaultdict(lambda: deque(maxlen=4))
-
-
+logger = logging.getLogger(__name__)
 def parse_giveaway_payload(payload: str):
     parts = [part.strip() for part in payload.split("|")]
     if len(parts) != 3 or not parts[0]:
@@ -34,52 +36,35 @@ def parse_giveaway_payload(payload: str):
     return parts[0], duration, winners
 
 
-@router.message(F.text.regexp(r"^\.(همس|همسة|اهمس|اهمسلي|ه)(?:\s|$)"))
-async def whisper(m: Message):
-    if m.chat.type == "private" or not m.from_user or m.from_user.is_bot:
+@router.message(F.text.regexp(r"^\.?صيح(?:\s|$)"))
+async def shout_to_member(message: Message):
+    if message.chat.type == "private" or not message.from_user:
+        await message.answer("استخدم «صيح» بالرد على رسالة العضو داخل المجموعة.")
         return
-    # Hide every whisper command before any response can expose its text.
+    target = message.reply_to_message.from_user if message.reply_to_message else None
+    if not target:
+        await message.answer("رد على رسالة العضو ثم اكتب «صيح».")
+        return
+    if target.is_bot or target.id == message.from_user.id:
+        await message.answer("اختر عضواً آخر بالرد على رسالته.")
+        return
+    sender_name = f"@{message.from_user.username}" if message.from_user.username else message.from_user.full_name
+    actor = f'<a href="tg://user?id={message.from_user.id}">{html.escape(sender_name)}</a>'
+    link = ""
+    if message.chat.username:
+        link = f"https://t.me/{message.chat.username}/{message.message_id}"
+    elif str(message.chat.id).startswith("-100"):
+        link = f"https://t.me/c/{str(message.chat.id)[4:]}/{message.message_id}"
+    text = (
+        f"📣 {actor} قاعد يصيح لك في قروب {html.escape(message.chat.title or 'المجموعة')}."
+        + (f"\nافتح الرسالة: {link}" if link else "")
+    )
     try:
-        await m.delete()
+        await message.bot.send_message(target.id, text)
     except TelegramAPIError:
-        await m.reply("الهمس يتطلب منح زينا صلاحية حذف الرسائل حتى لا يظهر نصها في المجموعة.")
+        await message.answer("ما قدرت أوصل له بالخاص؛ خله يبدأ البوت برسالة /start أولاً.")
         return
-    if not m.reply_to_message or not m.reply_to_message.from_user:
-        await m.reply("استخدم الأمر بالرد على رسالة العضو: .همس نص الرسالة")
-        return
-    target = m.reply_to_message.from_user
-    payload = (m.text or "").split(maxsplit=1)[1].strip() if len((m.text or "").split(maxsplit=1)) > 1 else ""
-    if not payload:
-        await m.reply("اكتب نص الهمسة بعد الأمر.")
-        return
-    if len(payload) > 500:
-        await m.reply("الهمسة طويلة. الحد الأقصى 500 حرف.")
-        return
-    if target.is_bot or target.id == m.from_user.id:
-        await m.reply("اختر عضواً آخر من المجموعة.")
-        return
-
-    now = time.monotonic()
-    rate = _whisper_rate[(m.chat.id, m.from_user.id)]
-    while rate and now - rate[0] > 60:
-        rate.popleft()
-    if len(rate) >= 3:
-        await m.reply("وصلت إلى الحد المؤقت: 3 همسات في الدقيقة.")
-        return
-
-    sender_name = html.escape(m.from_user.full_name)
-    group_name = html.escape(m.chat.title or "المجموعة")
-    try:
-        await m.bot.send_message(
-            target.id,
-            f"📩 <b>همسة من {sender_name}</b> في مجموعة <b>{group_name}</b>:\n"
-            f"{html.escape(payload)}",
-        )
-    except TelegramAPIError:
-        await m.reply("تعذر إرسال الهمسة. على العضو فتح البوت الخاص وإرسال /start أولاً.")
-        return
-    rate.append(now)
-    await m.reply("📨 تم إرسال الهمسة بشكل خاص.")
+    await message.answer(f"📣 تم تنبيه {html.escape(target.full_name)} بالخاص.")
 
 
 @router.message(F.text.startswith(".سحب "))
@@ -240,7 +225,7 @@ async def giveaway_worker(bot: Bot):
                 try:
                     await bot.send_message(chat_id, message)
                 except TelegramAPIError:
-                    logging.exception("Could not publish giveaway result for %s", giveaway_id)
+                    logger.exception("Could not publish giveaway result for %s", giveaway_id)
                     # Keep it retryable instead of silently closing a giveaway
                     # whose result was never delivered to the group.
                     await execute(
@@ -253,5 +238,5 @@ async def giveaway_worker(bot: Bot):
                     (giveaway_id,),
                 )
         except Exception:
-            logging.exception("Giveaway worker iteration failed")
+            logger.exception("Giveaway worker iteration failed")
         await asyncio.sleep(15)

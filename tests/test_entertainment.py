@@ -32,16 +32,20 @@ class EntertainmentCatalogTests(unittest.TestCase):
         self.assertEqual(BUILTIN_ALIASES["كت"], "كت تويت")
         self.assertEqual(normalize_command(".كت تويت"), "كت تويت")
 
+    def test_command_list_and_custom_alias_commands_are_recognized(self):
+        self.assertIn("الأوامر", KNOWN_COMMANDS)
+        self.assertIn("الأوامر المضافة", KNOWN_COMMANDS)
+        self.assertIn("اضف امر", KNOWN_COMMANDS)
+
     def test_safe_entertainment_catalog_is_populated(self):
         expected = {".روليت", ".أحكام", ".عقاب", ".كت تويت", ".زووم"}
         self.assertTrue(expected.issubset(SAFE_ENTERTAINMENT))
         self.assertTrue(all(items for items in SAFE_ENTERTAINMENT.values()))
 
     def test_entertainment_games_have_question_packs(self):
-        expected = {"دين", "عامة", "المختلف", "العكس", "الأمثلة", "الأسرع",
+        expected = {"دين", "عامة", "المختلف", "العكس", "أمثلة", "الأسرع",
                     "رياضيات", "عواصم", "أعلام", "إنجليزي", "إيموجي"}
-        self.assertTrue({"دين", "عامة", "المختلف", "العكس", "الأسرع",
-                         "رياضيات", "عواصم", "أعلام", "إنجليزي", "إيموجي"}.issubset(GAME_PACK))
+        self.assertTrue(expected.issubset(GAME_PACK))
 
 
 if __name__ == "__main__":

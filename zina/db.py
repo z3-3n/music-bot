@@ -1,5 +1,7 @@
 import os
+
 import aiosqlite
+
 from zina.config import DB_PATH
 
 SCHEMA = """
@@ -9,9 +11,14 @@ CREATE TABLE IF NOT EXISTS groups_cfg(
 );
 CREATE TABLE IF NOT EXISTS roles(chat_id INTEGER, user_id INTEGER, role TEXT, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS warns(chat_id INTEGER, user_id INTEGER, count INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
-CREATE TABLE IF NOT EXISTS filters(chat_id INTEGER, keyword TEXT, answer TEXT, PRIMARY KEY(chat_id,keyword));
+CREATE TABLE IF NOT EXISTS filters(
+ chat_id INTEGER, keyword TEXT, answer TEXT,
+ content_type TEXT NOT NULL DEFAULT 'text', media_file_id TEXT,
+ caption TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(chat_id,keyword)
+);
 CREATE TABLE IF NOT EXISTS points(chat_id INTEGER, user_id INTEGER, points INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
-CREATE TABLE IF NOT EXISTS stats(chat_id INTEGER, user_id INTEGER, messages INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
+CREATE TABLE IF NOT EXISTS stats(chat_id INTEGER, user_id INTEGER, messages INTEGER DEFAULT 0, photos INTEGER NOT NULL DEFAULT 0, comments INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, actor INTEGER, action TEXT, target INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS votes(chat_id INTEGER, poll_id TEXT, user_id INTEGER, option_id INTEGER, PRIMARY KEY(chat_id,poll_id,user_id));
 CREATE TABLE IF NOT EXISTS poll_registry(\n poll_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,\n question TEXT NOT NULL, options_json TEXT NOT NULL, poll_type TEXT NOT NULL,\n correct_option_id INTEGER, created_by INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP\n);
@@ -37,8 +44,49 @@ CREATE TABLE IF NOT EXISTS member_replies(
  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(chat_id,user_id)
 );
+CREATE TABLE IF NOT EXISTS member_reply_settings(
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 1,
+ with_photo INTEGER NOT NULL DEFAULT 1,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,user_id)
+);
 CREATE INDEX IF NOT EXISTS idx_member_replies_keyword
  ON member_replies(chat_id,keyword);
+CREATE TABLE IF NOT EXISTS whispers(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ group_id INTEGER NOT NULL,
+ group_name TEXT NOT NULL DEFAULT '',
+ sender_id INTEGER NOT NULL,
+ recipient_id INTEGER NOT NULL,
+ sender_name TEXT NOT NULL,
+ sender_username TEXT,
+ recipient_name TEXT NOT NULL,
+ recipient_username TEXT,
+ state TEXT NOT NULL,
+ content_type TEXT,
+ text_content TEXT NOT NULL DEFAULT '',
+ media_file_id TEXT,
+ caption TEXT NOT NULL DEFAULT '',
+ entities_json TEXT NOT NULL DEFAULT '[]',
+ pending_content_type TEXT,
+ pending_text TEXT NOT NULL DEFAULT '',
+ pending_media_file_id TEXT,
+ pending_caption TEXT NOT NULL DEFAULT '',
+ pending_entities_json TEXT NOT NULL DEFAULT '[]',
+ notification_message_id INTEGER,
+ read_message_id INTEGER,
+ sent_at REAL,
+ read_at REAL,
+ expires_at REAL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_whispers_sender_state
+ ON whispers(sender_id,state,id DESC);
+CREATE INDEX IF NOT EXISTS idx_whispers_recipient_state
+ ON whispers(recipient_id,state,id DESC);
 CREATE TABLE IF NOT EXISTS giveaways(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id INTEGER NOT NULL,
@@ -77,6 +125,7 @@ CREATE TABLE IF NOT EXISTS special_replies(
  answer TEXT NOT NULL,
  created_by INTEGER NOT NULL,
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ responses_per_trigger INTEGER NOT NULL DEFAULT 1,
  PRIMARY KEY(chat_id,keyword)
 );
 CREATE TABLE IF NOT EXISTS markdown_replies(
@@ -193,6 +242,32 @@ async def init_db():
         os.makedirs(parent, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript(SCHEMA)
+        # Additive migrations keep existing SQLite volumes compatible.
+        migrations = {
+            "whispers": {
+                "group_name": "TEXT NOT NULL DEFAULT ''",
+                "entities_json": "TEXT NOT NULL DEFAULT '[]'",
+                "pending_entities_json": "TEXT NOT NULL DEFAULT '[]'",
+            },
+            "filters": {
+                "content_type": "TEXT NOT NULL DEFAULT 'text'",
+                "media_file_id": "TEXT",
+                "caption": "TEXT NOT NULL DEFAULT ''",
+            },
+            "special_replies": {
+                "responses_per_trigger": "INTEGER NOT NULL DEFAULT 1",
+            },
+            "stats": {
+                "photos": "INTEGER NOT NULL DEFAULT 0",
+                "comments": "INTEGER NOT NULL DEFAULT 0",
+            },
+        }
+        for table, columns in migrations.items():
+            cursor = await db.execute(f"PRAGMA table_info({table})")
+            existing = {row[1] for row in await cursor.fetchall()}
+            for column, definition in columns.items():
+                if column not in existing:
+                    await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         await db.execute("DELETE FROM ai_messages WHERE created_at < (strftime('%s','now') - 604800)")
         await db.commit()
 

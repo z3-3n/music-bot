@@ -1,37 +1,38 @@
 import asyncio
 import logging
 
-from dotenv import load_dotenv
-
-# Load local .env values before importing modules that read environment settings.
-# Production hosts may inject environment variables directly; this remains optional.
-load_dotenv()
-
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.types import BotCommand
-from zina.config import BOT_TOKEN
-from zina.db import init_db
-from zina.handlers import router as core_router
-from zina.extra import router as extra_router
-from zina.member_replies import router as member_replies_router
-from zina.profile_commands import router as profile_router
-from zina.blur_commands import router as blur_router
+
 from zina.ai_memory import cleanup_expired_messages
-from zina.community import router as community_router, giveaway_worker
-from zina.polls import router as polls_router
-from zina.command_locks import CommandTextMiddleware, CommandLockMiddleware
-from zina.rank_commands import router as rank_router
-from zina.media_commands import router as media_router
-from zina.owner_commands import router as owner_router
 from zina.bank import router as bank_router
-from zina.games import router as games_router
-from zina.developers import router as developers_router
+from zina.blur_commands import router as blur_router
+from zina.command_locks import CommandLockMiddleware, CommandTextMiddleware
+from zina.community import giveaway_worker
+from zina.community import router as community_router
+from zina.competition_hub import competition_worker, init_competition_db
+from zina.competition_hub import router as competition_hub_router
+from zina.config import BOT_TOKEN
+from zina.contests import init_contests_db, restore_contest_timers
+from zina.contests import router as contests_router
+from zina.db import init_db
 from zina.developer_alerts import router as developer_alerts_router
-from zina.contests import router as contests_router, init_contests_db, restore_contest_timers
+from zina.developers import router as developers_router
+from zina.extra import router as extra_router
+from zina.games import router as games_router
+from zina.handlers import router as core_router
+from zina.media_commands import router as media_router
+from zina.member_replies import router as member_replies_router
+from zina.owner_commands import router as owner_router
+from zina.polls import router as polls_router
+from zina.profile_commands import router as profile_router
+from zina.rank_commands import router as rank_router
+from zina.whispers import router as whispers_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+logger = logging.getLogger(__name__)
 
 
 async def ai_memory_cleanup_worker():
@@ -39,7 +40,7 @@ async def ai_memory_cleanup_worker():
         try:
             await cleanup_expired_messages()
         except Exception:
-            logging.exception("AI memory cleanup failed")
+            logger.exception("AI memory cleanup failed")
         await asyncio.sleep(6 * 60 * 60)
 
 
@@ -48,11 +49,13 @@ async def main():
         raise RuntimeError("ضع BOT_TOKEN في متغيرات البيئة داخل لوحة الاستضافة")
     await init_db()
     await init_contests_db()
+    await init_competition_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     await restore_contest_timers(bot)
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
     dp.message.middleware(CommandLockMiddleware())
+    dp.include_router(competition_hub_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
     dp.include_router(developers_router)
@@ -63,12 +66,14 @@ async def main():
     dp.include_router(bank_router)
     dp.include_router(games_router)
     dp.include_router(polls_router)
+    dp.include_router(whispers_router)
     dp.include_router(community_router)
     dp.include_router(extra_router)
     dp.include_router(profile_router)
     dp.include_router(blur_router)
     dp.include_router(core_router)
     asyncio.create_task(giveaway_worker(bot))
+    asyncio.create_task(competition_worker(bot))
     asyncio.create_task(ai_memory_cleanup_worker())
     await bot.set_my_commands([
         BotCommand(command="start", description="تشغيل زينا"),
@@ -81,7 +86,7 @@ async def main():
         BotCommand(command="dev", description="لوحة المطورين (للفريق فقط)"),
         BotCommand(command="contests", description="المسابقات"),
     ])
-    logging.info("ZEENA is starting")
+    logger.info("ZEENA is starting")
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
 

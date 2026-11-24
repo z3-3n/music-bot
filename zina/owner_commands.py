@@ -1,21 +1,58 @@
 import html
+import json
+import time
 
-from aiogram import Router, F
-from aiogram.types import Message
+from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import BaseFilter
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
-from zina.db import execute, all_rows
-from zina.roles import power, ROLE_POWER
+from zina.db import all_rows, execute, one
+from zina.roles import ROLE_POWER, power
 
 router = Router()
 OWNER_BASIC_POWER = ROLE_POWER["مالك اساسي"]
 
+SPECIAL_REPLY_ADD_PATTERN = r"^\.اضف رد مميز(?:\s|$)"
 NORMAL_REPLY_ADD_PATTERN = r"^\.اضف رد(?:\s|$)"
 NORMAL_REPLY_DELETE_PATTERN = r"^\.(?:حذف رد|مسح رد)(?:\s|$)"
 PURGE_PATTERN = r"^\.(?:امسح|مسح)(?:\s+(\d+))?$"
 
 ACTIVE_MEMBERS_LIMIT_PATTERN = r"^\.ضع عدد المتفاعلين\s+(\d+)$"
 PURGE_DEFAULT_LIMIT_PATTERN = r"^\.ضع عدد المسح\s+(\d+)$"
+
+
+pending_normal_replies = {}
+pending_special_replies = {}
+
+
+def _extract_response_content(message: Message):
+    if message.text:
+        return "text", message.text, "", ""
+    if message.photo:
+        item = max(message.photo, key=lambda media: media.width * media.height)
+        return "photo", "", item.file_id, message.caption or ""
+    for kind in ("video", "video_note", "animation", "document", "audio", "voice", "sticker"):
+        item = getattr(message, kind, None)
+        if item:
+            return kind, "", item.file_id, message.caption or ""
+    return None
+
+
+def _decode_special_items(raw: str):
+    try:
+        value = json.loads(raw)
+        if isinstance(value, dict) and isinstance(value.get("__zeena_special_v1"), list):
+            return value["__zeena_special_v1"][:10]
+    except (TypeError, ValueError):
+        pass
+    return ([{"content_type": "text", "answer": raw, "media_file_id": None, "caption": ""}]
+            if raw else [])
 
 
 def parse_purge_default_count(text: str) -> int:
@@ -50,24 +87,189 @@ async def require_owner_basic(message: Message) -> bool:
     return True
 
 
-@router.message(F.text.regexp(r"^\.اضف رد مميز(?:\s|$)"))
+@router.message(F.text.regexp(SPECIAL_REPLY_ADD_PATTERN))
 async def add_special_reply(message: Message):
     if not await require_owner_basic(message):
         return
     payload = (message.text or "").split(maxsplit=3)
-    if len(payload) < 4 or "=" not in payload[3]:
-        await message.reply("الصيغة: اضف رد مميز الكلمة = الرد")
+    if len(payload) >= 4 and "=" in payload[3]:
+        keyword, answer = (part.strip() for part in payload[3].split("=", 1))
+        if not keyword or not answer or len(keyword) > 80 or len(answer) > 1500:
+            await message.reply("تحقق من الكلمة والرد؛ الحد 80 حرفاً للكلمة و1500 للرد.")
+            return
+        await execute(
+            "INSERT INTO special_replies(chat_id,keyword,answer,created_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,created_by=excluded.created_by",
+            (message.chat.id, keyword.casefold(), answer, message.from_user.id),
+        )
+        await message.reply("✅ تم حفظ الرد المميز.")
         return
-    keyword, answer = (part.strip() for part in payload[3].split("=", 1))
-    if not keyword or not answer or len(keyword) > 80 or len(answer) > 1500:
-        await message.reply("تحقق من الكلمة والرد؛ الحد 80 حرفاً للكلمة و1500 للرد.")
+    if len(payload) >= 4:
+        keyword = payload[3].strip()
+        if not keyword or len(keyword) > 80:
+            await message.reply("اسم الرد يجب ألا يتجاوز 80 حرفاً.")
+            return
+        old = await one(
+            "SELECT answer FROM special_replies WHERE chat_id=? AND keyword=?",
+            (message.chat.id, keyword.casefold()),
+        )
+        items = _decode_special_items(old[0]) if old else []
+        if len(items) >= 10:
+            await message.reply("هذه الكلمة لديها عشرة ردود بالفعل؛ احذفها قبل إنشاء قائمة جديدة.")
+            return
+        pending_special_replies[(message.chat.id, message.from_user.id)] = {
+            "stage": "content", "keyword": keyword, "items": items,
+            "expires": time.monotonic() + 600,
+        }
+        await message.reply("أرسل الرد التالي نصاً أو وسائط." if items else "أرسل الرد الأول نصاً أو وسائط.")
         return
-    await execute(
-        "INSERT INTO special_replies(chat_id,keyword,answer,created_by) VALUES(?,?,?,?) "
-        "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,created_by=excluded.created_by",
-        (message.chat.id, keyword.casefold(), answer, message.from_user.id),
+    pending_special_replies[(message.chat.id, message.from_user.id)] = {
+        "stage": "keyword", "items": [], "expires": time.monotonic() + 600,
+    }
+    await message.reply("أرسل كلمة الرد المميز التي تريد مطابقتها داخل الرسائل.")
+
+
+def _special_reply_keyboard(chat_id, user_id):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🟢 إضافة رد", callback_data=f"sr:add:{chat_id}:{user_id}"),
+        InlineKeyboardButton(text="🔴 تم", callback_data=f"sr:done:{chat_id}:{user_id}"),
+    ]])
+
+
+class PendingSpecialReplyFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.from_user or message.chat.type == "private":
+            return False
+        state = pending_special_replies.get((message.chat.id, message.from_user.id))
+        if not state or time.monotonic() > state["expires"]:
+            return False
+        if message.text and message.text.strip().startswith((".", "/", "!")):
+            return False
+        if state["stage"] == "keyword":
+            return bool(message.text)
+        if state["stage"] == "count":
+            return False
+        return bool(_extract_response_content(message))
+
+
+@router.message(PendingSpecialReplyFilter())
+async def continue_special_reply(message: Message):
+    key = (message.chat.id, message.from_user.id)
+    state = pending_special_replies.get(key)
+    if not state:
+        return
+    if not await require_owner_basic(message):
+        pending_special_replies.pop(key, None)
+        return
+    if state["stage"] == "keyword":
+        keyword = (message.text or "").strip()
+        if not keyword or len(keyword) > 80:
+            await message.reply("اسم الرد يجب أن يكون من حرف إلى 80 حرفاً.")
+            return
+        old = await one(
+            "SELECT answer FROM special_replies WHERE chat_id=? AND keyword=?",
+            (message.chat.id, keyword.casefold()),
+        )
+        items = _decode_special_items(old[0]) if old else []
+        if len(items) >= 10:
+            await message.reply("هذه الكلمة لديها عشرة ردود بالفعل؛ احذفها قبل إنشاء قائمة جديدة.")
+            pending_special_replies.pop(key, None)
+            return
+        state.update(stage="content", keyword=keyword, items=items, expires=time.monotonic() + 600)
+        if items:
+            await message.reply(f"وجدت {len(items)} ردود محفوظة. أرسل رداً جديداً أو اضغط تم بعد الإضافة.")
+        else:
+            await message.reply("أرسل الرد الأول نصاً أو وسائط.")
+        return
+    payload = _extract_response_content(message)
+    if not payload:
+        return
+    content_type, answer, media_file_id, caption = payload
+    if (content_type == "text" and len(answer) > 1500) or len(caption) > 1024:
+        await message.reply("حد الرد النصي 1500 حرف، وحد تعليق الوسائط 1024 حرفاً.")
+        return
+    if len(state["items"]) >= 10:
+        await message.reply("وصلت إلى الحد الأقصى: عشرة ردود للكلمة الواحدة.")
+        return
+    state["items"].append({
+        "content_type": content_type, "answer": answer,
+        "media_file_id": media_file_id, "caption": caption,
+    })
+    state["expires"] = time.monotonic() + 600
+    remaining = 10 - len(state["items"])
+    await message.reply(
+        f"✅ تمت إضافة الرد ({len(state['items'])}/10). متبقي لك {remaining}. أضف المزيد أو اضغط تم.",
+        reply_markup=_special_reply_keyboard(message.chat.id, message.from_user.id),
     )
-    await message.reply("✅ تم حفظ الرد المميز.")
+
+
+@router.callback_query(F.data.startswith("sr:"))
+async def special_reply_flow_callback(query: CallbackQuery):
+    try:
+        parts = (query.data or "").split(":")
+        action, chat_id, user_id = parts[1], int(parts[2]), int(parts[3])
+    except (ValueError, IndexError):
+        await query.answer("زر الرد المميز غير صالح.", show_alert=True)
+        return
+    key = (chat_id, user_id)
+    state = pending_special_replies.get(key)
+    if (
+        query.from_user.id != user_id or not query.message
+        or query.message.chat.id != chat_id or not state
+        or time.monotonic() > state["expires"]
+    ):
+        pending_special_replies.pop(key, None)
+        await query.answer("انتهت صلاحية هذه الجلسة أو أنها ليست لك.", show_alert=True)
+        return
+    if await power(query.bot, chat_id, user_id) < OWNER_BASIC_POWER:
+        pending_special_replies.pop(key, None)
+        await query.answer("هذا الإجراء للمالك الأساسي والرتب الأعلى.", show_alert=True)
+        return
+    if action == "add":
+        if len(state["items"]) >= 10:
+            await query.answer("وصلت إلى عشرة ردود لهذه الكلمة.", show_alert=True)
+            return
+        state["stage"] = "content"
+        state["expires"] = time.monotonic() + 600
+        await query.answer("أرسل الرد التالي نصاً أو وسائط.")
+        await query.message.answer("أرسل الرد التالي نصاً أو وسائط.")
+        return
+    if action == "done":
+        if not state["items"]:
+            await query.answer("أضف رداً واحداً على الأقل أولاً.", show_alert=True)
+            return
+        state["stage"] = "count"
+        state["expires"] = time.monotonic() + 300
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="رد واحد لكل رسالة", callback_data=f"sr:count:{chat_id}:{user_id}:1"),
+            InlineKeyboardButton(text="ردان لكل رسالة", callback_data=f"sr:count:{chat_id}:{user_id}:2"),
+        ]])
+        await query.message.edit_text("كم رداً تريد إرساله لكل رسالة تطابق الكلمة؟", reply_markup=keyboard)
+        await query.answer()
+        return
+    if action == "count" and len(parts) == 5 and state["stage"] == "count":
+        try:
+            count = int(parts[4])
+        except ValueError:
+            count = 0
+        if count not in (1, 2):
+            await query.answer("اختر رداً واحداً أو ردين.", show_alert=True)
+            return
+        value = {"__zeena_special_v1": state["items"]}
+        await execute(
+            "INSERT INTO special_replies(chat_id,keyword,answer,created_by,responses_per_trigger) "
+            "VALUES(?,?,?,?,?) ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,"
+            "created_by=excluded.created_by,responses_per_trigger=excluded.responses_per_trigger",
+            (chat_id, state["keyword"].casefold(), json.dumps(value, ensure_ascii=False), user_id, count),
+        )
+        pending_special_replies.pop(key, None)
+        await query.message.edit_text(
+            f"✅ تم حفظ {len(state['items'])} ردود للكلمة «{html.escape(state['keyword'])}». "
+            f"سيُرسل {count} لكل رسالة تطابقها."
+        )
+        await query.answer("تم حفظ الردود المميزة.")
+        return
+    await query.answer("الإجراء غير صالح.", show_alert=True)
 
 
 @router.message(F.text.regexp(r"^\.مسح رد مميز(?:\s|$)"))
@@ -85,21 +287,75 @@ async def delete_special_reply(message: Message):
     await message.reply("🗑 تم حذف الرد المميز." if cur.rowcount else "لم أجد رداً مميزاً بهذه الكلمة.")
 
 
+async def _reply_list_page(chat_id: int, kind: str, page: int):
+    if kind == "normal":
+        total_row = await one("SELECT COUNT(*) FROM filters WHERE chat_id=?", (chat_id,))
+        total = total_row[0] if total_row else 0
+        page_size = 20
+        rows = await all_rows(
+            "SELECT keyword,answer,content_type,caption FROM filters WHERE chat_id=? "
+            "ORDER BY keyword COLLATE NOCASE LIMIT ? OFFSET ?",
+            (chat_id, page_size, page * page_size),
+        )
+        heading = "💬 <b>الردود العادية</b>"
+        lines = [f"{heading} ({total}) · صفحة {page + 1}/{max(1, (total + page_size - 1) // page_size)}"]
+        for keyword, answer, content_type, caption in rows:
+            sample = answer if content_type == "text" else caption or f"[{content_type}]"
+            lines.append(f"• <code>{html.escape(keyword)}</code> = {html.escape((sample or '')[:90])}")
+    elif kind == "special":
+        total_row = await one("SELECT COUNT(*) FROM special_replies WHERE chat_id=?", (chat_id,))
+        total = total_row[0] if total_row else 0
+        page_size = 20
+        rows = await all_rows(
+            "SELECT keyword,answer FROM special_replies WHERE chat_id=? "
+            "ORDER BY keyword COLLATE NOCASE LIMIT ? OFFSET ?",
+            (chat_id, page_size, page * page_size),
+        )
+        page_count = max(1, (total + page_size - 1) // page_size)
+        lines = [f"✨ <b>الردود المميزة</b> ({total}) · صفحة {page + 1}/{page_count}"]
+        for keyword, answer in rows:
+            items = _decode_special_items(answer)
+            samples = [
+                (item.get("answer") or item.get("caption") or f"[{item.get('content_type', 'وسائط')}]")[:35]
+                for item in items[:2]
+            ]
+            lines.append(f"• <code>{html.escape(keyword)}</code> — {len(items)} ردود: {html.escape(' / '.join(samples))}")
+    else:
+        return "نوع القائمة غير معروف.", None
+    page_count = max(1, (total + page_size - 1) // page_size)
+    page = max(0, min(page, page_count - 1))
+    buttons = []
+    if page > 0:
+        buttons.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"orlist:{kind}:{chat_id}:{page - 1}"))
+    if page + 1 < page_count:
+        buttons.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"orlist:{kind}:{chat_id}:{page + 1}"))
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[buttons]) if buttons else None
+    return "\n".join(lines), keyboard
+
+
+@router.callback_query(F.data.startswith("orlist:"))
+async def owner_reply_list_page_callback(query: CallbackQuery):
+    try:
+        _, kind, chat_raw, page_raw = (query.data or "").split(":", 3)
+        chat_id, page = int(chat_raw), int(page_raw)
+    except ValueError:
+        await query.answer("زر القائمة غير صالح.", show_alert=True)
+        return
+    if not query.message or query.message.chat.id != chat_id:
+        await query.answer("هذه القائمة ليست في هذه المحادثة.", show_alert=True)
+        return
+    text, keyboard = await _reply_list_page(chat_id, kind, page)
+    await query.message.edit_text(text, reply_markup=keyboard)
+    await query.answer()
+
+
 @router.message(F.text.in_({".الردود المميزة", "الردود المميزة"}))
 async def list_special_replies(message: Message):
     if message.chat.type == "private":
         await message.reply("قائمة الردود المميزة تظهر داخل المجموعة.")
         return
-    rows = await all_rows(
-        "SELECT keyword,answer FROM special_replies WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
-        (message.chat.id,),
-    )
-    if not rows:
-        await message.reply("لا توجد ردود مميزة محفوظة.")
-        return
-    lines = ["✨ <b>الردود المميزة</b>"]
-    lines.extend(f"• <code>{html.escape(keyword)}</code> = {html.escape(answer[:180])}" for keyword, answer in rows[:50])
-    await message.reply("\n".join(lines))
+    text, keyboard = await _reply_list_page(message.chat.id, "special", 0)
+    await message.reply(text, reply_markup=keyboard)
 
 
 @router.message(F.text.regexp(r"^\.مسح امر(?:\s|$)"))
@@ -118,19 +374,19 @@ async def delete_custom_alias(message: Message):
     await message.reply("🗑 تم حذف الاختصار." if cur.rowcount else "لم أجد هذا الاختصار.")
 
 
-@router.message(F.text.in_({".الأوامر المضافة", "الأوامر المضافة"}))
+@router.message(F.text.in_({".الأوامر", "الأوامر", ".الأوامر المضافة", "الأوامر المضافة"}))
 async def list_custom_aliases(message: Message):
     if message.chat.type == "private":
-        await message.reply("الأوامر المضافة تظهر داخل المجموعة.")
+        await message.reply("قائمة الأوامر تظهر داخل المجموعة.")
         return
     rows = await all_rows(
         "SELECT alias,command FROM command_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE",
         (message.chat.id,),
     )
     if not rows:
-        await message.reply("لا توجد أوامر مضافة لهذه المجموعة.")
+        await message.reply("لا توجد أسماء بديلة محفوظة.")
         return
-    lines = ["🧩 <b>الأوامر المضافة</b>"]
+    lines = ["🧩 <b>الأوامر</b>"]
     lines.extend(f"• {html.escape(alias)} ← {html.escape(command)}" for alias, command in rows[:50])
     await message.reply("\n".join(lines))
 
@@ -140,19 +396,76 @@ async def add_normal_reply(message: Message):
     if not await require_owner_basic(message):
         return
     payload = (message.text or "").split(maxsplit=2)
-    if len(payload) < 3 or "=" not in payload[2]:
-        await message.reply("الصيغة: اضف رد الكلمة = الرد")
+    if len(payload) >= 3 and "=" in payload[2]:
+        keyword, answer = (part.strip() for part in payload[2].split("=", 1))
+        if not keyword or not answer or len(keyword) > 80 or len(answer) > 1500:
+            await message.reply("تحقق من الكلمة والرد؛ الحد 80 حرفاً للكلمة و1500 للرد.")
+            return
+        await execute(
+            "INSERT INTO filters(chat_id,keyword,answer,content_type) VALUES(?,?,?,'text') "
+            "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,"
+            "content_type='text',media_file_id=NULL,caption=''",
+            (message.chat.id, keyword.casefold(), answer),
+        )
+        await message.reply("✅ تم حفظ الرد العادي.")
         return
-    keyword, answer = (part.strip() for part in payload[2].split("=", 1))
-    if not keyword or not answer or len(keyword) > 80 or len(answer) > 1500:
-        await message.reply("تحقق من الكلمة والرد؛ الحد 80 حرفاً للكلمة و1500 للرد.")
+    pending_normal_replies[(message.chat.id, message.from_user.id)] = {
+        "stage": "keyword", "expires": time.monotonic() + 300,
+    }
+    await message.reply("عيوني، وش تبي اسم الرد؟ أرسل الكلمة أو الجملة.")
+
+
+class PendingNormalReplyFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.from_user or message.chat.type == "private":
+            return False
+        key = (message.chat.id, message.from_user.id)
+        state = pending_normal_replies.get(key)
+        if not state:
+            return False
+        if time.monotonic() > state["expires"]:
+            pending_normal_replies.pop(key, None)
+            return False
+        if message.text and message.text.strip().startswith((".", "/", "!")):
+            return False
+        if state["stage"] == "keyword":
+            return bool(message.text)
+        return bool(_extract_response_content(message))
+
+
+@router.message(PendingNormalReplyFilter())
+async def continue_normal_reply(message: Message):
+    key = (message.chat.id, message.from_user.id)
+    state = pending_normal_replies.get(key)
+    if not state:
+        return
+    if state["stage"] == "keyword":
+        keyword = (message.text or "").strip()
+        if not keyword or len(keyword) > 80:
+            await message.reply("اسم الرد يجب أن يكون من حرف إلى 80 حرفاً. أعد أمر «اضف رد».")
+            pending_normal_replies.pop(key, None)
+            return
+        state.update(stage="content", keyword=keyword, expires=time.monotonic() + 300)
+        await message.reply("آمر تدلل، هات الكلام أو الملصق أو الصورة أو الفيديو الذي تبي أسويه رد.")
+        return
+    payload = _extract_response_content(message)
+    if not payload:
+        return
+    content_type, answer, media_file_id, caption = payload
+    if content_type == "text" and len(answer) > 1500:
+        await message.reply("الرد النصي طويل؛ الحد الأقصى 1500 حرف.")
+        return
+    if len(caption) > 1024:
+        await message.reply("التعليق على الوسائط لا يتجاوز 1024 حرفاً.")
         return
     await execute(
-        "INSERT INTO filters(chat_id,keyword,answer) VALUES(?,?,?) "
-        "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer",
-        (message.chat.id, keyword.casefold(), answer),
+        "INSERT INTO filters(chat_id,keyword,answer,content_type,media_file_id,caption) VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,content_type=excluded.content_type,"
+        "media_file_id=excluded.media_file_id,caption=excluded.caption",
+        (message.chat.id, state["keyword"].casefold(), answer, content_type, media_file_id or None, caption),
     )
-    await message.reply("✅ تم حفظ الرد العادي.")
+    pending_normal_replies.pop(key, None)
+    await message.reply(f"✅ تم حفظ الرد «{html.escape(state['keyword'])}».")
 
 
 @router.message(F.text.regexp(NORMAL_REPLY_DELETE_PATTERN))
@@ -175,16 +488,8 @@ async def list_normal_replies(message: Message):
     if message.chat.type == "private":
         await message.reply("قائمة الردود تظهر داخل المجموعة.")
         return
-    rows = await all_rows(
-        "SELECT keyword,answer FROM filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
-        (message.chat.id,),
-    )
-    if not rows:
-        await message.reply("لا توجد ردود عادية محفوظة.")
-        return
-    lines = ["💬 <b>الردود العادية</b>"]
-    lines.extend(f"• <code>{html.escape(k)}</code> = {html.escape(a[:160])}" for k, a in rows[:50])
-    await message.reply("\n".join(lines))
+    text, keyboard = await _reply_list_page(message.chat.id, "normal", 0)
+    await message.reply(text, reply_markup=keyboard)
 
 
 

@@ -1,28 +1,45 @@
 import sqlite3
 import unittest
+from itertools import pairwise
 from types import SimpleNamespace
 
 from zina.command_locks import normalize_command
-from zina.owner_commands import CLEARABLE_LISTS, NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN, parse_active_members_limit, parse_purge_default_count
 from zina.community import parse_giveaway_payload
-from zina.polls import parse_quiz_payload, parse_poll_payload
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN
 from zina.handlers import contains_link, settings_keyboard, submenu_keyboard
+from zina.owner_commands import (
+    CLEARABLE_LISTS,
+    NORMAL_REPLY_ADD_PATTERN,
+    NORMAL_REPLY_DELETE_PATTERN,
+    PURGE_PATTERN,
+    parse_active_members_limit,
+    parse_purge_default_count,
+)
+from zina.polls import parse_poll_payload, parse_quiz_payload
 from zina.reply_templates import markdown_to_html
-from zina.roles import ROLE_POWER, can_unlock_command, can_change_group_role
+from zina.roles import (
+    ROLE_POWER,
+    can_change_group_role,
+    can_unlock_command,
+    effective_power,
+)
 
 
 class ZinaCoreTests(unittest.TestCase):
     def test_rank_hierarchy(self):
         ranks = ["مطور ثانوي", "مطور", "مالك المجموعة", "اساسي", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
-        for higher, lower in zip(ranks, ranks[1:]):
+        for higher, lower in pairwise(ranks):
             with self.subTest(higher=higher, lower=lower):
                 if (higher, lower) == ("مالك المجموعة", "اساسي"):
                     # Project rule: Basic has the same owner-level power as group owner.
                     self.assertEqual(ROLE_POWER[higher], ROLE_POWER[lower])
                 else:
                     self.assertGreater(ROLE_POWER[higher], ROLE_POWER[lower])
+
+    def test_group_exception_bypasses_group_rank_locks(self):
+        self.assertGreater(effective_power(0, "استثناء"), ROLE_POWER["مطور ثانوي"])
+        self.assertEqual(effective_power(300, "مدير"), ROLE_POWER["مدير"])
 
     def test_original_group_creator_can_assign_and_manage_basic_rank(self):
         self.assertTrue(can_change_group_role(800, 0, "اساسي", True, False))
@@ -59,9 +76,8 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(parse_active_members_limit(".ضع عدد المتفاعلين 1"), 1)
         self.assertEqual(parse_active_members_limit(".ضع عدد المتفاعلين 100"), 100)
         for value in (0, 101, -1):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    parse_active_members_limit(f".ضع عدد المتفاعلين {value}")
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_active_members_limit(f".ضع عدد المتفاعلين {value}")
         with self.assertRaises(ValueError):
             parse_active_members_limit(".ضع عدد المتفاعلين كثير")
 
@@ -70,9 +86,8 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(parse_purge_default_count(".ضع عدد المسح 1"), 1)
         self.assertEqual(parse_purge_default_count(".ضع عدد المسح 100"), 100)
         for value in (0, 101, -1):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    parse_purge_default_count(f".ضع عدد المسح {value}")
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_purge_default_count(f".ضع عدد المسح {value}")
         with self.assertRaises(ValueError):
             parse_purge_default_count(".ضع عدد المسح كثير")
     def test_owner_reply_and_purge_command_patterns(self):
@@ -139,6 +154,19 @@ class ZinaCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_quiz_payload("سؤال | صحيح")
 
+    def test_settings_categories_are_grouped_and_route_to_real_submenus(self):
+        keyboard = settings_keyboard((1, 0, 1))
+        category_rows = keyboard.inline_keyboard[:6]
+        self.assertTrue(all(len(row) == 2 for row in category_rows))
+        self.assertEqual(
+            {button.callback_data for row in category_rows for button in row},
+            {
+                "zina:security", "zina:moderation", "zina:roles", "zina:rules",
+                "zina:responses", "zina:welcome", "zina:links", "zina:ai",
+                "zina:fun", "zina:points", "zina:locks", "zina:stats",
+            },
+        )
+
     def test_settings_toggles_use_single_cyan_orange_action_buttons(self):
         keyboard = settings_keyboard((1, 0, 1))
         labels = [button.text for row in keyboard.inline_keyboard for button in row]
@@ -173,7 +201,8 @@ class ZinaCoreTests(unittest.TestCase):
                 "audit", "votes", "poll_registry", "command_locks", "ai_settings",
                 "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
                 "special_replies", "markdown_replies", "audios", "feature_settings",
-                "points_ledger", "game_sessions", "ai_messages", "member_replies", "xo_games",
+                "points_ledger", "game_sessions", "ai_messages", "member_replies",
+                "member_reply_settings", "whispers", "xo_games",
             ):
                 self.assertIn(table, tables)
             poll_columns = {

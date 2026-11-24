@@ -1,4 +1,7 @@
+import time
+
 from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 
 from zina.config import OWNER_IDS
 from zina.db import one
@@ -23,14 +26,32 @@ ROLE_NAMES = ("مطور ثانوي", "مطور", "مالك المجموعة", "�
 GLOBAL_DEVELOPER_POWER = ROLE_POWER["مطور"]
 GROUP_OWNER_POWER = ROLE_POWER["مالك المجموعة"]
 BASIC_POWER = ROLE_POWER["اساسي"]
+_MEMBER_STATUS_CACHE: dict[tuple[int, int, int], tuple[float, str | None]] = {}
+_MEMBER_CACHE_TTL = 3.0
+
+
+async def _get_member_status(bot: Bot, chat_id: int, user_id: int) -> str | None:
+    key = (id(bot), chat_id, user_id)
+    now = time.monotonic()
+    cached = _MEMBER_STATUS_CACHE.get(key)
+    if cached and now - cached[0] < _MEMBER_CACHE_TTL:
+        return cached[1]
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+        status = member.status
+    except TelegramAPIError:
+        status = None
+    if len(_MEMBER_STATUS_CACHE) > 4096:
+        expired = [cache_key for cache_key, value in _MEMBER_STATUS_CACHE.items()
+                   if now - value[0] >= _MEMBER_CACHE_TTL]
+        for cache_key in expired:
+            _MEMBER_STATUS_CACHE.pop(cache_key, None)
+    _MEMBER_STATUS_CACHE[key] = (now, status)
+    return status
 
 
 async def is_group_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
-    try:
-        member = await bot.get_chat_member(chat_id, user_id)
-        return member.status in ("creator", "administrator")
-    except Exception:
-        return False
+    return await _get_member_status(bot, chat_id, user_id) in ("creator", "administrator")
 
 
 async def get_role(chat_id: int, user_id: int):
@@ -38,33 +59,41 @@ async def get_role(chat_id: int, user_id: int):
     return row[0] if row else None
 
 
+async def is_exempt(chat_id: int, user_id: int) -> bool:
+    return await get_role(chat_id, user_id) == "استثناء"
+
+
 async def is_group_creator(bot: Bot, chat_id: int, user_id: int) -> bool:
-    try:
-        member = await bot.get_chat_member(chat_id, user_id)
-        return member.status == "creator"
-    except Exception:
-        return False
+    return await _get_member_status(bot, chat_id, user_id) == "creator"
 
 
 async def power(bot: Bot, chat_id: int, user_id: int) -> int:
     if user_id in OWNER_IDS:
         return 1100
-    telegram_power = 0
-    try:
-        member = await bot.get_chat_member(chat_id, user_id)
-        if member.status == "creator":
-            telegram_power = GROUP_OWNER_POWER
-        elif member.status == "administrator":
-            telegram_power = ROLE_POWER["مدير"]
-    except Exception:
-        pass
     role = await get_role(chat_id, user_id)
-    custom_power = ROLE_POWER.get(role, 0) if role else 0
-    return max(telegram_power, custom_power)
+    if role == "استثناء":
+        return 1050
+    telegram_power = 0
+    status = await _get_member_status(bot, chat_id, user_id)
+    if status == "creator":
+        telegram_power = GROUP_OWNER_POWER
+    elif status == "administrator":
+        telegram_power = ROLE_POWER["مدير"]
+    # Group exceptions bypass rank/command restrictions in this group, but remain
+    # below the bot's global OWNER_IDS authority.
+    return effective_power(telegram_power, role)
 
 
 async def can_manage_group(bot: Bot, chat_id: int, user_id: int) -> bool:
     return await power(bot, chat_id, user_id) >= ROLE_POWER["مدير"]
+
+
+def effective_power(telegram_power: int, role: str | None) -> int:
+    """Resolve group rank; an explicit exception bypasses group rank thresholds."""
+    if role == "استثناء":
+        return 1050
+    custom_power = ROLE_POWER.get(role, 0) if role else 0
+    return max(telegram_power, custom_power)
 
 
 def can_unlock_command(actor_power: int, min_role: str) -> bool:

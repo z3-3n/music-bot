@@ -3,12 +3,14 @@ import html
 import random
 import re
 import time
+
 import aiosqlite
-from aiogram import Router, F
+from aiogram import F, Router
 from aiogram.filters import BaseFilter
-from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
-from zina.config import DB_PATH
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+
 from zina.bank import apply_points_in_transaction
+from zina.config import DB_PATH
 from zina.db import execute, one
 
 router = Router()
@@ -358,7 +360,7 @@ def xo_message_text(game_id: int, board: str, status: str, player_x, player_o, t
     return header + f"الدور الآن على: {turn}"
 
 
-XO_COMMAND_PATTERN = re.compile(r"^\.?اكس\s+او$", re.I)
+XO_COMMAND_PATTERN = re.compile(r"^\.?اكس\s+او$", re.IGNORECASE)
 
 @router.message(F.text.regexp(XO_COMMAND_PATTERN))
 async def start_xo_game(message: Message):
@@ -411,7 +413,7 @@ async def xo_callback(query):
         if not row or row[0] != query.message.chat.id or row[1] != query.message.message_id:
             await query.answer("هذه اللعبة غير موجودة أو انتهت.", show_alert=True)
             return
-        chat_id, message_id, board, status, player_x, player_o, turn_user_id = row
+        _chat_id, _message_id, board, status, player_x, player_o, turn_user_id = row
         uid = query.from_user.id
         action = parts[1]
         if action == "j":

@@ -1,9 +1,14 @@
+import sqlite3
 import unittest
 
-from zina.ai_memory import WEEK_SECONDS, MAX_HISTORY_MESSAGES, is_followup_question, build_messages
+from zina.ai_memory import (
+    MAX_HISTORY_MESSAGES,
+    WEEK_SECONDS,
+    build_messages,
+    is_followup_question,
+)
 from zina.db import SCHEMA
 from zina.extra import AI_QUESTION_PATTERN
-import sqlite3
 
 
 class AIMemoryTests(unittest.TestCase):

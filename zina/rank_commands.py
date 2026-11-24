@@ -1,15 +1,20 @@
 import html
+import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from aiogram import Router, F
-from aiogram.types import Message
+from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from zina.db import all_rows, one, execute
-from zina.roles import ROLE_NAMES, ROLE_POWER, power, get_role
+from zina.db import all_rows, execute, one
+from zina.emoji import custom_emoji
+from zina.reply_templates import render_reply_template
+from zina.roles import ROLE_POWER, get_role, power
 
 router = Router()
+logger = logging.getLogger(__name__)
 YEMEN_TZ = ZoneInfo("Asia/Aden")
 
 ROLE_ALIASES = {
@@ -67,7 +72,7 @@ async def my_rank(m: Message):
                 role_label = "مدير (مشرف تيليجرام)"
             else:
                 role_label = "عضو"
-        except Exception:
+        except TelegramAPIError:
             role_label = role or "عضو"
     else:
         role_label = "لا توجد رتبة مجموعة في الخاص"
@@ -135,14 +140,14 @@ async def inspect_member(m: Message):
                     target = await m.bot.get_chat("@" + raw)
                     target_id = target.id
                     target_user = target
-                except Exception:
-                    pass
+                except TelegramAPIError:
+                    logger.debug("Could not resolve inspected member %r", raw, exc_info=True)
     if not target_id:
         await m.reply("الصيغة: كشف بالرد على العضو، أو كشف آيدي/يوزر.")
         return
     try:
         member = await m.bot.get_chat_member(m.chat.id, target_id)
-    except Exception:
+    except TelegramAPIError:
         await m.reply("لم أتمكن من العثور على هذا العضو داخل المجموعة.")
         return
     role = await get_role(m.chat.id, target_id)
@@ -184,8 +189,8 @@ async def member_avatar(m: Message):
                 try:
                     target_user = await m.bot.get_chat("@" + raw)
                     target_id = target_user.id
-                except Exception:
-                    pass
+                except TelegramAPIError:
+                    logger.debug("Could not resolve avatar target %r", raw, exc_info=True)
     if not target_id:
         if m.from_user:
             target_id = m.from_user.id
@@ -201,7 +206,7 @@ async def member_avatar(m: Message):
         file_id = photos.photos[0][-1].file_id
         caption = f"🖼 صورة الملف الشخصي\n🆔 <code>{target_id}</code>"
         await m.answer_photo(file_id, caption=caption)
-    except Exception:
+    except TelegramAPIError:
         await m.reply("تعذر جلب صورة الملف الشخصي لهذا الحساب.")
 
 
@@ -237,12 +242,85 @@ async def record_added_members(m: Message):
         )
 
 
-@router.message(F.text.in_({".ايدي", "ايدي"}))
+@router.message(F.text.in_({".معرف ايموجي", "معرف ايموجي"}))
+async def custom_emoji_id_command(message: Message):
+    if not message.reply_to_message:
+        await message.reply("رد على رسالة تحتوي إيموجياً مميزاً ثم اكتب: معرف ايموجي")
+        return
+    source = message.reply_to_message
+    entities = (source.entities or []) + (source.caption_entities or [])
+    emoji_ids = [
+        entity.custom_emoji_id
+        for entity in entities
+        if getattr(getattr(entity, "type", None), "value", getattr(entity, "type", None)) == "custom_emoji"
+        and getattr(entity, "custom_emoji_id", None)
+    ]
+    if not emoji_ids:
+        await message.reply("لم أجد إيموجياً مميزاً في الرسالة التي رددت عليها.")
+        return
+    unique_ids = list(dict.fromkeys(emoji_ids))
+    await message.reply("معرّف الإيموجي المميز:\n" + "\n".join(f"<code>{value}</code>" for value in unique_ids))
+
+
+@router.message(F.text.in_({".ايدي", "ايدي", ".ا", "ا"}))
 async def text_id_command(m: Message):
     user = m.reply_to_message.from_user if m.reply_to_message and m.reply_to_message.from_user else m.from_user
     if not user:
         return
-    await m.reply(f"🆔 آيدي الحساب: <code>{user.id}</code>\n🆔 آيدي المجموعة: <code>{m.chat.id}</code>")
+    card_template = (
+        "𝙽𝙰𝙼𝙴 #الاسم\n"
+        "𝙺𝚂𝙴 #اليوزر\n"
+        "𝚂𝚃𝙰 #الرتبه\n"
+        "𝙼𝚂𝙶 #الرسائل\n"
+        "𝙸𝙳 #الايدي\n"
+        "𝚃𝙸𝚃𝙻𝙴 #اللقب\n"
+        "𝙱𝙸𝙾 #البايو ௸"
+    )
+    card = await render_reply_template(m.bot, m.chat.id, user, card_template)
+    card = f"{custom_emoji('🌟', 0)} {card}"
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text=f"👤 {user.full_name[:45]}",
+            url=f"https://t.me/{user.username}" if user.username else f"tg://user?id={user.id}",
+        )
+    ]])
+    photo_setting = await one(
+        "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='id_with_photo'",
+        (m.chat.id,),
+    ) if m.chat.type != "private" else None
+    if photo_setting and photo_setting[0]:
+        try:
+            photos = await m.bot.get_user_profile_photos(user.id, limit=1)
+            if photos.photos:
+                await m.answer_photo(photos.photos[0][-1].file_id, caption=card[:1024], reply_markup=keyboard)
+                return
+        except TelegramAPIError:
+            logger.debug("Could not attach profile photo to identity card for %s", user.id, exc_info=True)
+    await m.answer(card, reply_markup=keyboard)
+
+
+async def _set_id_photo(message: Message, enabled: bool):
+    if not message.from_user or message.chat.type == "private" or await power(
+        message.bot, message.chat.id, message.from_user.id
+    ) < ROLE_POWER["مدير"]:
+        await message.answer("إعداد صورة رسالة الآيدي متاح للمدير والرتب الأعلى داخل المجموعة.")
+        return
+    await execute(
+        "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,'id_with_photo',?,?) "
+        "ON CONFLICT(chat_id,feature) DO UPDATE SET enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+        (message.chat.id, int(enabled), message.from_user.id),
+    )
+    await message.answer("✅ تم تفعيل صورة الآيدي." if enabled else "⛔ تم تعطيل صورة الآيدي.")
+
+
+@router.message(F.text.in_({".تفعيل الايدي بالصورة", "تفعيل الايدي بالصورة"}))
+async def enable_id_photo(message: Message):
+    await _set_id_photo(message, True)
+
+
+@router.message(F.text.in_({".تعطيل الايدي بالصورة", "تعطيل الايدي بالصورة"}))
+async def disable_id_photo(message: Message):
+    await _set_id_photo(message, False)
 
 
 @router.message(F.text.in_({".المتفاعلين", "المتفاعلين"}))
