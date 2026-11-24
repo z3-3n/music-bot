@@ -1,3 +1,4 @@
+import asyncio
 import html
 import logging
 from datetime import datetime
@@ -336,15 +337,52 @@ async def active_members_list(m: Message):
     )
     limit = max(1, min(100, int(setting[0]))) if setting else 100
     rows = await all_rows(
-        "SELECT user_id,messages FROM stats WHERE chat_id=? ORDER BY messages DESC LIMIT ?",
+        "SELECT s.user_id,s.messages,d.display_name,d.username "
+        "FROM stats AS s LEFT JOIN user_group_directory AS d "
+        "ON d.chat_id=s.chat_id AND d.user_id=s.user_id "
+        "WHERE s.chat_id=? ORDER BY s.messages DESC LIMIT ?",
         (m.chat.id, limit),
     )
     if not rows:
         await m.reply("لا توجد تفاعلات مسجلة بعد.")
         return
+
+    semaphore = asyncio.Semaphore(5)
+
+    async def linked_member_name(user_id, display_name, username):
+        label = display_name or (f"@{username}" if username else None)
+        if not label:
+            async with semaphore:
+                try:
+                    member = await m.bot.get_chat_member(m.chat.id, user_id)
+                    label = member.user.full_name or str(user_id)
+                except TelegramAPIError:
+                    label = f"عضو {user_id}"
+        return html.escape(label)
+
+    names = await asyncio.gather(
+        *(linked_member_name(user_id, display_name, username)
+          for user_id, _count, display_name, username in rows)
+    )
     lines = ["👥 <b>الأعضاء المتفاعلون</b>"]
-    lines.extend(f'<a href="tg://user?id={uid}">{i}. {uid}</a> — {count} رسالة' for i,(uid,count) in enumerate(rows,1))
-    await m.reply("\n".join(lines))
+    lines.extend(
+        f'<a href="tg://user?id={user_id}">{index}. {name}</a> — {count} رسالة'
+        for index, ((user_id, count, _display_name, _username), name) in enumerate(
+            zip(rows, names, strict=True), 1
+        )
+    )
+    current = [lines[0]]
+    chunks = []
+    for line in lines[1:]:
+        if sum(map(len, current)) + len(line) + len(current) > 3500:
+            chunks.append("\n".join(current))
+            current = []
+        current.append(line)
+    if current:
+        chunks.append("\n".join(current))
+    await m.reply(chunks[0])
+    for chunk in chunks[1:]:
+        await m.answer(chunk)
 
 
 @router.message(F.text.in_({".الاختصارات", "الاختصارات"}))

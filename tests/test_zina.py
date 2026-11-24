@@ -241,7 +241,7 @@ class ZinaCoreTests(unittest.TestCase):
                 "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
                 "special_replies", "markdown_replies", "audios", "feature_settings",
                 "points_ledger", "game_sessions", "ai_messages", "member_replies",
-                "member_reply_settings", "whispers", "xo_games",
+                "member_reply_settings", "user_group_directory", "whispers", "xo_games",
             ):
                 self.assertIn(table, tables)
             poll_columns = {
@@ -251,6 +251,10 @@ class ZinaCoreTests(unittest.TestCase):
                 "poll_id", "chat_id", "message_id", "question", "options_json",
                 "poll_type", "correct_option_id", "created_by",
             }.issubset(poll_columns))
+            directory_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(user_group_directory)")
+            }
+            self.assertTrue({"chat_id", "user_id", "username", "display_name"}.issubset(directory_columns))
             vote_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(votes)")
             }

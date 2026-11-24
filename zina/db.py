@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS user_group_directory(
  chat_id INTEGER NOT NULL,
  user_id INTEGER NOT NULL,
  username TEXT,
+ display_name TEXT,
  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(chat_id,user_id)
 );
@@ -276,6 +277,9 @@ async def init_db():
             "stats": {
                 "photos": "INTEGER NOT NULL DEFAULT 0",
                 "comments": "INTEGER NOT NULL DEFAULT 0",
+            },
+            "user_group_directory": {
+                "display_name": "TEXT",
             },
         }
         for table, columns in migrations.items():

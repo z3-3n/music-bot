@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from zina import rank_commands
 from zina.handlers import _command_lock_keyboard
+from zina.rank_commands import active_members_list
 
 
 class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
@@ -96,6 +97,41 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
         queries = [call.args[0] for call in execute.await_args_list]
         self.assertTrue(any("photos=photos+1" in query for query in queries))
         self.assertTrue(any("comments=comments+1" in query for query in queries))
+        directory_call = next(
+            call for call in execute.await_args_list
+            if "INSERT INTO user_group_directory" in call.args[0]
+        )
+        self.assertEqual(directory_call.args[1], (-100123, 55, "sample_user", "sample"))
+
+    async def test_active_members_are_displayed_as_clickable_account_names(self):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-100123, type="supergroup"),
+            bot=SimpleNamespace(
+                get_chat_member=AsyncMock(
+                    return_value=SimpleNamespace(
+                        user=SimpleNamespace(full_name="Legacy Member")
+                    )
+                )
+            ),
+            reply=AsyncMock(),
+            answer=AsyncMock(),
+        )
+        rows = [
+            (1, 42, "Alice & <Friends>", None),
+            (2, 35, None, "sample_user"),
+            (3, 20, None, None),
+        ]
+        with (
+            patch("zina.rank_commands.one", new=AsyncMock(return_value=None)),
+            patch("zina.rank_commands.all_rows", new=AsyncMock(return_value=rows)),
+        ):
+            await active_members_list(message)
+
+        body = message.reply.await_args.args[0]
+        self.assertIn('<a href="tg://user?id=1">1. Alice &amp; &lt;Friends&gt;</a>', body)
+        self.assertIn('<a href="tg://user?id=2">2. @sample_user</a>', body)
+        self.assertIn('<a href="tg://user?id=3">3. Legacy Member</a>', body)
+        message.bot.get_chat_member.assert_awaited_once_with(-100123, 3)
 
     async def test_lock_rank_keyboard_routes_each_rank_to_an_indexed_callback(self):
         keyboard = _command_lock_keyboard(55, "session-token")

@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import aiosqlite
+
 
 class StartupSmokeTests(unittest.TestCase):
     def test_dotenv_fills_blank_host_token_without_exposing_it(self):
@@ -30,6 +32,27 @@ class StartupSmokeTests(unittest.TestCase):
     def test_main_and_all_registered_routers_import(self):
         module = importlib.import_module("main")
         self.assertTrue(callable(module.main))
+
+
+class DatabaseMigrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_user_directory_gets_display_name_column(self):
+        from zina import db
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = str(Path(directory) / "legacy.sqlite3")
+            async with aiosqlite.connect(database_path) as connection:
+                await connection.execute(
+                    "CREATE TABLE user_group_directory("
+                    "chat_id INTEGER NOT NULL,user_id INTEGER NOT NULL,username TEXT,"
+                    "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(chat_id,user_id))"
+                )
+                await connection.commit()
+            with patch("zina.db.DB_PATH", database_path):
+                await db.init_db()
+                async with aiosqlite.connect(database_path) as connection:
+                    cursor = await connection.execute("PRAGMA table_info(user_group_directory)")
+                    columns = {row[1] for row in await cursor.fetchall()}
+            self.assertIn("display_name", columns)
 
 
 if __name__ == "__main__":
