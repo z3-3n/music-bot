@@ -46,6 +46,13 @@ flood = defaultdict(lambda: deque(maxlen=8))
 BOT_CHANNEL_URL = "https://t.me/P3_3g"
 BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.IGNORECASE)
 ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*زينا[.!؟،\s]*$", re.IGNORECASE)
+FEATURE_PANEL_SETTINGS = (
+    ("whispers", "الهمسات", True),
+    ("member_replies", "ردود الأعضاء", False),
+    ("auto_blur", "التشويش التلقائي", False),
+    ("fun_ranks", "رتب التسلية", True),
+    ("id_with_photo", "صورة بطاقة الآيدي", False),
+)
 
 def get_text(m: Message):
     return (m.text or m.caption or "").strip()
@@ -336,8 +343,12 @@ def settings_keyboard(cfg):
             InlineKeyboardButton(text="⭐ النقاط", callback_data="zina:points"),
         ],
         [
-            InlineKeyboardButton(text="🔒 قفل الأوامر", callback_data="zina:locks"),
+            InlineKeyboardButton(text="🔒 الأوامر والمحتوى", callback_data="zina:locks"),
             InlineKeyboardButton(text="📊 الإحصائيات", callback_data="zina:stats"),
+        ],
+        [
+            InlineKeyboardButton(text="🧩 ميزات المجموعة", callback_data="zina:features"),
+            InlineKeyboardButton(text="🔔 تنبيهات المالك", callback_data="zina:alerts"),
         ],
         [InlineKeyboardButton(text=state("الترحيب",cfg[0]),callback_data="zina:toggle:welcome")],
         [InlineKeyboardButton(text=state("منع التكرار",cfg[1]),callback_data="zina:toggle:antiflood")],
@@ -345,7 +356,26 @@ def settings_keyboard(cfg):
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
 
-def submenu_keyboard(section, cfg, ai_enabled=True, content_lock_state=None):
+async def _feature_panel_state(chat_id: int) -> dict[str, bool]:
+    state = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
+    rows = await all_rows(
+        "SELECT feature,enabled FROM feature_settings WHERE chat_id=?",
+        (chat_id,),
+    )
+    for feature, enabled in rows:
+        if feature in state:
+            state[feature] = bool(enabled)
+    return state
+
+
+def submenu_keyboard(
+    section,
+    cfg,
+    ai_enabled=True,
+    content_lock_state=None,
+    feature_state=None,
+    alert_enabled=True,
+):
     rows = []
     if section == "security":
         rows = [
@@ -384,6 +414,22 @@ def submenu_keyboard(section, cfg, ai_enabled=True, content_lock_state=None):
             )]
             for lock_type, label in CONTENT_LOCK_TYPES
         ]
+    elif section == "features":
+        feature_state = feature_state or {
+            key: default for key, _label, default in FEATURE_PANEL_SETTINGS
+        }
+        rows = [
+            [InlineKeyboardButton(
+                text=f"{'🟠 إيقاف' if feature_state.get(key, default) else '🩵 تشغيل'} {label}",
+                callback_data=f"zina:feature_toggle:{key}",
+            )]
+            for key, label, default in FEATURE_PANEL_SETTINGS
+        ]
+    elif section == "alerts":
+        rows = [[InlineKeyboardButton(
+            text=f"{'🟠 إيقاف' if alert_enabled else '🩵 تشغيل'} تنبيهات المالك",
+            callback_data="zina:owner_alerts_toggle",
+        )]]
     elif section == "ai":
         rows = [
             [InlineKeyboardButton(text=f"{'🟠 إيقاف' if ai_enabled else '🩵 تشغيل'} الذكاء الاصطناعي", callback_data="zina:ai_toggle")],
@@ -505,8 +551,61 @@ async def settings_callback(q: CallbackQuery):
         "ai": "🤖 إعدادات الذكاء الاصطناعي",
         "fun": "🎮 إعدادات الترفيه",
         "points": "⭐ إعدادات النقاط",
-        "locks": "🔒 إعدادات قفل الأوامر",
+        "locks": "🔒 إعدادات الأوامر والمحتوى",
+        "features": "🧩 ميزات المجموعة",
+        "alerts": "🔔 تنبيهات المالك",
     }
+    if action.startswith("feature_toggle:"):
+        feature = action.split(":", 1)[1]
+        defaults = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
+        if feature not in defaults:
+            await q.answer("الميزة غير معروفة.", show_alert=True)
+            return
+        row = await one(
+            "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature=?",
+            (chat_id, feature),
+        )
+        current = bool(row[0]) if row else defaults[feature]
+        enabled = int(not current)
+        await execute(
+            "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,feature) DO UPDATE SET enabled=excluded.enabled, "
+            "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, feature, enabled, q.from_user.id),
+        )
+        await q.message.edit_text(
+            "🧩 <b>ميزات المجموعة</b>\nتم حفظ الإعدادات:",
+            reply_markup=submenu_keyboard(
+                "features", cfg, feature_state=await _feature_panel_state(chat_id)
+            ),
+        )
+        await q.answer("تم حفظ الإعداد.")
+        return
+    if action == "owner_alerts_toggle":
+        authorized = await power(q.bot, chat_id, q.from_user.id) >= BASIC_POWER
+        if not authorized:
+            try:
+                member = await q.bot.get_chat_member(chat_id, q.from_user.id)
+                authorized = getattr(member.status, "value", member.status) == "creator"
+            except TelegramAPIError:
+                authorized = False
+        if not authorized:
+            await q.answer("تنبيهات المالك لمالك المجموعة أو المالك الأساسي وما فوق.", show_alert=True)
+            return
+        row = await one("SELECT enabled FROM group_alert_settings WHERE chat_id=?", (chat_id,))
+        enabled = int(not (bool(row[0]) if row else True))
+        await execute(
+            "INSERT INTO group_alert_settings(chat_id,enabled,updated_by) VALUES(?,?,?) "
+            "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled, "
+            "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, enabled, q.from_user.id),
+        )
+        await q.message.edit_text(
+            "🔔 <b>تنبيهات المالك</b>\nتم حفظ الإعداد:",
+            reply_markup=submenu_keyboard("alerts", cfg, alert_enabled=bool(enabled)),
+        )
+        await q.answer("تم حفظ الإعداد.")
+        return
     if action == "content_locks":
         rows = await all_rows(
             "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
@@ -687,13 +786,26 @@ async def settings_callback(q: CallbackQuery):
         return
     if action in titles:
         ai_enabled = True
+        feature_state = None
+        alert_enabled = True
         if action == "ai":
             group_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
             global_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
             ai_enabled = bool(group_row[0] if group_row else (global_row[0] if global_row else 1))
+        elif action == "features":
+            feature_state = await _feature_panel_state(chat_id)
+        elif action == "alerts":
+            alert_row = await one("SELECT enabled FROM group_alert_settings WHERE chat_id=?", (chat_id,))
+            alert_enabled = bool(alert_row[0]) if alert_row else True
         await q.message.edit_text(
             titles[action] + "\nاختر الإعداد أو الإجراء المطلوب:",
-            reply_markup=submenu_keyboard(action, cfg, ai_enabled=ai_enabled),
+            reply_markup=submenu_keyboard(
+                action,
+                cfg,
+                ai_enabled=ai_enabled,
+                feature_state=feature_state,
+                alert_enabled=alert_enabled,
+            ),
         )
         await q.answer()
         return

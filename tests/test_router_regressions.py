@@ -26,6 +26,7 @@ from zina.developer_alerts import (
 from zina.handlers import (
     BOT_CALL_PATTERN,
     BOT_CHANNEL_URL,
+    FEATURE_PANEL_SETTINGS,
     ZEENA_PROFILE_PATTERN,
     bot_call_reply,
     edited_message_protection,
@@ -220,6 +221,36 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("🩵 تشغيل الترحيب", labels)
         query.answer.assert_awaited_once_with("تم حفظ الإعداد.")
 
+    async def test_feature_toggle_callback_persists_and_refreshes_feature_menu(self):
+        query = SimpleNamespace(
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=-10055, type="group"),
+                edit_text=AsyncMock(),
+            ),
+            from_user=SimpleNamespace(id=55),
+            bot=SimpleNamespace(),
+            data="zina:feature_toggle:member_replies",
+            answer=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(side_effect=[(1, 1, 0), None])),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[("member_replies", 1)])),
+            patch("zina.handlers.execute", new=AsyncMock()) as execute,
+        ):
+            await settings_callback(query)
+        execute.assert_awaited_once_with(
+            "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,feature) DO UPDATE SET enabled=excluded.enabled, "
+            "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (-10055, "member_replies", 1, 55),
+        )
+        keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
+        labels = [button.text for row in keyboard.inline_keyboard for button in row]
+        self.assertIn("🟠 إيقاف ردود الأعضاء", labels)
+        query.answer.assert_awaited_once_with("تم حفظ الإعداد.")
+
     def test_settings_keyboard_callbacks_have_matching_routes(self):
         callbacks = {
             button.callback_data
@@ -228,7 +259,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                 *(submenu_keyboard(section, (1, 1, 0)) for section in (
                     "security", "moderation", "roles", "rules", "responses",
                     "welcome", "links", "ai", "fun", "points", "locks", "stats",
-                    "content_locks",
+                    "content_locks", "features", "alerts",
                 )),
             )
             for row in keyboard.inline_keyboard
@@ -236,12 +267,13 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         }
         route_actions = {
             "security", "moderation", "roles", "rules", "responses", "welcome",
-            "links", "ai", "fun", "points", "locks", "stats", "refresh",
+            "links", "ai", "fun", "points", "locks", "stats", "features", "alerts", "refresh",
             "toggle:welcome", "toggle:antiflood", "toggle:anti_links",
             "bot_permissions", "moderation_info", "roles_list", "roles_info",
             "locks_list", "locks_info", "edit_rules", "show_rules", "add_reply",
             "delete_reply", "ai_toggle", "ai_info", "fun_info", "points_me",
-            "points_top", "points_info", "content_locks",
+            "points_top", "points_info", "content_locks", "owner_alerts_toggle",
+            *(f"feature_toggle:{key}" for key, _label, _default in FEATURE_PANEL_SETTINGS),
             *(f"content_toggle:{key}" for key, _label in CONTENT_LOCK_TYPES),
         }
         self.assertTrue(all(callback.startswith("zina:") for callback in callbacks))

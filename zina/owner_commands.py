@@ -26,6 +26,11 @@ PURGE_PATTERN = r"^\.(?:امسح|مسح)(?:\s+(\d+))?$"
 ACTIVE_MEMBERS_LIMIT_PATTERN = r"^\.ضع عدد المتفاعلين\s+(\d+)$"
 PURGE_DEFAULT_LIMIT_PATTERN = r"^\.ضع عدد المسح\s+(\d+)$"
 
+COMMAND_LIST_ALIASES = {
+    ".الأوامر", "الأوامر", "الاوامر", "اوامر",
+    ".الأوامر المضافة", "الأوامر المضافة", "الاوامر المضافة",
+}
+
 
 pending_normal_replies = {}
 pending_special_replies = {}
@@ -374,7 +379,7 @@ async def delete_custom_alias(message: Message):
     await message.reply("🗑 تم حذف الاختصار." if cur.rowcount else "لم أجد هذا الاختصار.")
 
 
-@router.message(F.text.in_({".الأوامر", "الأوامر", ".الأوامر المضافة", "الأوامر المضافة"}))
+@router.message(F.text.in_(COMMAND_LIST_ALIASES))
 async def list_custom_aliases(message: Message):
     if message.chat.type == "private":
         await message.reply("قائمة الأوامر تظهر داخل المجموعة.")

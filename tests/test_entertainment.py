@@ -1,8 +1,13 @@
 import unittest
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, patch
+
+from aiogram.types import Chat, Message, User
 
 from zina.command_locks import BUILTIN_ALIASES, KNOWN_COMMANDS, normalize_command
 from zina.games import GAME_ALIASES, GAME_PACK, SAFE_ENTERTAINMENT
 from zina.media_commands import FUN_RANKS
+from zina.owner_commands import COMMAND_LIST_ALIASES
 
 
 class EntertainmentCatalogTests(unittest.TestCase):
@@ -34,7 +39,11 @@ class EntertainmentCatalogTests(unittest.TestCase):
 
     def test_command_list_and_custom_alias_commands_are_recognized(self):
         self.assertIn("الأوامر", KNOWN_COMMANDS)
+        self.assertIn("الاوامر", KNOWN_COMMANDS)
+        self.assertIn("اوامر", KNOWN_COMMANDS)
         self.assertIn("الأوامر المضافة", KNOWN_COMMANDS)
+        self.assertIn("الاوامر المضافة", KNOWN_COMMANDS)
+        self.assertTrue({"الأوامر", "الاوامر", "اوامر"}.issubset(COMMAND_LIST_ALIASES))
         self.assertIn("اضف امر", KNOWN_COMMANDS)
 
     def test_safe_entertainment_catalog_is_populated(self):
@@ -46,6 +55,27 @@ class EntertainmentCatalogTests(unittest.TestCase):
         expected = {"دين", "عامة", "المختلف", "العكس", "أمثلة", "الأسرع",
                     "رياضيات", "عواصم", "أعلام", "إنجليزي", "إيموجي"}
         self.assertTrue(expected.issubset(GAME_PACK))
+
+
+class CommandAliasDispatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unaccented_commands_alias_is_normalized_and_dispatched(self):
+        from zina.command_locks import CommandTextMiddleware
+
+        message = Message(
+            message_id=1,
+            date=datetime.now(UTC),
+            chat=Chat(id=-100123, type="supergroup"),
+            from_user=User(id=55, is_bot=False, first_name="Tester"),
+            text="الاوامر",
+        )
+        handler = AsyncMock(side_effect=lambda event, _data: event.text)
+        with (
+            patch("zina.command_locks.execute", new=AsyncMock()),
+            patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[])),
+        ):
+            result = await CommandTextMiddleware()(handler, message, {})
+        self.assertEqual(result, ".الاوامر")
+        handler.assert_awaited_once()
 
 
 if __name__ == "__main__":

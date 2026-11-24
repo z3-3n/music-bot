@@ -7,7 +7,12 @@ from zina.command_locks import normalize_command
 from zina.community import parse_giveaway_payload
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN
-from zina.handlers import contains_link, settings_keyboard, submenu_keyboard
+from zina.handlers import (
+    FEATURE_PANEL_SETTINGS,
+    contains_link,
+    settings_keyboard,
+    submenu_keyboard,
+)
 from zina.owner_commands import (
     CLEARABLE_LISTS,
     NORMAL_REPLY_ADD_PATTERN,
@@ -161,7 +166,7 @@ class ZinaCoreTests(unittest.TestCase):
 
     def test_settings_categories_are_grouped_and_route_to_real_submenus(self):
         keyboard = settings_keyboard((1, 0, 1))
-        category_rows = keyboard.inline_keyboard[:6]
+        category_rows = keyboard.inline_keyboard[:7]
         self.assertTrue(all(len(row) == 2 for row in category_rows))
         self.assertEqual(
             {button.callback_data for row in category_rows for button in row},
@@ -169,6 +174,7 @@ class ZinaCoreTests(unittest.TestCase):
                 "zina:security", "zina:moderation", "zina:roles", "zina:rules",
                 "zina:responses", "zina:welcome", "zina:links", "zina:ai",
                 "zina:fun", "zina:points", "zina:locks", "zina:stats",
+                "zina:features", "zina:alerts",
             },
         )
 
@@ -191,6 +197,34 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertIn("🟠 إيقاف الذكاء الاصطناعي", enabled_labels)
         self.assertIn("🩵 تشغيل الذكاء الاصطناعي", disabled_labels)
         self.assertEqual(sum(label.startswith(("🟠 إيقاف", "🩵 تشغيل")) and "الذكاء الاصطناعي" in label for label in enabled_labels), 1)
+
+    def test_feature_settings_submenu_lists_every_group_toggle_with_correct_state(self):
+        feature_state = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
+        feature_state["member_replies"] = True
+        keyboard = submenu_keyboard("features", (1, 0, 0), feature_state=feature_state)
+        buttons = [button for row in keyboard.inline_keyboard for button in row]
+        callbacks = {
+            button.callback_data
+            for button in buttons
+            if button.callback_data and button.callback_data.startswith("zina:feature_toggle:")
+        }
+        self.assertEqual(
+            callbacks,
+            {f"zina:feature_toggle:{key}" for key, _label, _default in FEATURE_PANEL_SETTINGS},
+        )
+        labels = [button.text for button in buttons]
+        self.assertIn("🟠 إيقاف ردود الأعضاء", labels)
+        self.assertIn("🩵 تشغيل التشويش التلقائي", labels)
+        self.assertIn("🟠 إيقاف الهمسات", labels)
+
+    def test_owner_alerts_submenu_shows_current_state(self):
+        enabled = submenu_keyboard("alerts", (1, 1, 0), alert_enabled=True)
+        disabled = submenu_keyboard("alerts", (1, 1, 0), alert_enabled=False)
+        enabled_labels = [button.text for row in enabled.inline_keyboard for button in row]
+        disabled_labels = [button.text for row in disabled.inline_keyboard for button in row]
+        self.assertIn("🟠 إيقاف تنبيهات المالك", enabled_labels)
+        self.assertIn("🩵 تشغيل تنبيهات المالك", disabled_labels)
+
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")
         try:
