@@ -1,15 +1,14 @@
 import html
-import re
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import aiosqlite
-from aiogram import Router, F
+from aiogram import F, Router
 from aiogram.types import Message
 
 from zina.config import DB_PATH
-from zina.db import one, all_rows
+from zina.db import all_rows, one
 from zina.roles import can_manage_group
 
 router = Router()
@@ -103,7 +102,7 @@ async def daily_reward(m: Message):
     tx_key = f"daily:{m.chat.id}:{m.from_user.id}:{day}"
     try:
         changed = await apply_points(m.chat.id, m.from_user.id, DAILY_REWARD, "المكافأة اليومية", tx_key)
-    except Exception:
+    except aiosqlite.Error:
         await m.answer("تعذر إضافة المكافأة الآن. حاول لاحقاً.")
         raise
     if not changed:

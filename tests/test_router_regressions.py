@@ -1,7 +1,7 @@
 import json
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -10,9 +10,17 @@ from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.types import Chat, ChatPermissions, Message, PhotoSize, Update, User
 
 import zina.handlers as handlers_module
+from zina.command_locks import (
+    CONTENT_LOCK_TYPES,
+    CommandLockMiddleware,
+    CommandTextMiddleware,
+    message_content_types,
+)
 from zina.developer_alerts import (
     OwnerMentionFilter,
     owner_mention_monitor,
+)
+from zina.developer_alerts import (
     router as developer_alerts_router,
 )
 from zina.handlers import (
@@ -22,7 +30,6 @@ from zina.handlers import (
     bot_call_reply,
     edited_message_protection,
     help_command,
-    router as core_router,
     restore_mute_permissions,
     save_mute_permission_snapshot,
     settings_callback,
@@ -32,13 +39,10 @@ from zina.handlers import (
     text_handler,
     zeena_profile_call,
 )
-from zina.rank_commands import record_added_members
-from zina.command_locks import (
-    CONTENT_LOCK_TYPES,
-    CommandLockMiddleware,
-    CommandTextMiddleware,
-    message_content_types,
+from zina.handlers import (
+    router as core_router,
 )
+from zina.rank_commands import record_added_members
 
 
 class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
@@ -294,7 +298,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             ):
                 message = Message(
                     message_id=1,
-                    date=datetime.now(timezone.utc),
+                    date=datetime.now(UTC),
                     chat=Chat(id=-10055, type="supergroup"),
                     from_user=User(id=55, is_bot=False, first_name="Tester"),
                     text=text,
@@ -311,7 +315,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mute_snapshot_restores_preexisting_user_restrictions(self):
         original = ChatPermissions(can_send_messages=False, can_send_photos=False)
-        until_date = datetime.now(timezone.utc) + timedelta(hours=1)
+        until_date = datetime.now(UTC) + timedelta(hours=1)
         bot = SimpleNamespace(
             get_chat_member=AsyncMock(return_value=SimpleNamespace(
                 status="restricted", permissions=original, until_date=until_date,
@@ -437,7 +441,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         key = (-10055, 55)
         with (
             patch.dict("zina.handlers.pending_word_reaction", {key: ("زينا", time.monotonic() + 300)}, clear=True),
-            patch("zina.handlers.power", new=AsyncMock(return_value=0)),
+            patch("zina.handlers._can_manage_word_reactions", new=AsyncMock(return_value=False)),
         ):
             await text_handler(message)
             self.assertNotIn(key, handlers_module.pending_word_reaction)
@@ -447,7 +451,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
         message = Message(
             message_id=1,
-            date=datetime.now(timezone.utc),
+            date=datetime.now(UTC),
             chat=Chat(id=-10055, type="supergroup"),
             from_user=User(id=55, is_bot=False, first_name="Tester"),
             photo=[PhotoSize(file_id="photo", file_unique_id="photo", width=10, height=10)],
@@ -590,9 +594,9 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.developer_alerts._chat_link", return_value="https://t.me/test"),
             patch("zina.developer_alerts._send_owner_dm", new=AsyncMock()) as send_dm,
             patch("zina.developer_alerts._group_alert", new=AsyncMock()) as group_alert,
+            self.assertRaises(SkipHandler),
         ):
-            with self.assertRaises(SkipHandler):
-                await owner_mention_monitor(message)
+            await owner_mention_monitor(message)
         send_dm.assert_awaited_once()
         group_alert.assert_awaited_once()
 
@@ -600,9 +604,11 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         message = self.message("", bot=SimpleNamespace())
         message.from_user = SimpleNamespace(id=1, is_bot=False)
         message.new_chat_members = [SimpleNamespace(id=2, is_bot=False)]
-        with patch("zina.rank_commands.execute", new=AsyncMock()) as execute:
-            with self.assertRaises(SkipHandler):
-                await record_added_members(message)
+        with (
+            patch("zina.rank_commands.execute", new=AsyncMock()) as execute,
+            self.assertRaises(SkipHandler),
+        ):
+            await record_added_members(message)
         execute.assert_awaited_once_with(
             "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
             (-10055, 2, 1),
@@ -618,7 +624,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             update_id=10,
             message=Message(
                 message_id=1,
-                date=datetime.now(timezone.utc),
+                date=datetime.now(UTC),
                 chat=Chat(id=55, type="private"),
                 from_user=User(id=55, is_bot=False, first_name="Tester"),
                 text="/start",

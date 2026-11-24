@@ -1,11 +1,16 @@
-import unittest
-
-from zina.ai_memory import WEEK_SECONDS, MAX_HISTORY_MESSAGES, is_followup_question, build_messages
-from zina.db import SCHEMA
-from zina.extra import AI_QUESTION_PATTERN, _ai_is_enabled, _answer_with_ai
 import sqlite3
+import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+
+from zina.ai_memory import (
+    MAX_HISTORY_MESSAGES,
+    WEEK_SECONDS,
+    build_messages,
+    is_followup_question,
+)
+from zina.db import SCHEMA
+from zina.extra import AI_QUESTION_PATTERN, _ai_is_enabled, _answer_with_ai
 
 
 class AIMemoryTests(unittest.TestCase):

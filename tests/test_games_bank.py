@@ -10,13 +10,16 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.methods import SendMessage
 
 from zina.bank import apply_points_in_transaction, transfer_points_in_transaction
-
 from zina.db import SCHEMA
 from zina.games import (
-    normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES,
-    format_game_prompt, SAFE_ENTERTAINMENT, start_game,
+    GAME_ALIASES,
+    GAME_PACK,
+    SAFE_ENTERTAINMENT,
+    format_game_prompt,
+    is_correct_answer,
+    normalize_answer,
+    start_game,
 )
-
 
 
 class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
@@ -169,7 +172,7 @@ class SharedBankAndGamesTests(unittest.TestCase):
 
 class XOGameTests(unittest.TestCase):
     def test_winner_detection_all_directions(self):
-        from zina.games import xo_winner, XO_COMMAND_PATTERN
+        from zina.games import XO_COMMAND_PATTERN, xo_winner
         self.assertIsNotNone(XO_COMMAND_PATTERN.fullmatch(".اكس او"))
         self.assertIsNotNone(XO_COMMAND_PATTERN.fullmatch("اكس او"))
         self.assertEqual(xo_winner("XXX------"), "X")
@@ -179,6 +182,7 @@ class XOGameTests(unittest.TestCase):
 
     def test_xo_game_table_is_persistent(self):
         import sqlite3
+
         from zina.db import SCHEMA
         db = sqlite3.connect(":memory:")
         try:

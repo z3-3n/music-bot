@@ -1,24 +1,51 @@
-import time, re, html, json, logging
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+import html
+import json
+import logging
+import random
+import re
+import time
 from collections import defaultdict, deque
-from aiogram import Router, F, Bot
-from aiogram.filters import Command
-from aiogram.types import Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatPermissions
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
+from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
-from zina.db import execute, one, all_rows, ensure_group
-from zina.roles import power, can_manage_group, ROLE_POWER, ROLE_NAMES, is_group_creator, BASIC_POWER, can_unlock_command, can_change_group_role
-from zina.config import OWNER_IDS
-from zina.command_locks import CONTENT_LOCK_TYPES, message_content_types
+from aiogram.filters import Command
+from aiogram.types import (
+    CallbackQuery,
+    ChatMemberUpdated,
+    ChatPermissions,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+
 from zina.bank import apply_points
-from zina.reply_templates import render_reply_template
+from zina.command_locks import CONTENT_LOCK_TYPES, message_content_types
+from zina.config import OWNER_IDS
+from zina.db import all_rows, ensure_group, execute, one
 from zina.developer_alerts import notify_group_event
+from zina.developers import is_developer
+from zina.reply_templates import render_reply_template
+from zina.roles import (
+    BASIC_POWER,
+    ROLE_NAMES,
+    ROLE_POWER,
+    can_change_group_role,
+    can_manage_group,
+    can_unlock_command,
+    get_role,
+    is_exempt,
+    is_group_creator,
+    power,
+)
 
 router = Router()
+logger = logging.getLogger(__name__)
 flood = defaultdict(lambda: deque(maxlen=8))
 BOT_CHANNEL_URL = "https://t.me/P3_3g"
-BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.I)
-ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*زينا[.!؟،\s]*$", re.I)
+BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.IGNORECASE)
+ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*زينا[.!؟،\s]*$", re.IGNORECASE)
 
 def get_text(m: Message):
     return (m.text or m.caption or "").strip()
@@ -27,8 +54,17 @@ def after(text, prefix):
     return text[len(prefix):].strip()
 
 
+async def _can_manage_word_reactions(bot, chat_id: int, user_id: int) -> bool:
+    return (
+        user_id in OWNER_IDS
+        or await is_developer(user_id)
+        or await is_group_creator(bot, chat_id, user_id)
+        or await is_exempt(chat_id, user_id)
+    )
+
+
 def contains_link(text: str, entities=None) -> bool:
-    if re.search(r"(https?://|(?:t|telegram)\.me/|www\.)", text or "", re.I):
+    if re.search(r"(https?://|(?:t|telegram)\.me/|www\.)", text or "", re.IGNORECASE):
         return True
     for entity in entities or ():
         entity_type = getattr(entity.type, "value", entity.type)
@@ -59,7 +95,7 @@ def _permission_expiry_timestamp(value):
         return None
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
+            value = value.replace(tzinfo=UTC)
         return value.timestamp()
     return float(value)
 
@@ -108,9 +144,9 @@ async def restore_mute_permissions(bot, chat_id: int, user_id: int):
             try:
                 permissions = ChatPermissions(**json.loads(snapshot[0]))
                 if until_timestamp is not None:
-                    restore_until = datetime.fromtimestamp(until_timestamp, timezone.utc)
+                    restore_until = datetime.fromtimestamp(until_timestamp, UTC)
             except (TypeError, ValueError, json.JSONDecodeError):
-                logging.exception("Invalid saved mute permission snapshot for %s in %s", user_id, chat_id)
+                logger.exception("Invalid saved mute permission snapshot for %s in %s", user_id, chat_id)
     kwargs = {"chat_id": chat_id, "user_id": user_id, "permissions": permissions}
     if restore_until is not None:
         kwargs["until_date"] = restore_until
@@ -205,7 +241,7 @@ async def bot_call_reply(m: Message):
 async def help_command(m: Message):
     await m.answer(
         "🖤 <b>قائمة أوامر زينا | ZEENA</b>\n\n"
-        "<b>الأساسيات:</b> /start ، /help ، /id ، /settings ، /panel ، /stats ، /shortcuts\n"
+        "<b>الأساسيات:</b> /start ، /help ، /id ، /settings ، /panel ، /stats ، /shortcuts ، ا أو ايدي لبطاقة الآيدي\n"
         "<b>المطورون:</b> /dev أو لوحة المطورين (لأعضاء فريق ZEENA فقط وفي الخاص).\n"
         "<b>الإدارة:</b> حظر ، فك حظر ، طرد ، كتم ، فك كتم ، تحذير ، مسح ، تثبيت\n"
         "<b>الحماية:</b> ترحيب تشغيل/ايقاف ، منع الروابط تشغيل/ايقاف ، منع التكرار تشغيل/ايقاف\n"
@@ -213,15 +249,16 @@ async def help_command(m: Message):
         "<b>القوانين والردود:</b> قوانين ، اضف قوانين النص ، اضف رد الكلمة = الرد ، حذف رد الكلمة\n"
         "<b>الرتب:</b> بالرد على العضو: رفع اسم الرتبة / تنزيل اسم الرتبة\n"
         "<b>قفل الأوامر:</b> قفل امر ثم أرسل اسم الأمر واختر الرتبة، وفتح امر ثم أرسل اسم الأمر\n"
-        "<b>الترفيه:</b> نكتة ، حقيقة ، تحدي ، لغز ، تصويت السؤال | خيار 1 | خيار 2\n"
-        "<b>النقاط والبنك:</b> نقاطي ، سمعتي ، رصيدي ، كشف حساب ، سجل البنك ، متصدرين البنك ، تحويل (بالرد) ، مكافأتي ، اضف نقاط ، خصم نقاط\n"        "<b>الألعاب:</b> الألعاب ، لغز ، رياضيات ، عواصم ، أعلام ، إنجليزي ، إيموجي ، دين ، عامة ، كلمات ، حروف ، المختلف ، العكس ، أمثلة ، الأسرع ، ترتيب ، تفكيك ، كتابة ، اسألني\n"
-        "<b>المجتمع:</b> بالرد على العضو: همس نص الرسالة ، مسابقة السؤال | الصحيح | خطأ 1 | خطأ 2 ، سحب الجائزة | الدقائق | عدد الفائزين\n"
-        "<b>أوامر المالك الأساسي:</b> اضف رد مميز الكلمة = الرد، مسح رد مميز الكلمة، الردود المميزة.\n"
+        "<b>الترفيه:</b> نكتة ، حقيقة ، تحدي ، لغز ، تصويت السؤال ثم الخيارات في أسطر منفصلة، ومسابقات الأسئلة\n"
+        "<b>النقاط والبنك:</b> نقاطي ، سمعتي ، رصيدي ، كشف حساب ، سجل البنك ، متصدرين البنك ، تحويل (بالرد) ، مكافأتي ، اضف نقاط ، خصم نقاط\n"
+        "<b>الألعاب:</b> الألعاب ، لغز ، رياضيات ، عواصم ، أعلام ، إنجليزي ، إيموجي ، دين ، عامة ، كلمات ، حروف ، المختلف ، العكس ، أمثلة ، الأسرع ، ترتيب ، تفكيك ، كتابة ، اسألني\n"
+        "<b>المجتمع:</b> بالرد: اهمس/همسه/همس/ه لواجهة الهمس، اهمسلي لهمسة عشوائية، صيح لتنبيه العضو؛ تفعيل/تعطيل اهمس للمدير وما فوق. المسابقات والسحوبات مستمرة.\n"
+        "<b>الردود:</b> اضف رد ثم الاسم ثم النص/الوسائط، الردود؛ اضف ردي ثم كلمة النداء، إعدادات ردي، ردود الاعضاء. للمميز: اضف رد مميز ثم الكلمة والردود واضغط أزرار إضافة/تم، الردود المميزة.\n"
         "<b>الصوتيات:</b> الصوتيات ، اضف صوت الاسم ثم أرسل الملف، مسح صوت الاسم، مسح الصوتيات (للمالك الأساسي وما فوق)\n"
         "<b>التسلية:</b> رتب التسلية ، تفعيل رتب التسلية ، تعطيل رتب التسلية\n"
         "<b>الرسائل الخاصة:</b> أرسل خاص @username أو الآيدي ثم نص الرسالة (للمدير وما فوق)\n"
         "<b>الذكاء:</b> سؤال+ اكتب سؤالك وواصل الاستفسار في نفس المحادثة لمدة 7 أيام ، تشغيل الذكاء ، ايقاف الذكاء (للمالك وما فوق)\n"
-        "<b>أوامر إضافية:</b> اضف امر لإنشاء اسم بديل، ضع تفاعل الكلمة لضبط تفاعل تلقائي، الاختصارات لعرض الاختصارات.\n\n"
+        "<b>أوامر إضافية:</b> قفل امر ثم اختر الرتبة من الأزرار، ضع تفاعل الكلمة (لصاحب المجموعة والمطورين)، تفعيل/تعطيل الايدي بالصورة، تفعيل/تعطيل التشويش، والاختصارات. كل رسالة فيها بوت تتفاعل ❤️.\n\n"
         "ملاحظة: الموسيقى داخل المكالمات تحتاج مكوّناً صوتياً منفصلاً، وليست مفعّلة في نسخة Bot API الحالية."
     )
 
@@ -260,22 +297,48 @@ pending_lock_role = {}
 pending_custom_command = {}
 pending_word_reaction = {}
 
+def _command_lock_keyboard(user_id, session_token):
+    roles = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء"]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text=f"{index + 1}. {role}",
+                callback_data=f"lockrole:{user_id}:{session_token}:{index}",
+            )
+            for index, role in enumerate(roles[row:row + 2], start=row)
+        ]
+        for row in range(0, len(roles), 2)
+    ])
+
+
 def settings_keyboard(cfg):
     def state(label, value):
         return f"{'🟠 إيقاف' if value else '🩵 تشغيل'} {label}"
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🛡️ إعدادات الحماية",callback_data="zina:security")],
-        [InlineKeyboardButton(text="👮 إعدادات الإدارة",callback_data="zina:moderation")],
-        [InlineKeyboardButton(text="👑 إعدادات الرتب",callback_data="zina:roles")],
-        [InlineKeyboardButton(text="📜 إعدادات القوانين",callback_data="zina:rules")],
-        [InlineKeyboardButton(text="💬 إعدادات الردود",callback_data="zina:responses")],
-        [InlineKeyboardButton(text="👋 إعدادات الترحيب",callback_data="zina:welcome")],
-        [InlineKeyboardButton(text="🔗 إعدادات الروابط",callback_data="zina:links")],
-        [InlineKeyboardButton(text="🤖 إعدادات الذكاء الاصطناعي",callback_data="zina:ai")],
-        [InlineKeyboardButton(text="🎮 إعدادات الترفيه",callback_data="zina:fun")],
-        [InlineKeyboardButton(text="⭐ إعدادات النقاط",callback_data="zina:points")],
-        [InlineKeyboardButton(text="🔒 إعدادات قفل الأوامر",callback_data="zina:locks")],
-        [InlineKeyboardButton(text="📊 إعدادات الإحصائيات",callback_data="zina:stats")],
+        [
+            InlineKeyboardButton(text="🛡️ الحماية", callback_data="zina:security"),
+            InlineKeyboardButton(text="👮 الإدارة", callback_data="zina:moderation"),
+        ],
+        [
+            InlineKeyboardButton(text="👑 الرتب", callback_data="zina:roles"),
+            InlineKeyboardButton(text="📜 القوانين", callback_data="zina:rules"),
+        ],
+        [
+            InlineKeyboardButton(text="💬 الردود", callback_data="zina:responses"),
+            InlineKeyboardButton(text="👋 الترحيب", callback_data="zina:welcome"),
+        ],
+        [
+            InlineKeyboardButton(text="🔗 الروابط", callback_data="zina:links"),
+            InlineKeyboardButton(text="🤖 الذكاء الاصطناعي", callback_data="zina:ai"),
+        ],
+        [
+            InlineKeyboardButton(text="🎮 الترفيه", callback_data="zina:fun"),
+            InlineKeyboardButton(text="⭐ النقاط", callback_data="zina:points"),
+        ],
+        [
+            InlineKeyboardButton(text="🔒 قفل الأوامر", callback_data="zina:locks"),
+            InlineKeyboardButton(text="📊 الإحصائيات", callback_data="zina:stats"),
+        ],
         [InlineKeyboardButton(text=state("الترحيب",cfg[0]),callback_data="zina:toggle:welcome")],
         [InlineKeyboardButton(text=state("منع التكرار",cfg[1]),callback_data="zina:toggle:antiflood")],
         [InlineKeyboardButton(text=state("منع الروابط",cfg[2]),callback_data="zina:toggle:anti_links")],
@@ -371,6 +434,52 @@ async def stats_command(m: Message):
         f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\n"
         f"الرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {pts[0]}"
     )
+
+
+@router.callback_query(F.data.startswith("lockrole:"))
+async def command_lock_role_callback(q: CallbackQuery):
+    try:
+        _, owner_id, session_token, index_text = (q.data or "").split(":", 3)
+        owner_id, index = int(owner_id), int(index_text)
+    except (ValueError, AttributeError):
+        await q.answer("زر الرتبة غير صالح.", show_alert=True)
+        return
+    if not q.message or q.message.chat.type == "private" or q.from_user.id != owner_id:
+        await q.answer("هذه لوحة قفل الأوامر ليست لك.", show_alert=True)
+        return
+    key = (q.message.chat.id, owner_id)
+    pending = pending_lock_role.get(key)
+    if not pending:
+        await q.answer("انتهت مهلة اختيار الرتبة. أعد أمر قفل امر.", show_alert=True)
+        return
+    command_name, expires_at, current_token = pending
+    if session_token != current_token:
+        await q.answer("هذه لوحة قديمة. استخدم آخر لوحة لقفل الأمر.", show_alert=True)
+        return
+    if time.monotonic() > expires_at:
+        pending_lock_role.pop(key, None)
+        await q.answer("انتهت مهلة اختيار الرتبة. أعد أمر قفل امر.", show_alert=True)
+        return
+    roles = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء"]
+    if not 0 <= index < len(roles):
+        await q.answer("اختر رتبة من القائمة.", show_alert=True)
+        return
+    role_name = roles[index]
+    actor_power = await power(q.bot, q.message.chat.id, owner_id)
+    if actor_power < ROLE_POWER[role_name]:
+        await q.answer("لا يمكنك تخصيص الأمر لرتبة أعلى من رتبتك.", show_alert=True)
+        return
+    await execute(
+        "INSERT INTO command_locks(chat_id,command,min_role,updated_by) VALUES(?,?,?,?) "
+        "ON CONFLICT(chat_id,command) DO UPDATE SET min_role=excluded.min_role,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+        (q.message.chat.id, command_name, role_name, owner_id),
+    )
+    pending_lock_role.pop(key, None)
+    await q.message.edit_text(
+        f"🔒 تم قفل الأمر <b>{html.escape(command_name)}</b> للرتبة "
+        f"<b>{html.escape(role_name)}</b> وما فوق."
+    )
+    await q.answer("تم حفظ الرتبة المطلوبة.")
 
 
 @router.callback_query(F.data.startswith("zina:"))
@@ -644,7 +753,7 @@ async def edited_message_protection(m: Message):
     try:
         await m.delete()
     except TelegramAPIError:
-        logging.info("Could not delete edited message with locked content in chat %s", m.chat.id)
+        logger.info("Could not delete edited message with locked content in chat %s", m.chat.id)
     await notify_group_event(
         m.bot, m.chat, m.from_user, None, "مخالفة قفل المحتوى بعد تعديل رسالة",
         "تم رصد محتوى محظور في تعديل رسالة.",
@@ -681,8 +790,8 @@ async def welcome(m: Message):
                 await m.answer_photo(photo.file_id, caption=caption)
             else:
                 await m.answer(caption)
-        except Exception:
-            logging.exception("Welcome profile photo lookup failed for user %s", u.id)
+        except TelegramAPIError:
+            logger.exception("Welcome profile photo lookup failed for user %s", u.id)
             await m.answer(caption)
 
 
@@ -712,11 +821,11 @@ async def video_chat_invited_notice(m: Message):
         await m.answer("📣 تمت دعوة " + "، ".join(mentions) + " إلى المحادثة الصوتية. ننتظركم!")
 
 
-TAG_ALL_PATTERN = re.compile(r"^\.(?:تاك للكل|@all)(?:\s+(.*))?$", re.I | re.S)
+TAG_ALL_PATTERN = re.compile(r"^\.(?:تاك للكل|@all)(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
 TAG_CALL_PATTERN = re.compile(r"^\.نداء$")
 TAG_ROLE_PATTERN = re.compile(
     r"^\.تاك لل(مشرفين|مالكين|اساسيين|الاساسيين|الأساسيين|منشئين|المنشئين|مدراء|المدراء|ادمنية|الادمنية|مميزين|مستثنين|مالكين الأساسيين|مالكين الاساسيين|مطورين|مطورين الثانويين)(?:\s+(.*))?$",
-    re.S,
+    re.DOTALL,
 )
 
 
@@ -798,6 +907,29 @@ async def tag_specific_role(m: Message):
     await _send_member_tags(m, ids, extra_text, "تاك للمشرفين" if label == "مشرفين" else f"تاك لـ{label}")
 
 
+async def _send_filter_response(message: Message, row):
+    answer, content_type, media_file_id, caption = row
+    if content_type == "text" or not content_type:
+        rendered = await render_reply_template(message.bot, message.chat.id, message.from_user, answer or "")
+        await message.reply(rendered)
+        return
+    method = {
+        "photo": message.reply_photo, "video": message.reply_video,
+        "video_note": message.reply_video_note, "animation": message.reply_animation,
+        "document": message.reply_document, "audio": message.reply_audio,
+        "voice": message.reply_voice, "sticker": message.reply_sticker,
+    }.get(content_type)
+    if not method or not media_file_id:
+        await message.reply("نوع الرد المحفوظ غير مدعوم.")
+        return
+    kwargs = {}
+    if caption and content_type not in ("sticker", "video_note"):
+        kwargs["caption"] = await render_reply_template(
+            message.bot, message.chat.id, message.from_user, caption
+        )
+    await method(media_file_id, **kwargs)
+
+
 @router.message(F.text | F.caption)
 async def text_handler(m: Message):
     if not m.from_user or m.from_user.is_bot:
@@ -808,7 +940,7 @@ async def text_handler(m: Message):
 
     lock_state = pending_lock_role.get((chat_id, uid))
     if lock_state:
-        command_name, expires_at = lock_state
+        command_name, expires_at = lock_state[:2]
         if time.monotonic() > expires_at:
             pending_lock_role.pop((chat_id, uid), None)
             await m.reply("انتهت مهلة اختيار الرتبة. أعد أمر قفل امر.")
@@ -872,6 +1004,10 @@ async def text_handler(m: Message):
 
     reaction_state = pending_word_reaction.get((chat_id, uid))
     if reaction_state:
+        if not await _can_manage_word_reactions(m.bot, chat_id, uid):
+            pending_word_reaction.pop((chat_id, uid), None)
+            await m.reply("إعداد تفاعلات الكلمات لصاحب المجموعة والمطورين فقط.")
+            return
         keyword, expires_at = reaction_state
         if time.monotonic() > expires_at:
             pending_word_reaction.pop((chat_id, uid), None)
@@ -931,7 +1067,7 @@ async def text_handler(m: Message):
                 pending_panel_input[(chat_id,uid)]=("add_reply", time.monotonic() + 300)
                 await m.reply("يجب كتابة الكلمة والرد.")
                 return
-            await execute("INSERT INTO filters(chat_id,keyword,answer) VALUES(?,?,?) ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer",(chat_id,key.lower(),answer))
+            await execute("INSERT INTO filters(chat_id,keyword,answer,content_type) VALUES(?,?,?,'text') ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,content_type='text',media_file_id=NULL,caption=''",(chat_id,key.lower(),answer))
             await m.reply("✅ تم حفظ الرد لهذه المجموعة.")
             return
         if pending_action=="delete_reply":
@@ -942,31 +1078,36 @@ async def text_handler(m: Message):
     if m.chat.type != "private":
         await ensure_group(chat_id)
         cfg = await one("SELECT antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
-        if cfg and cfg[0]:
+        if cfg and cfg[0] and not await is_exempt(chat_id, uid):
             q = flood[(chat_id,uid)]
             q.append(time.monotonic())
             if len(q) >= 6 and q[-1]-q[0] < 5:
                 try:
                     await m.delete()
-                except Exception:
-                    pass
+                except TelegramAPIError:
+                    logger.debug("Could not delete flood message %s", m.message_id, exc_info=True)
                 await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة منع التكرار", "تم حذف رسالة بسبب الإرسال المتكرر.")
                 return
-        if cfg and cfg[1] and contains_link(text, m.entities or m.caption_entities):
-            if not await can_manage_group(m.bot, chat_id, uid):
+        if (
+            cfg and cfg[1] and contains_link(text, m.entities or m.caption_entities)
+            and not await can_manage_group(m.bot, chat_id, uid)
+        ):
                 try:
                     await m.delete()
-                except Exception:
-                    pass
+                except TelegramAPIError:
+                    logger.debug("Could not delete link message %s", m.message_id, exc_info=True)
                 await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة نشر روابط", "تم حذف رسالة تحتوي رابطاً ممنوعاً.")
                 return
         await execute("INSERT OR IGNORE INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES(?,?,?,?)", (chat_id,"زينا","❤️",0))
         selected_emoji = "🖤"
         reaction_rows = await all_rows("SELECT keyword,emoji FROM word_reactions WHERE chat_id=?", (chat_id,))
-        for keyword, emoji in reaction_rows:
-            if keyword and keyword.casefold() in text.casefold():
-                selected_emoji = emoji
-                break
+        if "بوت" in text.casefold():
+            selected_emoji = "❤️"
+        else:
+            for keyword, emoji in reaction_rows:
+                if keyword and keyword.casefold() in text.casefold():
+                    selected_emoji = emoji
+                    break
         try:
             await m.bot.set_message_reaction(
                 chat_id=chat_id,
@@ -974,7 +1115,7 @@ async def text_handler(m: Message):
                 reaction=[{"type": "emoji", "emoji": selected_emoji}],
             )
         except TelegramAPIError:
-            logging.info("Reaction %s is not available in chat %s", selected_emoji, chat_id)
+            logger.info("Reaction %s is not available in chat %s", selected_emoji, chat_id)
         await execute("INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1", (chat_id,uid))
         await apply_points(chat_id, uid, 1, "مشاركة برسالة", f"message:{chat_id}:{m.message_id}")
 
@@ -986,12 +1127,12 @@ async def text_handler(m: Message):
         if not command_name or len(command_name) > 80:
             await m.reply("اكتب: قفل امر ثم اسم الأمر الذي تريد تخصيصه.")
             return
-        pending_lock_role[(chat_id, uid)] = (command_name, time.monotonic() + 300)
+        session_token = str(time.monotonic_ns())
+        pending_lock_role[(chat_id, uid)] = (command_name, time.monotonic() + 300, session_token)
         await m.reply(
-            f"• حسناً عزيزي، اختر نوع الرتبه للأمر ({html.escape(command_name)}):\n\n"
-            "1- مالك المجموعة\n2- مالك اساسي\n3- مالك\n4- منشئ\n"
-            "5- مدير\n6- ادمن\n7- مميز\n8- استثناء\n\n"
-            "سيتم السماح للرتبة المختارة وما فوقها فقط. أرسل رقم الرتبة."
+            f"اختر الحد الأدنى لرتبة تنفيذ الأمر <b>{html.escape(command_name)}</b>. "
+            "الرتبة المختارة وما فوقها فقط تستطيع استخدامه.",
+            reply_markup=_command_lock_keyboard(uid, session_token),
         )
         return
 
@@ -1031,8 +1172,8 @@ async def text_handler(m: Message):
         return
 
     if text.startswith(".ضع تفاعل "):
-        if not m.from_user or await power(m.bot, chat_id, uid) < BASIC_POWER:
-            await m.reply("إعداد التفاعلات متاح لمالك المجموعة والأساسي وما فوق.")
+        if not m.from_user or not await _can_manage_word_reactions(m.bot, chat_id, uid):
+            await m.reply("إعداد تفاعلات الكلمات لصاحب المجموعة والمطورين فقط.")
             return
         keyword = after(text, ".ضع تفاعل").strip()
         if not keyword or len(keyword) > 50:
@@ -1042,7 +1183,7 @@ async def text_handler(m: Message):
         await m.reply(f"أرسل الإيموجي المتاح الذي تريد وضعه كتفاعل للكلمة «{html.escape(keyword)}».")
         return
 
-    if text.startswith(".رفع ") or text.startswith(".تنزيل "):
+    if text.startswith((".رفع ", ".تنزيل ")):
         if not await require_admin(m):
             return
         target = await target_reply(m)
@@ -1062,9 +1203,24 @@ async def text_handler(m: Message):
         actor_power = await power(m.bot, chat_id, uid)
         target_power = await power(m.bot, chat_id, target.id)
         actor_is_creator = await is_group_creator(m.bot, chat_id, uid)
+        actor_role = await get_role(chat_id, uid)
+        if actor_role == "استثناء" and role_name != "استثناء":
+            await m.reply("الاستثناء يتجاوز قيود الأوامر، لكنه لا يمنح صلاحية إدارة رتب الأعضاء.")
+            return
         target_role = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, target.id))
         target_is_basic = bool(target_role and target_role[0] in ("اساسي", "أساسي"))
-        if not can_change_group_role(
+        if role_name == "استثناء":
+            actor_role = await get_role(chat_id, uid)
+            can_manage_exemptions = actor_is_creator or actor_role in (
+                "اساسي", "أساسي", "مالك اساسي", "مالك أساسي"
+            )
+            if not can_manage_exemptions:
+                await m.reply("رفع أو تنزيل الاستثناء محصور بمالك المجموعة أو رتبة أساسي/مالك أساسي.")
+                return
+            if not raising and (not target_role or target_role[0] != "استثناء"):
+                await m.reply("هذا العضو ليس مستثنى حالياً.")
+                return
+        elif not can_change_group_role(
             actor_power, target_power, role_name,
             actor_is_group_creator=actor_is_creator,
             target_is_basic=target_is_basic,
@@ -1121,7 +1277,7 @@ async def text_handler(m: Message):
                         await notify_group_event(m.bot, m.chat, m.from_user, m.reply_to_message.from_user, "تثبيت رسالة")
                 except TelegramAPIError as error:
                     await m.reply("تعذر تنفيذ الإجراء. تحقق من صلاحيات زينا.")
-                    logging.warning("Telegram message action failed: %s", error)
+                    logger.warning("Telegram message action failed: %s", error)
                 return
             if not target:
                 await m.reply("استخدم الأمر بالرد على رسالة العضو.")
@@ -1172,7 +1328,7 @@ async def text_handler(m: Message):
                                     (chat_id, target.id),
                                 )
                             except Exception:
-                                logging.exception("Could not discard failed mute snapshot for %s", target.id)
+                                logger.exception("Could not discard failed mute snapshot for %s", target.id)
                         raise
                 elif action == "unmute":
                     await restore_mute_permissions(m.bot, chat_id, target.id)
@@ -1200,7 +1356,7 @@ async def text_handler(m: Message):
                     await m.reply("تم تنفيذ الأمر بنجاح.")
             except TelegramAPIError as e:
                 await m.reply("تعذر تنفيذ الأمر. تأكد أن زينا مشرف ولديه الصلاحية المطلوبة.")
-                logging.warning("Telegram moderation error: %s", e)
+                logger.warning("Telegram moderation error: %s", e)
             return
 
     toggles = (".ترحيب ", ".منع الروابط ", ".منع التكرار ")
@@ -1250,7 +1406,7 @@ async def text_handler(m: Message):
         if not key or not answer:
             await m.reply("اكتب الكلمة والرد.")
             return
-        await execute("INSERT INTO filters(chat_id,keyword,answer) VALUES(?,?,?) ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer", (chat_id,key.lower(),answer))
+        await execute("INSERT INTO filters(chat_id,keyword,answer,content_type) VALUES(?,?,?,'text') ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,content_type='text',media_file_id=NULL,caption=''", (chat_id,key.lower(),answer))
         await m.reply("تم حفظ الرد.")
         return
     if text.startswith(".حذف رد "):
@@ -1268,20 +1424,44 @@ async def text_handler(m: Message):
             rendered = await render_reply_template(m.bot, chat_id, m.from_user, markdown_row[0], markdown=True)
             await m.reply(rendered)
             return
-        row = await one("SELECT answer FROM filters WHERE chat_id=? AND keyword=?", (chat_id,text.lower()))
+        row = await one(
+            "SELECT answer,content_type,media_file_id,caption FROM filters WHERE chat_id=? AND keyword=?",
+            (chat_id, text.lower()),
+        )
         if row:
-            rendered = await render_reply_template(m.bot, chat_id, m.from_user, row[0])
-            await m.reply(rendered)
+            await _send_filter_response(m, row)
             return
         special_rows = await all_rows(
-            "SELECT keyword,answer FROM special_replies WHERE chat_id=? ORDER BY LENGTH(keyword) DESC",
+            "SELECT keyword,answer,responses_per_trigger FROM special_replies "
+            "WHERE chat_id=? ORDER BY LENGTH(keyword) DESC",
             (chat_id,),
         )
         lowered = text.casefold()
-        for keyword, answer in special_rows:
+        for keyword, answer, response_count in special_rows:
             if keyword and keyword.casefold() in lowered:
-                rendered = await render_reply_template(m.bot, chat_id, m.from_user, answer)
-                await m.reply(rendered)
+                try:
+                    payload = json.loads(answer)
+                except (TypeError, ValueError):
+                    payload = None
+                if isinstance(payload, dict) and isinstance(payload.get("__zeena_special_v1"), list):
+                    items = payload["__zeena_special_v1"]
+                else:
+                    items = [{"content_type": "text", "answer": answer, "media_file_id": None, "caption": ""}]
+                if not items:
+                    return
+                count = max(1, min(int(response_count or 1), len(items)))
+                selected = random.sample(items, count)
+                for item in selected:
+                    if item.get("content_type") == "text":
+                        rendered = await render_reply_template(
+                            m.bot, chat_id, m.from_user, item.get("answer", "")
+                        )
+                        await m.reply(rendered)
+                    else:
+                        await _send_filter_response(m, (
+                            item.get("answer", ""), item.get("content_type"),
+                            item.get("media_file_id"), item.get("caption", ""),
+                        ))
                 return
 
 @router.my_chat_member()

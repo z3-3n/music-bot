@@ -1,21 +1,28 @@
 import html
 import json
 import logging
+import re
 
+import aiosqlite
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, PollAnswer
 
-from zina.db import execute, one, all_rows
-from zina.roles import power, ROLE_POWER
+from zina.db import all_rows, execute, one
+from zina.roles import ROLE_POWER, power
 
 router = Router()
+logger = logging.getLogger(__name__)
 
 
 def _parse_options(payload: str, minimum: int):
-    parts = [part.strip() for part in payload.split("|")]
+    if "|" in payload:
+        parts = [part.strip() for part in payload.split("|")]
+    else:
+        parts = [part.strip() for part in (payload or "").splitlines() if part.strip()]
+        parts = [re.sub(r"^\s*[0-9٠-٩]+\s*[.)،:\-]\s*", "", part).strip() for part in parts]
     if len(parts) < minimum + 1 or not parts[0]:
-        raise ValueError("أدخل السؤال والخيارات المطلوبة مفصولة بالرمز |.")
+        raise ValueError("اكتب السؤال في السطر الأول، ثم كل خيار في سطر مستقل مرقّم.")
     question = parts[0]
     options = parts[1:]
     if len(options) > 10 or any(not option for option in options):
@@ -84,8 +91,8 @@ async def _publish_poll(message: Message, question: str, options: list[str], pol
                 message.from_user.id if message.from_user else None,
             ),
         )
-    except Exception:
-        logging.exception("Could not persist poll metadata for poll %s", sent.poll.id)
+    except aiosqlite.Error:
+        logger.exception("Could not persist poll metadata for poll %s", sent.poll.id)
         # Do not leave an untracked poll open: close it if Telegram still allows it.
         try:
             await message.bot.stop_poll(
@@ -93,30 +100,32 @@ async def _publish_poll(message: Message, question: str, options: list[str], pol
                 message_id=sent.message_id,
             )
         except TelegramAPIError:
-            logging.exception("Could not close untracked poll %s", sent.poll.id)
+            logger.exception("Could not close untracked poll %s", sent.poll.id)
         await message.reply(
             "أُرسل التصويت لكن تعذر حفظ بياناته؛ أوقفته زينا احتياطياً. "
             "أعد المحاولة بعد التأكد من اتصال قاعدة البيانات."
         )
 
 
-@router.message(F.text.startswith(".تصويت "))
+@router.message(F.text.regexp(r"^\.تصويت(?:\s|$)"))
 async def create_poll(message: Message):
+    payload = message.text[len(".تصويت"):].strip()
     try:
-        question, options = parse_poll_payload(message.text[len(".تصويت "):].strip())
+        question, options = parse_poll_payload(payload)
     except ValueError as error:
-        await message.reply(f"{error}\nالصيغة: تصويت السؤال | خيار 1 | خيار 2")
+        await message.reply(f"{error}\nالصيغة:\n.تصويت\nالسؤال\nالخيار 1\nالخيار 2")
         return
     await _publish_poll(message, question, options, "regular")
 
 
-@router.message(F.text.startswith(".مسابقة "))
+@router.message(F.text.regexp(r"^\.مسابقة(?:\s|$)"))
 async def create_quiz(message: Message):
+    payload = message.text[len(".مسابقة"):].strip()
     try:
-        question, options = parse_quiz_payload(message.text[len(".مسابقة "):].strip())
+        question, options = parse_quiz_payload(payload)
     except ValueError as error:
         await message.reply(
-            f"{error}\nالصيغة: مسابقة السؤال | الإجابة الصحيحة | خيار خاطئ 1 | خيار خاطئ 2"
+            f"{error}\nالصيغة:\n.مسابقة\nالسؤال\nالإجابة الصحيحة\nخيار خاطئ 1\nخيار خاطئ 2"
         )
         return
     await _publish_poll(message, question, options, "quiz")

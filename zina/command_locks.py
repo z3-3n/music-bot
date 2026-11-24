@@ -5,23 +5,16 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 
 from zina.db import all_rows, execute
-from zina.roles import can_manage_group, power, ROLE_POWER
+from zina.roles import ROLE_POWER, can_manage_group, power
+
+logger = logging.getLogger(__name__)
 
 CONTENT_LOCK_TYPES = (
-    ("forwards", "التوجيه"),
-    ("photos", "الصور"),
-    ("videos", "الفيديو"),
-    ("audios", "الصوتيات"),
-    ("voice", "البصمات"),
-    ("video_notes", "رسائل الفيديو الدائرية"),
-    ("stickers", "الملصقات"),
-    ("animations", "المتحركة"),
-    ("documents", "الملفات"),
-    ("contacts", "جهات الاتصال"),
-    ("mentions", "المنشن"),
-    ("locations", "المواقع"),
-    ("games", "الألعاب"),
-    ("polls", "التصويتات"),
+    ("forwards", "التوجيه"), ("photos", "الصور"), ("videos", "الفيديو"),
+    ("audios", "الصوتيات"), ("voice", "البصمات"), ("video_notes", "رسائل الفيديو الدائرية"),
+    ("stickers", "الملصقات"), ("animations", "المتحركة"), ("documents", "الملفات"),
+    ("contacts", "جهات الاتصال"), ("mentions", "المنشن"), ("locations", "المواقع"),
+    ("games", "الألعاب"), ("polls", "التصويتات"),
 )
 
 
@@ -31,17 +24,9 @@ def message_content_types(message: Message) -> set[str]:
     if getattr(message, "forward_origin", None) or getattr(message, "forward_date", None):
         found.add("forwards")
     fields = {
-        "photos": "photo",
-        "videos": "video",
-        "audios": "audio",
-        "voice": "voice",
-        "video_notes": "video_note",
-        "stickers": "sticker",
-        "animations": "animation",
-        "documents": "document",
-        "contacts": "contact",
-        "games": "game",
-        "polls": "poll",
+        "photos": "photo", "videos": "video", "audios": "audio", "voice": "voice",
+        "video_notes": "video_note", "stickers": "sticker", "animations": "animation",
+        "documents": "document", "contacts": "contact", "games": "game", "polls": "poll",
     }
     for content_type, field in fields.items():
         if getattr(message, field, None):
@@ -66,9 +51,9 @@ KNOWN_COMMANDS = (
     "نقاطي", "سمعتي", "المتصدرين", "رصيدي", "البنك", "حسابي", "كشف حساب", "سجل البنك", "متصدرين البنك", "تحويل", "مكافأتي", "اضف نقاط", "خصم نقاط", "نكتة", "حقيقة",
     "تحدي", "روليت", "أحكام", "عقاب", "كت تويت", "زووم", "الألعاب", "العاب", "قائمة الألعاب", "بات", "لغز", "حزورة", "رياضيات", "عواصم", "أعلام", "إنجليزي", "ايموجي", "إيموجي", "دين", "عامة", "أسئلة", "اسئلة", "سؤال", "خمن", "معاني", "كلمات", "حروف", "المختلف", "العكس", "أمثلة", "الأسرع", "ترتيب", "تفكيك", "كتابة", "اسألني", "تصويت", "موسيقى",
     "أرسل خاص", "ارسل خاص", "اضف صوت", "مسح صوت", "مسح الصوتيات", "الصوتيات",
-    "رتب التسلية", "تفعيل رتب التسلية", "تعطيل رتب التسلية", "تفعيل الانذارات", "تعطيل الانذارات", "لوحة المطورين", "فريق زينا", "فريق المطورين", "رتبتي المطور", "صلاحياتي كمطور", "تعيين مطور", "سحب رتبة مطور", "سجل المطورين", "إحصائيات زينا", "احصائيات زينا", "فحص زينا", "جهاتي", "الاختصارات", "المتفاعلين", "ايدي",
-    "اضف رد مميز", "مسح رد مميز", "الردود المميزة", "مسح امر", "الأوامر المضافة",
-    "همس", "همسة", "اهمس", "اهمسلي", "ه", "مسابقة", "سحب", "السحوبات", "الغاء السحب", "الأساسيين", "الأساسي", "المالكين الأساسيين",
+    "رتب التسلية", "تفعيل رتب التسلية", "تعطيل رتب التسلية", "تفعيل الانذارات", "تعطيل الانذارات", "لوحة المطورين", "فريق زينا", "فريق المطورين", "رتبتي المطور", "صلاحياتي كمطور", "تعيين مطور", "سحب رتبة مطور", "سجل المطورين", "إحصائيات زينا", "احصائيات زينا", "فحص زينا", "جهاتي", "الاختصارات", "المتفاعلين", "معرف ايموجي", "ايدي",
+    "اضف رد مميز", "مسح رد مميز", "الردود المميزة", "مسح امر", "الأوامر", "الأوامر المضافة",
+    "همس", "همسة", "همسه", "اهمس", "اهمسلي", "ه", "همسات", "تفعيل اهمس", "تعطيل اهمس", "صيح", "ردود الاعضاء", "إعدادات ردي", "تفعيل ردي", "تعطيل ردي", "تفعيل ردي بالصورة", "تعطيل ردي بالصورة", "تفعيل الايدي بالصورة", "تعطيل الايدي بالصورة", "تفعيل التشويش", "تعطيل التشويش", "مسابقة", "سحب", "السحوبات", "الغاء السحب", "الأساسيين", "الأساسي", "المالكين الأساسيين",
     "المالكين", "المدراء", "الأدمنية", "الادمنية", "المميزين", "المستثنين",
     "المنشئين", "المنشئ", "المطورين", "المطورين الثانويين",
     "اغلاق التصويت", "إنهاء التصويت", "انهاء التصويت", "نتائج التصويت",
@@ -110,6 +95,19 @@ class CommandTextMiddleware(BaseMiddleware):
                 "ON CONFLICT(chat_id,user_id) DO UPDATE SET username=excluded.username,updated_at=CURRENT_TIMESTAMP",
                 (event.chat.id,event.from_user.id,event.from_user.username),
             )
+            if event.photo:
+                await execute(
+                    "INSERT INTO stats(chat_id,user_id,photos) VALUES(?,?,1) "
+                    "ON CONFLICT(chat_id,user_id) DO UPDATE SET photos=photos+1",
+                    (event.chat.id,event.from_user.id),
+                )
+            if (event.reply_to_message and event.reply_to_message.photo
+                    and (event.text or event.caption)):
+                await execute(
+                    "INSERT INTO stats(chat_id,user_id,comments) VALUES(?,?,1) "
+                    "ON CONFLICT(chat_id,user_id) DO UPDATE SET comments=comments+1",
+                    (event.chat.id,event.from_user.id),
+                )
         if not event.text or event.chat.type == "private":
             return await handler(event, data)
         text = event.text.strip()
@@ -141,7 +139,7 @@ class CommandTextMiddleware(BaseMiddleware):
                 return await handler(event, data)
 
         for command in sorted(KNOWN_COMMANDS, key=len, reverse=True):
-            if text == command or text.startswith(command + " "):
+            if text == command or text.startswith((command + " ", command + "\n")):
                 event = event.model_copy(update={"text": "." + text})
                 break
         return await handler(event, data)
@@ -166,7 +164,7 @@ class CommandLockMiddleware(BaseMiddleware):
                     try:
                         await event.delete()
                     except TelegramAPIError:
-                        logging.info(
+                        logger.info(
                             "Could not delete locked content (%s) in chat %s",
                             ",".join(sorted(locked_types)), event.chat.id,
                         )

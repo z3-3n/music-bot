@@ -10,10 +10,10 @@ from aiogram.types import BufferedInputFile, FSInputFile, InputFile
 from PIL import Image
 
 from zina.blur_commands import blur_replied_photo
+from zina.db import execute, one
 from zina.developer_alerts import OwnerMentionFilter
 from zina.media_commands import FUN_RANKS
 from zina.rank_commands import record_added_members
-from zina.db import execute, one
 
 
 class RouterPropagationRegressionTests(unittest.IsolatedAsyncioTestCase):
@@ -63,9 +63,11 @@ class RouterPropagationRegressionTests(unittest.IsolatedAsyncioTestCase):
             chat=SimpleNamespace(id=-1001, type="group"),
             new_chat_members=[SimpleNamespace(id=2, is_bot=False)],
         )
-        with patch("zina.rank_commands.execute", new=AsyncMock()) as execute:
-            with self.assertRaises(SkipHandler):
-                await record_added_members(message)
+        with (
+            patch("zina.rank_commands.execute", new=AsyncMock()) as execute,
+            self.assertRaises(SkipHandler),
+        ):
+            await record_added_members(message)
         execute.assert_awaited_once_with(
             "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
             (-1001, 2, 1),
