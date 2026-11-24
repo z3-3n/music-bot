@@ -305,6 +305,17 @@ class CompetitionInputFilter(BaseFilter):
         text = message.text or message.caption or ""
         if text.strip().startswith(("/", ".")):
             return False
+        # Numeric answers in a live question contest belong to the contest
+        # router, not a stale/interrupted competition setup wizard.
+        if (
+            message.chat.type != "private"
+            and re.fullmatch(r"\s*[1-4١٢٣٤]\s*", text)
+            and await one(
+                "SELECT 1 FROM contest_sessions WHERE chat_id=? AND status='active' LIMIT 1",
+                (message.chat.id,),
+            )
+        ):
+            return False
         state = await _get_state(message.from_user.id, message.chat.id)
         return {"competition_input_state": state} if state else False
 

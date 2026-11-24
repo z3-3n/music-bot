@@ -883,9 +883,10 @@ async def welcome(m: Message):
         if u.is_bot:
             continue
         display_name = html.escape(u.full_name)
+        group_name = html.escape(m.chat.title or "المجموعة")
         username = f'<a href="tg://user?id={u.id}">@{html.escape(u.username)}</a>' if u.username else "لا يوجد"
         caption = (
-            "🖤 <b>أهلاً بك في زينا</b>\n"
+            f"🖤 <b>أهلاً بك في {group_name}</b>\n"
             "━━━━━━━━━━━━━━\n"
             f"✨ نورت المجموعة يا {display_name}\n"
             f"👤 الاسم: {display_name}\n"

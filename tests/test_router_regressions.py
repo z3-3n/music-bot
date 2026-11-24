@@ -38,6 +38,7 @@ from zina.handlers import (
     start_settings_callback,
     submenu_keyboard,
     text_handler,
+    welcome,
     zeena_profile_call,
 )
 from zina.handlers import (
@@ -631,6 +632,25 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             await owner_mention_monitor(message)
         send_dm.assert_awaited_once()
         group_alert.assert_awaited_once()
+
+    async def test_welcome_greeting_uses_escaped_group_title(self):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-10055, title="أصدقاء <المدينة>"),
+            new_chat_members=[SimpleNamespace(id=2, is_bot=False, full_name="عضو جديد", username=None)],
+            bot=SimpleNamespace(
+                get_user_profile_photos=AsyncMock(return_value=SimpleNamespace(total_count=0, photos=[]))
+            ),
+            answer=AsyncMock(),
+            answer_photo=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(return_value=(1,))),
+        ):
+            await welcome(message)
+        greeting = message.answer.await_args.args[0]
+        self.assertIn("أهلاً بك في أصدقاء &lt;المدينة&gt;", greeting)
+        self.assertNotIn("أهلاً بك في زينا", greeting)
 
     async def test_member_add_tracking_does_not_block_welcome_router(self):
         message = self.message("", bot=SimpleNamespace())
