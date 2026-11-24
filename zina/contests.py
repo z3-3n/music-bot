@@ -334,7 +334,7 @@ async def contest_deep_start(message: Message, command: CommandStart):
         return
     draft_insert = await execute(
         "INSERT INTO contest_drafts(chat_id,creator_id,mode,state) VALUES(?,?,?,'answer_mode')",
-        (chat_id, message.from_user.id, mode)
+        (chat_id, message.from_user.id, mode),
     )
     draft_id = draft_insert.lastrowid
     if mode == "manual":
@@ -594,7 +594,7 @@ async def contest_callbacks(q: CallbackQuery):
             await execute("UPDATE contest_drafts SET state='launched' WHERE id=?",(draft_id,))
             session_insert = await execute(
                 "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,started_at) VALUES(?,?,?,?)",
-                (draft_id,d[1],d[2],time.time())
+                (draft_id, d[1], user_id, time.time()),
             )
             session_id = session_insert.lastrowid
             kb=_kb([[InlineKeyboardButton(text="🚀 إرسال السؤال الأول",callback_data=f"ct:next:{session_id}")],

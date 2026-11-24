@@ -3,7 +3,7 @@ from io import BytesIO
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import BaseFilter
-from aiogram.types import Message
+from aiogram.types import BufferedInputFile, Message
 from PIL import Image, ImageFilter, UnidentifiedImageError
 
 from zina.db import execute, one
@@ -67,7 +67,8 @@ async def blur_replied_photo(message: Message):
         return
     try:
         output = await _blur_image(message.bot, file_id)
-        await message.answer_photo(output, caption="🌀 تم تطبيق التشويش بواسطة زينا.")
+        photo_file = BufferedInputFile(output.getvalue(), filename="zeena-blurred.jpg")
+        await message.answer_photo(photo_file, caption="🌀 تم تطبيق التشويش بواسطة زينا.")
     except (TelegramAPIError, UnidentifiedImageError, OSError, ValueError):
         await message.answer("تعذر معالجة الصورة. جرّب صورة أصغر أو أعد إرسالها.")
 
@@ -95,6 +96,7 @@ async def auto_blur_photos(message: Message):
         if not file_id:
             return
         output = await _blur_image(message.bot, file_id)
-        await message.reply_photo(output, caption="🌀 تم تشويش الصورة تلقائياً.")
+        photo_file = BufferedInputFile(output.getvalue(), filename="zeena-blurred.jpg")
+        await message.reply_photo(photo_file, caption="🌀 تم تشويش الصورة تلقائياً.")
     except (TelegramAPIError, UnidentifiedImageError, OSError, ValueError):
         await message.reply("تعذر تطبيق التشويش على هذه الصورة.")

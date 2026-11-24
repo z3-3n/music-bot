@@ -5,7 +5,7 @@ import random
 import re
 import time
 from collections import defaultdict, deque
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
@@ -21,6 +21,7 @@ from aiogram.types import (
 )
 
 from zina.bank import apply_points
+from zina.command_locks import CONTENT_LOCK_TYPES, message_content_types
 from zina.config import OWNER_IDS
 from zina.db import all_rows, ensure_group, execute, one
 from zina.developer_alerts import notify_group_event
@@ -42,6 +43,9 @@ from zina.roles import (
 router = Router()
 logger = logging.getLogger(__name__)
 flood = defaultdict(lambda: deque(maxlen=8))
+BOT_CHANNEL_URL = "https://t.me/P3_3g"
+BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.IGNORECASE)
+ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*زينا[.!؟،\s]*$", re.IGNORECASE)
 
 def get_text(m: Message):
     return (m.text or m.caption or "").strip()
@@ -60,7 +64,7 @@ async def _can_manage_word_reactions(bot, chat_id: int, user_id: int) -> bool:
 
 
 def contains_link(text: str, entities=None) -> bool:
-    if re.search(r"(https?://|t\.me/|www\.)", text or "", re.IGNORECASE):
+    if re.search(r"(https?://|(?:t|telegram)\.me/|www\.)", text or "", re.IGNORECASE):
         return True
     for entity in entities or ():
         entity_type = getattr(entity.type, "value", entity.type)
@@ -70,6 +74,89 @@ def contains_link(text: str, entities=None) -> bool:
 
 async def target_reply(m):
     return m.reply_to_message.from_user if m.reply_to_message else None
+
+def _default_member_permissions(group_permissions=None):
+    return group_permissions or ChatPermissions(
+        can_send_messages=True,
+        can_send_audios=True,
+        can_send_documents=True,
+        can_send_photos=True,
+        can_send_videos=True,
+        can_send_video_notes=True,
+        can_send_voice_notes=True,
+        can_send_polls=True,
+        can_send_other_messages=True,
+        can_add_web_page_previews=True,
+    )
+
+
+def _permission_expiry_timestamp(value):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.timestamp()
+    return float(value)
+
+
+async def save_mute_permission_snapshot(bot, chat_id: int, user_id: int) -> bool:
+    """Persist pre-mute permissions once, preserving older member restrictions."""
+    if await one(
+        "SELECT 1 FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+        (chat_id, user_id),
+    ):
+        return False
+    member = await bot.get_chat_member(chat_id, user_id)
+    status = getattr(member.status, "value", member.status)
+    until_date = None
+    if status == "restricted" and getattr(member, "permissions", None):
+        permissions = member.permissions
+        until_date = getattr(member, "until_date", None)
+    else:
+        chat = await bot.get_chat(chat_id)
+        permissions = _default_member_permissions(chat.permissions)
+    payload = json.dumps(
+        permissions.model_dump(exclude_none=True, mode="json"),
+        ensure_ascii=False,
+    )
+    cursor = await execute(
+        "INSERT OR IGNORE INTO mute_permission_snapshots(chat_id,user_id,permissions_json,until_date) "
+        "VALUES(?,?,?,?)",
+        (chat_id, user_id, payload, _permission_expiry_timestamp(until_date)),
+    )
+    return cursor.rowcount == 1
+
+
+async def restore_mute_permissions(bot, chat_id: int, user_id: int):
+    """Restore saved member restrictions, or group defaults when no snapshot exists."""
+    snapshot = await one(
+        "SELECT permissions_json,until_date FROM mute_permission_snapshots "
+        "WHERE chat_id=? AND user_id=?",
+        (chat_id, user_id),
+    )
+    chat = await bot.get_chat(chat_id)
+    permissions = _default_member_permissions(chat.permissions)
+    restore_until = None
+    if snapshot:
+        until_timestamp = snapshot[1]
+        if until_timestamp is None or until_timestamp > time.time():
+            try:
+                permissions = ChatPermissions(**json.loads(snapshot[0]))
+                if until_timestamp is not None:
+                    restore_until = datetime.fromtimestamp(until_timestamp, UTC)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                logger.exception("Invalid saved mute permission snapshot for %s in %s", user_id, chat_id)
+    kwargs = {"chat_id": chat_id, "user_id": user_id, "permissions": permissions}
+    if restore_until is not None:
+        kwargs["until_date"] = restore_until
+    await bot.restrict_chat_member(**kwargs)
+    if snapshot:
+        await execute(
+            "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+            (chat_id, user_id),
+        )
+
 
 async def require_admin(m):
     if not m.from_user or not await can_manage_group(m.bot, m.chat.id, m.from_user.id):
@@ -102,6 +189,54 @@ async def start(m: Message):
         reply_markup=keyboard
     )
 
+@router.message(F.text.regexp(ZEENA_PROFILE_PATTERN))
+async def zeena_profile_call(m: Message):
+    """Reply with ZEENA's available Telegram profile details and channel link."""
+    try:
+        bot_user = await m.bot.get_me()
+    except TelegramAPIError:
+        await m.reply("تعذر جلب معلومات حساب زينا الآن.")
+        return
+
+    bio = None
+    try:
+        short_description = await m.bot.get_my_short_description()
+        bio = getattr(short_description, "short_description", None)
+    except TelegramAPIError:
+        pass
+    if not bio:
+        try:
+            description = await m.bot.get_my_description()
+            bio = getattr(description, "description", None)
+        except TelegramAPIError:
+            pass
+
+    caption = "🖤 <b>ZEENA | زينا</b>"
+    caption += f"\n{html.escape(bio)}" if bio else "\nالنبذة غير متاحة عبر Telegram Bot API."
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="♛ ZEENA | زينا", url=BOT_CHANNEL_URL)]
+    ])
+
+    try:
+        photos = await m.bot.get_user_profile_photos(bot_user.id, limit=1)
+        if photos.total_count and photos.photos:
+            photo = max(photos.photos[0], key=lambda item: item.width * item.height)
+            await m.reply_photo(photo.file_id, caption=caption, reply_markup=keyboard)
+            return
+    except TelegramAPIError:
+        # Preserve the profile response even if Telegram does not expose photos.
+        pass
+    await m.reply(caption, reply_markup=keyboard)
+
+
+@router.message(F.text.regexp(BOT_CALL_PATTERN))
+async def bot_call_reply(m: Message):
+    """Respond conversationally to a plain group call without showing a menu."""
+    name = html.escape(m.from_user.first_name if m.from_user else "")
+    greeting = f"هلا {name} 🖤 أنا زينا، كيف أقدر أساعدك؟" if name else "هلا 🖤 أنا زينا، كيف أقدر أساعدك؟"
+    await m.reply(greeting)
+
+
 @router.message(Command("help"))
 async def help_command(m: Message):
     await m.answer(
@@ -130,7 +265,23 @@ async def help_command(m: Message):
 
 @router.callback_query(F.data == "zinastart:settings")
 async def start_settings_callback(q: CallbackQuery):
-    await q.answer("افتح /settings داخل المجموعة لإدارة إعداداتها.", show_alert=True)
+    if not q.message or q.message.chat.type == "private":
+        await q.answer("افتح /settings داخل المجموعة لإدارة إعداداتها.", show_alert=True)
+        return
+    chat_id = q.message.chat.id
+    if not q.from_user or not await can_manage_group(q.bot, chat_id, q.from_user.id):
+        await q.answer("لوحة الإعدادات متاحة للمدير والرتب الأعلى فقط.", show_alert=True)
+        return
+    await ensure_group(chat_id)
+    cfg = await one(
+        "SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",
+        (chat_id,),
+    )
+    await q.message.edit_text(
+        "⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",
+        reply_markup=settings_keyboard(cfg),
+    )
+    await q.answer()
 
 @router.message(Command("id"))
 async def id_cmd(m: Message):
@@ -194,7 +345,7 @@ def settings_keyboard(cfg):
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
 
-def submenu_keyboard(section, cfg, ai_enabled=True):
+def submenu_keyboard(section, cfg, ai_enabled=True, content_lock_state=None):
     rows = []
     if section == "security":
         rows = [
@@ -221,7 +372,17 @@ def submenu_keyboard(section, cfg, ai_enabled=True):
     elif section == "locks":
         rows = [
             [InlineKeyboardButton(text="📋 عرض الأوامر المقفلة", callback_data="zina:locks_list")],
+            [InlineKeyboardButton(text="🔐 أقفال أنواع المحتوى", callback_data="zina:content_locks")],
             [InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")],
+        ]
+    elif section == "content_locks":
+        content_lock_state = content_lock_state or {}
+        rows = [
+            [InlineKeyboardButton(
+                text=f"{'🟠 إيقاف' if content_lock_state.get(lock_type, False) else '🩵 تشغيل'} قفل {label}",
+                callback_data=f"zina:content_toggle:{lock_type}",
+            )]
+            for lock_type, label in CONTENT_LOCK_TYPES
         ]
     elif section == "ai":
         rows = [
@@ -346,6 +507,46 @@ async def settings_callback(q: CallbackQuery):
         "points": "⭐ إعدادات النقاط",
         "locks": "🔒 إعدادات قفل الأوامر",
     }
+    if action == "content_locks":
+        rows = await all_rows(
+            "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
+            (chat_id,),
+        )
+        state = {content_type: bool(enabled) for content_type, enabled in rows}
+        await q.message.edit_text(
+            "🔐 <b>أقفال أنواع المحتوى</b>\nاختر النوع لتفعيله أو إيقافه لهذه المجموعة:",
+            reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state),
+        )
+        await q.answer()
+        return
+    if action.startswith("content_toggle:"):
+        content_type = action.split(":", 1)[1]
+        allowed_types = {key for key, _label in CONTENT_LOCK_TYPES}
+        if content_type not in allowed_types:
+            await q.answer("نوع القفل غير معروف.", show_alert=True)
+            return
+        row = await one(
+            "SELECT enabled FROM content_locks WHERE chat_id=? AND content_type=?",
+            (chat_id, content_type),
+        )
+        enabled = 0 if row and row[0] else 1
+        await execute(
+            "INSERT INTO content_locks(chat_id,content_type,enabled,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,content_type) DO UPDATE SET enabled=excluded.enabled, "
+            "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, content_type, enabled, q.from_user.id),
+        )
+        rows = await all_rows(
+            "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
+            (chat_id,),
+        )
+        state = {key: bool(value) for key, value in rows}
+        await q.message.edit_text(
+            "🔐 <b>أقفال أنواع المحتوى</b>\nتم حفظ الحالة لهذه المجموعة:",
+            reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state),
+        )
+        await q.answer("تم حفظ إعداد القفل.")
+        return
     if action == "bot_permissions":
         bot_user = await q.bot.get_me()
         member = await q.bot.get_chat_member(chat_id, bot_user.id)
@@ -528,6 +729,35 @@ async def settings_callback(q: CallbackQuery):
         await q.answer("هذا الخيار غير متاح حالياً.", show_alert=True)
         return
     await q.answer()
+
+
+@router.edited_message(
+    F.text | F.caption | F.photo | F.video | F.audio | F.voice | F.video_note |
+    F.animation | F.document | F.sticker | F.contact | F.location | F.venue | F.game | F.poll
+)
+async def edited_message_protection(m: Message):
+    """Reapply enabled link and content locks when a group message is edited."""
+    if not m.from_user or m.chat.type == "private":
+        return
+    cfg = await one("SELECT anti_links FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
+    blocked_types = message_content_types(m)
+    if cfg and cfg[0] and contains_link(m.text or m.caption or "", m.entities or m.caption_entities):
+        blocked_types.add("links")
+    enabled_rows = await all_rows(
+        "SELECT content_type FROM content_locks WHERE chat_id=? AND enabled=1",
+        (m.chat.id,),
+    )
+    blocked_types.intersection_update({row[0] for row in enabled_rows} | {"links"})
+    if not blocked_types or await can_manage_group(m.bot, m.chat.id, m.from_user.id):
+        return
+    try:
+        await m.delete()
+    except TelegramAPIError:
+        logger.info("Could not delete edited message with locked content in chat %s", m.chat.id)
+    await notify_group_event(
+        m.bot, m.chat, m.from_user, None, "مخالفة قفل المحتوى بعد تعديل رسالة",
+        "تم رصد محتوى محظور في تعديل رسالة.",
+    )
 
 
 @router.message(F.new_chat_members)
@@ -748,6 +978,9 @@ async def text_handler(m: Message):
             pending_custom_command.pop((chat_id, uid), None)
             await m.reply("انتهت مهلة إضافة الأمر. ابدأ من جديد بكتابة: اضف امر")
             return
+        if not await require_owner_basic(m):
+            pending_custom_command.pop((chat_id, uid), None)
+            return
         if stage == "old":
             old_command = text.strip().lstrip(".").strip()
             if not old_command or len(old_command) > 100:
@@ -779,6 +1012,10 @@ async def text_handler(m: Message):
         if time.monotonic() > expires_at:
             pending_word_reaction.pop((chat_id, uid), None)
             await m.reply("انتهت مهلة اختيار التفاعل. ابدأ من جديد.")
+            return
+        if await power(m.bot, chat_id, uid) < BASIC_POWER:
+            pending_word_reaction.pop((chat_id, uid), None)
+            await m.reply("لم تعد تملك صلاحية تعديل التفاعلات لهذه المجموعة.")
             return
         emoji = text.strip()
         if not emoji or len(emoji) > 16:
@@ -1053,41 +1290,62 @@ async def text_handler(m: Message):
             try:
                 if action == "ban":
                     await m.bot.ban_chat_member(chat_id, target.id)
+                    await execute(
+                        "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                        (chat_id, target.id),
+                    )
                 elif action == "unban":
                     await m.bot.unban_chat_member(chat_id, target.id, only_if_banned=True)
+                    # A restored member starts a fresh warning cycle.
+                    await execute("DELETE FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+                    await execute(
+                        "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                        (chat_id, target.id),
+                    )
                 elif action == "kick":
                     await m.bot.ban_chat_member(chat_id, target.id)
                     await m.bot.unban_chat_member(chat_id, target.id, only_if_banned=True)
+                    await execute(
+                        "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                        (chat_id, target.id),
+                    )
                 elif action == "mute":
-                    await m.bot.restrict_chat_member(chat_id, target.id, permissions={
-                        "can_send_messages":False, "can_send_audios":False,
-                        "can_send_documents":False, "can_send_photos":False,
-                        "can_send_videos":False, "can_send_video_notes":False,
-                        "can_send_voice_notes":False, "can_send_polls":False,
-                        "can_send_other_messages":False, "can_add_web_page_previews":False})
+                    snapshot_created = await save_mute_permission_snapshot(
+                        m.bot, chat_id, target.id
+                    )
+                    try:
+                        await m.bot.restrict_chat_member(chat_id, target.id, permissions={
+                            "can_send_messages":False, "can_send_audios":False,
+                            "can_send_documents":False, "can_send_photos":False,
+                            "can_send_videos":False, "can_send_video_notes":False,
+                            "can_send_voice_notes":False, "can_send_polls":False,
+                            "can_send_other_messages":False, "can_add_web_page_previews":False})
+                    except Exception:
+                        if snapshot_created:
+                            try:
+                                await execute(
+                                    "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                                    (chat_id, target.id),
+                                )
+                            except Exception:
+                                logger.exception("Could not discard failed mute snapshot for %s", target.id)
+                        raise
                 elif action == "unmute":
-                    chat = await m.bot.get_chat(chat_id)
-                    default_permissions = chat.permissions or ChatPermissions(
-                        can_send_messages=True,
-                        can_send_audios=True,
-                        can_send_documents=True,
-                        can_send_photos=True,
-                        can_send_videos=True,
-                        can_send_video_notes=True,
-                        can_send_voice_notes=True,
-                        can_send_polls=True,
-                        can_send_other_messages=True,
-                        can_add_web_page_previews=True,
-                    )
-                    await m.bot.restrict_chat_member(
-                        chat_id, target.id, permissions=default_permissions
-                    )
+                    await restore_mute_permissions(m.bot, chat_id, target.id)
                 elif action == "warn":
                     await execute("INSERT INTO warns(chat_id,user_id,count) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET count=count+1", (chat_id,target.id))
                     count = (await one("SELECT count FROM warns WHERE chat_id=? AND user_id=?", (chat_id,target.id)))[0]
                     await m.reply(f"⚠️ تم تحذير {html.escape(target.full_name)}. التحذيرات: {count}/3")
                     if count >= 3:
                         await m.bot.ban_chat_member(chat_id, target.id)
+                        # Clear only after Telegram confirms the automatic ban.
+                        # If the API call fails, retain the count so the next
+                        # warning attempt can retry the ban instead of losing it.
+                        await execute("DELETE FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+                        await execute(
+                            "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
+                            (chat_id, target.id),
+                        )
                 await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,action,target.id))
                 action_names = {
                     "ban": "حظر عضو", "unban": "رفع حظر عضو", "kick": "طرد عضو",

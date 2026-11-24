@@ -1,6 +1,21 @@
 import asyncio
 import logging
+import os
+from pathlib import Path
 
+from dotenv import dotenv_values, load_dotenv
+
+
+def load_runtime_environment(env_file: Path) -> None:
+    """Load project environment settings without allowing a blank host token to mask .env."""
+    load_dotenv(dotenv_path=env_file, override=False)
+    if not os.getenv("BOT_TOKEN", "").strip():
+        file_token = dotenv_values(dotenv_path=env_file).get("BOT_TOKEN")
+        if file_token and file_token.strip():
+            os.environ["BOT_TOKEN"] = file_token.strip()
+
+
+load_runtime_environment(Path(__file__).resolve().parent / ".env")
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -46,7 +61,9 @@ async def ai_memory_cleanup_worker():
 
 async def main():
     if not BOT_TOKEN:
-        raise RuntimeError("ضع BOT_TOKEN في متغيرات البيئة داخل لوحة الاستضافة")
+        raise RuntimeError(
+            "BOT_TOKEN فارغ أو غير متاح. اضبطه في متغيرات التشغيل أو في ملف .env بجانب main.py."
+        )
     await init_db()
     await init_contests_db()
     await init_competition_db()
@@ -54,7 +71,8 @@ async def main():
     await restore_contest_timers(bot)
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
-    dp.message.middleware(CommandLockMiddleware())
+    # Apply command and content locks before handler filters, including to media.
+    dp.message.outer_middleware(CommandLockMiddleware())
     dp.include_router(competition_hub_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
