@@ -21,7 +21,7 @@ from groq import AsyncGroq
 
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
-from zina.roles import ROLE_POWER, is_exempt, is_group_creator, power
+from zina.roles import ROLE_POWER, has_bot_role, is_group_creator, power
 
 router = Router(name="contests")
 log = logging.getLogger(__name__)
@@ -98,7 +98,7 @@ class ContestNoiseFilter(BaseFilter):
             return False
         if row[2] in ("number", "number_en") and re.fullmatch(r"\s*[1-4١٢٣٤]\s*", text):
             return False
-        return not await is_exempt(message.chat.id, message.from_user.id)
+        return not await has_bot_role(message.chat.id, message.from_user.id)
 
 
 async def init_contests_db():
@@ -1096,7 +1096,9 @@ async def _submit_answer_feedback(event, text):
 
 
 async def _cleanup_numeric_message(event, mute_noise: bool):
-    if not mute_noise or not isinstance(event, Message):
+    if not mute_noise or not isinstance(event, Message) or not event.from_user:
+        return
+    if await has_bot_role(event.chat.id, event.from_user.id):
         return
     try:
         await event.delete()

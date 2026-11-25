@@ -1,13 +1,19 @@
+import time
 import unittest
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
+from aiogram import Bot
 from aiogram.types import Chat, Message, User
 
 from zina.command_locks import BUILTIN_ALIASES, KNOWN_COMMANDS, normalize_command
 from zina.games import GAME_ALIASES, GAME_PACK, SAFE_ENTERTAINMENT
 from zina.media_commands import FUN_RANKS
-from zina.owner_commands import COMMAND_LIST_ALIASES
+from zina.owner_commands import (
+    COMMAND_LIST_ALIASES,
+    COMMAND_MENU_SECTIONS,
+    command_menu_keyboard,
+)
 
 
 class EntertainmentCatalogTests(unittest.TestCase):
@@ -46,6 +52,19 @@ class EntertainmentCatalogTests(unittest.TestCase):
         self.assertTrue({"الأوامر", "الاوامر", "اوامر"}.issubset(COMMAND_LIST_ALIASES))
         self.assertIn("اضف امر", KNOWN_COMMANDS)
 
+    def test_command_menu_has_all_categories_and_custom_commands_button(self):
+        keyboard = command_menu_keyboard()
+        buttons = [button for row in keyboard.inline_keyboard for button in row]
+        callback_data = {button.callback_data for button in buttons}
+        self.assertEqual(
+            {f"cmdmenu:section:{key}" for key in COMMAND_MENU_SECTIONS}
+            | {"cmdmenu:custom"},
+            callback_data,
+        )
+        self.assertIn("رفع استثناء", COMMAND_MENU_SECTIONS["ranks"][1])
+        self.assertNotIn("/settings", COMMAND_MENU_SECTIONS["basics"][1])
+        self.assertIn("/panel", COMMAND_MENU_SECTIONS["basics"][1])
+
     def test_safe_entertainment_catalog_is_populated(self):
         expected = {".روليت", ".أحكام", ".عقاب", ".كت تويت", ".زووم"}
         self.assertTrue(expected.issubset(SAFE_ENTERTAINMENT))
@@ -58,6 +77,103 @@ class EntertainmentCatalogTests(unittest.TestCase):
 
 
 class CommandAliasDispatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_add_command_captures_old_command_without_running_it_then_alias_runs_it(self):
+        from zina.command_locks import CommandTextMiddleware
+        from zina.handlers import pending_custom_command
+
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        key = (-100123, 55)
+        old_message = Message(
+            message_id=1,
+            date=datetime.now(UTC),
+            chat=Chat(id=-100123, type="supergroup"),
+            from_user=User(id=55, is_bot=False, first_name="Owner"),
+            text="ا",
+        ).as_(bot)
+        dispatch = AsyncMock(side_effect=lambda event, _data: event.text)
+        with (
+            patch.dict(pending_custom_command, {key: ("old", "", time.monotonic() + 300)}, clear=True),
+            patch("zina.command_locks.power", new=AsyncMock(return_value=800)),
+            patch("zina.command_locks.record_group_message", new=AsyncMock()),
+            patch("zina.command_locks.execute", new=AsyncMock()) as execute,
+            patch.object(Message, "reply", new=AsyncMock()),
+        ):
+            await CommandTextMiddleware()(dispatch, old_message, {})
+            self.assertEqual(pending_custom_command[key][0:2], ("new", "ا"))
+            dispatch.assert_not_awaited()
+            self.assertFalse(any("INSERT INTO command_aliases" in call.args[0] for call in execute.await_args_list))
+
+        alias_message = Message(
+            message_id=2,
+            date=datetime.now(UTC),
+            chat=Chat(id=-100123, type="supergroup"),
+            from_user=User(id=55, is_bot=False, first_name="Owner"),
+            text="اوك",
+        ).as_(bot)
+        with (
+            patch.dict(pending_custom_command, {key: ("new", "ا", time.monotonic() + 300)}, clear=True),
+            patch("zina.command_locks.power", new=AsyncMock(return_value=800)),
+            patch("zina.command_locks.record_group_message", new=AsyncMock()),
+            patch("zina.command_locks.execute", new=AsyncMock()) as execute,
+            patch.object(Message, "reply", new=AsyncMock()),
+        ):
+            await CommandTextMiddleware()(dispatch, alias_message, {})
+            saved = next(
+                call for call in execute.await_args_list
+                if "INSERT INTO command_aliases" in call.args[0]
+            )
+            self.assertEqual(saved.args[1], (-100123, "اوك", "ا", 55))
+            self.assertNotIn(key, pending_custom_command)
+
+        dispatch.reset_mock()
+        with (
+            patch("zina.command_locks.record_group_message", new=AsyncMock()),
+            patch("zina.command_locks.execute", new=AsyncMock()),
+            patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("اوك", "ا")])),
+        ):
+            result = await CommandTextMiddleware()(dispatch, alias_message, {})
+        self.assertEqual(result, ".ايدي")
+        dispatch.assert_awaited_once()
+
+    async def test_cancel_clears_input_wizards_but_leaves_security_setup(self):
+        from zina.command_locks import CommandTextMiddleware
+        from zina.handlers import (
+            pending_custom_command,
+            pending_lock_role,
+            pending_panel_input,
+        )
+        from zina.member_replies import pending_replies
+        from zina.owner_commands import pending_normal_replies
+
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        key = (-100123, 55)
+        message = Message(
+            message_id=3,
+            date=datetime.now(UTC),
+            chat=Chat(id=-100123, type="supergroup"),
+            from_user=User(id=55, is_bot=False, first_name="Owner"),
+            text="الغاء",
+        ).as_(bot)
+        state_maps = (pending_custom_command, pending_panel_input, pending_replies, pending_normal_replies)
+        patches = [patch.dict(mapping, {key: ("pending",)}, clear=True) for mapping in state_maps]
+        with (
+            patch.dict(pending_lock_role, {key: ("قفل امر", time.monotonic() + 300)}, clear=True),
+            patch("zina.command_locks.record_group_message", new=AsyncMock()),
+            patch("zina.command_locks.execute", new=AsyncMock()),
+            patch.object(Message, "reply", new=AsyncMock()) as reply,
+        ):
+            for item in patches:
+                item.start()
+            try:
+                result = await CommandTextMiddleware()(AsyncMock(), message, {})
+                self.assertTrue(all(key not in mapping for mapping in state_maps))
+                self.assertIn(key, pending_lock_role)
+            finally:
+                for item in patches:
+                    item.stop()
+        self.assertIsNone(result)
+        self.assertIn("تم إلغاء", reply.await_args.args[0])
+
     async def test_unaccented_commands_alias_is_normalized_and_dispatched(self):
         from zina.command_locks import CommandTextMiddleware
 
@@ -70,6 +186,7 @@ class CommandAliasDispatchTests(unittest.IsolatedAsyncioTestCase):
         )
         handler = AsyncMock(side_effect=lambda event, _data: event.text)
         with (
+            patch("zina.command_locks.record_group_message", new=AsyncMock()),
             patch("zina.command_locks.execute", new=AsyncMock()),
             patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[])),
         ):

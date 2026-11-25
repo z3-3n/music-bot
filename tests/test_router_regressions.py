@@ -337,6 +337,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                     text=text,
                 ).as_(bot)
                 with (
+                    patch("zina.command_locks.record_group_message", new=AsyncMock()),
                     patch("zina.command_locks.execute", new=AsyncMock()),
                     patch("zina.command_locks.all_rows", new=AsyncMock(return_value=aliases)),
                 ):
@@ -408,9 +409,10 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.one", new=AsyncMock(side_effect=[(0, 0), None])),
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
             patch("zina.handlers.execute", new=AsyncMock()),
-            patch("zina.handlers.apply_points", new=AsyncMock()),
+            patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
+            patch("zina.handlers.get_role", new=AsyncMock(return_value=None)),
             patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
             patch("zina.handlers.notify_group_event", new=AsyncMock()),
         ):
@@ -444,9 +446,10 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.one", new=AsyncMock(side_effect=[(0, 0), (3,)])),
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
             patch("zina.handlers.execute", new=execute),
-            patch("zina.handlers.apply_points", new=AsyncMock()),
+            patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
+            patch("zina.handlers.get_role", new=AsyncMock(return_value=None)),
             patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
             patch("zina.handlers.notify_group_event", new=AsyncMock()),
         ):
@@ -494,11 +497,36 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             with (
                 patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos",)])),
                 patch("zina.command_locks.can_manage_group", new=AsyncMock(return_value=False)),
+                patch("zina.command_locks.has_bot_role", new=AsyncMock(return_value=False)),
                 patch.object(Message, "delete", new=AsyncMock()) as delete,
             ):
                 await CommandLockMiddleware()(handler, message, {})
             delete.assert_awaited_once()
             handler.assert_not_awaited()
+        finally:
+            await bot.session.close()
+
+    async def test_content_lock_preserves_messages_from_zeena_rank_holders(self):
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        message = Message(
+            message_id=2,
+            date=datetime.now(UTC),
+            chat=Chat(id=-10055, type="supergroup"),
+            from_user=User(id=56, is_bot=False, first_name="Ranked"),
+            photo=[PhotoSize(file_id="photo-2", file_unique_id="photo-2", width=10, height=10)],
+        ).as_(bot)
+        handler = AsyncMock(return_value="passed")
+        try:
+            with (
+                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos",)])),
+                patch("zina.command_locks.has_bot_role", new=AsyncMock(return_value=True)),
+                patch("zina.command_locks.can_manage_group", new=AsyncMock(return_value=False)),
+                patch.object(Message, "delete", new=AsyncMock()) as delete,
+            ):
+                result = await CommandLockMiddleware()(handler, message, {})
+            self.assertEqual(result, "passed")
+            handler.assert_awaited_once()
+            delete.assert_not_awaited()
         finally:
             await bot.session.close()
 
@@ -559,6 +587,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("zina.handlers.one", new=AsyncMock(return_value=(0,))),
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[("photos",)])),
+            patch("zina.handlers.has_bot_role", new=AsyncMock(return_value=False)),
             patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=False)),
             patch("zina.handlers.notify_group_event", new=AsyncMock()) as notify,
         ):
@@ -580,6 +609,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("zina.handlers.one", new=AsyncMock(return_value=(1,))),
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
+            patch("zina.handlers.has_bot_role", new=AsyncMock(return_value=False)),
             patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=False)),
             patch("zina.handlers.notify_group_event", new=AsyncMock()) as notify,
         ):
@@ -652,6 +682,41 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("أهلاً بك في أصدقاء &lt;المدينة&gt;", greeting)
         self.assertNotIn("أهلاً بك في زينا", greeting)
 
+    async def test_moderation_cannot_ban_or_mute_member_with_zeena_rank(self):
+        target = SimpleNamespace(id=88, full_name="عضو برتبة")
+        bot = SimpleNamespace(
+            ban_chat_member=AsyncMock(),
+            restrict_chat_member=AsyncMock(),
+            set_message_reaction=AsyncMock(),
+        )
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-10055, type="supergroup", title="Test group"),
+            from_user=SimpleNamespace(id=55, is_bot=False),
+            text=".حظر",
+            caption=None,
+            entities=[],
+            caption_entities=[],
+            message_id=88,
+            reply_to_message=SimpleNamespace(from_user=target),
+            bot=bot,
+            reply=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(return_value=(0, 0))),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
+            patch("zina.handlers.execute", new=AsyncMock()),
+            patch("zina.handlers.record_message_activity", new=AsyncMock()),
+            patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
+            patch("zina.handlers.get_role", new=AsyncMock(return_value="مميز")),
+        ):
+            await handlers_module.text_handler(message)
+        message.reply.assert_awaited_once()
+        self.assertIn("صاحب رتبة زينا", message.reply.await_args.args[0])
+        bot.ban_chat_member.assert_not_awaited()
+        bot.restrict_chat_member.assert_not_awaited()
+
     async def test_member_add_tracking_does_not_block_welcome_router(self):
         message = self.message("", bot=SimpleNamespace())
         message.from_user = SimpleNamespace(id=1, is_bot=False)
@@ -691,7 +756,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             keyboard = answer.await_args.kwargs["reply_markup"]
             buttons = [button for row in keyboard.inline_keyboard for button in row]
             self.assertEqual(len(buttons), 2)
-            self.assertEqual(buttons[0].callback_data, "zinastart:settings")
+            self.assertEqual(buttons[0].callback_data, "cmdmenu:home")
             self.assertIn("startgroup=true", buttons[1].url)
         finally:
             await bot.session.close()

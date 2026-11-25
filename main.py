@@ -96,7 +96,7 @@ async def main():
     await bot.set_my_commands([
         BotCommand(command="start", description="تشغيل زينا"),
         BotCommand(command="help", description="قائمة أوامر زينا"),
-        BotCommand(command="settings", description="إعدادات المجموعة"),
+        BotCommand(command="commands", description="دليل أوامر زينا"),
         BotCommand(command="panel", description="لوحة التحكم"),
         BotCommand(command="stats", description="إحصائيات المجموعة"),
         BotCommand(command="id", description="معرفة الآيدي"),

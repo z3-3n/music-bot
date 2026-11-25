@@ -4,7 +4,7 @@ import time
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import BaseFilter
+from aiogram.filters import BaseFilter, Command
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -31,9 +31,121 @@ COMMAND_LIST_ALIASES = {
     ".الأوامر المضافة", "الأوامر المضافة", "الاوامر المضافة",
 }
 
-
 pending_normal_replies = {}
 pending_special_replies = {}
+
+COMMAND_MENU_SECTIONS = {
+    "basics": ("الأساسيات", """<b>التشغيل واللوحات</b>
+<code>/start</code> — بدء زينا وفتح قائمة الأوامر.
+<code>/commands</code> أو «الأوامر» — دليل الأوامر بالأقسام والأزرار.
+<code>/help</code> — تعريف مختصر بالأوامر.
+<code>/panel</code> — فتح إعدادات المجموعة.
+<code>/stats</code> — إحصائيات المجموعة. <code>/id</code> أو «ايدي» — بطاقة الآيدي.
+«الاختصارات» — الاختصارات المدمجة والمضافة للمجموعة."""),
+    "moderation": ("الإدارة", """استخدم هذه الأوامر بالرد على رسالة العضو، ويلزم أن يكون زينا مشرفاً بالصلاحيات المطلوبة:
+«حظر» — حظر العضو. «فك حظر» — إلغاء حظره.
+«طرد» — إخراجه من المجموعة. «كتم» / «فك كتم» — تقييد الرسائل أو رفع التقييد.
+«تحذير» — إضافة إنذار؛ قد يؤدي تكرار الإنذارات إلى إجراء تلقائي.
+«مسح» — حذف الرسالة التي رددت عليها. «مسح 20» — حذف آخر 20 رسالة (من 1 إلى 100).
+«تثبيت» — تثبيت الرسالة التي رددت عليها."""),
+    "protection": ("الحماية", """أوامر إدارة الحماية للمخولين:
+«ترحيب تشغيل» / «ترحيب ايقاف» — تشغيل أو إيقاف رسالة الترحيب.
+«منع الروابط تشغيل» / «منع الروابط ايقاف» — التحكم بمنع الروابط.
+«منع التكرار تشغيل» / «منع التكرار ايقاف» — التحكم بمنع الإغراق.
+«قفل امر» ثم اسم الأمر — اختيار أقل رتبة تسمح باستخدامه. «فتح امر» ثم اسم الأمر — إزالة القفل.
+من لوحة <code>/panel</code> يمكن الوصول إلى الأقفال وبقية إعدادات المجموعة."""),
+    "ranks": ("الرتب والاستثناء", """بالرد على العضو: «رفع مميز» أو «تنزيل مميز»، ويمكن استخدام بقية أسماء الرتب المتاحة.
+«رفع استثناء» أو «رفع اسثناء بالرد» بالرد — استثناء العضو من الحماية والتنظيف الآلي. إسناد/إزالة الاستثناء محصور بمالك المجموعة أو الأساسي/مالك الأساسي.
+أي عضو لديه رتبة زينا محمي من الحذف التلقائي، ولا يُحظر أو يُكتم بأوامر الإدارة؛ حذف رسالته يظل متاحاً عبر «مسح بالرد» أو «مسح 10» للمخولين.
+«رتبتي» و«صلاحياتي» — عرض رتبتك. قوائم «المالكين»، «المدراء»، «المميزين»، «المستثنين» وغيرها تعرض الأعضاء ذوي الرتب.
+الرتبة لا تجعل العضو مشرفاً في تيليجرام ولا تمنحه صلاحيات Telegram الإدارية."""),
+    "identity": ("الهوية والإحصاءات", """«ايدي» / «ا» — بطاقة الآيدي مع الاسم والرابط والرتبة.
+«اسمي»، «لقبي»، «رتبتي»، «صلاحياتي» — معلومات حسابك في المجموعة.
+«المتفاعلين» / «مت» — قائمة أكثر الأعضاء إرسالاً للرسائل مع روابط حساباتهم.
+«ضع عدد المتفاعلين 25» — تغيير عدد النتائج (1–100). «مسح عدد المتفاعلين» — تصفير الإحصاءات.
+«جهاتي» — أعضاء رصد البوت إضافتهم للمجموعة. «تعديلاتي» — سجل التعديلات المتاحة."""),
+    "replies": ("الردود والاختصارات", """«اضف رد» ثم الكلمة والرد، أو «اضف رد الكلمة = الرد». «الردود» لعرضها؛ «حذف رد الكلمة» لحذف رد.
+«اضف ردي» ثم كلمة النداء، و«إعدادات ردي» لإدارة ردك الشخصي.
+«اضف رد مميز» ثم الكلمة، ثم اتبع الأزرار لإضافة الردود. «الردود المميزة» للعرض.
+«اضف امر» — أرسل الأمر الأصلي أولاً ليُحفظ دون تنفيذه، ثم أرسل الاسم البديل. اكتب الاسم البديل لاحقاً لتنفيذ الأمر الأصلي.
+«الأوامر» يعرض الدليل؛ «الأوامر المضافة» يعرض الأسماء البديلة المحفوظة. «مسح امر الاسم» لحذف اختصار.
+«الغاء» يلغي إدخالاً جارياً قابلاً للإلغاء، ولا يوقف المسابقات أو أوامر الحماية."""),
+    "points": ("النقاط والبنك", """«نقاطي»، «سمعتي»، «رصيدي»، «حسابي»، «كشف حساب»، «سجل البنك».
+«متصدرين البنك» — ترتيب أصحاب النقاط. «تحويل» بالرد على المستلم ثم اكتب العدد.
+«مكافأتي» — استلام المكافأة اليومية. «اضف نقاط» أو «خصم نقاط» بالرد على العضو وإدخال العدد (للمخولين)."""),
+    "games": ("الألعاب والترفيه", """«الألعاب» / «قائمة الألعاب» لعرض الألعاب والاختصارات.
+ألعاب الأسئلة: «لغز»، «رياضيات»، «عواصم»، «أعلام»، «إنجليزي»، «إيموجي»، «دين»، «عامة»، «كلمات»، «حروف»، «المختلف»، «العكس»، «أمثلة»، «الأسرع»، «ترتيب»، «تفكيك»، «كتابة»، «اسألني».
+«نكتة»، «حقيقة»، «تحدي»، «روليت»، «أحكام»، «عقاب». «كت تويت» قد لا يكون مفعلاً في كل إصدار.
+«رتب التسلية» ثم «تفعيل رتب التسلية» أو «تعطيل رتب التسلية»."""),
+    "contests": ("المسابقات", """«المسابقات» لفتح قسم الأسئلة والتصويت والسحوبات. إعداد مسابقات الأسئلة يبدأ من رابط الإعداد في الخاص، ثم نشرها في المجموعة.
+أثناء سؤال الأرقام أرسل رقم الخيار الظاهر (١–٤ أو 1–4 بحسب نمط المسابقة)، أو اضغط زر الخيار إذا كانت المسابقة بالأزرار.
+«توكيل» بالرد على العضو لتوكيله بإدارة المسابقة؛ وأزرار الإيقاف والاستكمال والإنهاء موجودة برسائل المسابقة.
+«تصويت» لبدء إعداد تصويت، و«سحب» أو «السحوبات» لإدارة السحب."""),
+    "more": ("المزيد والذكاء", """«قوانين» لعرض القوانين، و«اضف قوانين» ثم النص لتعديلها.
+«سؤال+» ثم سؤالك لتشغيل المحادثة الذكية إذا كانت مفعلة للمجموعة.
+«همس» بالرد على عضو لإرسال همسة، «همسات» لإدارة الهمسات، و«صيح» لتنبيه العضو بالخاص.
+«الصوتيات»، «اضف صوت الاسم» ثم أرسل الملف، «مسح صوت الاسم».
+«لوحة المطورين» و«/dev» مخصصان لفريق زينا فقط. بعض الأوامر لا تظهر إلا للمخولين أو عند تفعيل الميزة."""),
+}
+
+
+def command_menu_keyboard():
+    keys = list(COMMAND_MENU_SECTIONS)
+    rows = [
+        [InlineKeyboardButton(text=COMMAND_MENU_SECTIONS[key][0], callback_data=f"cmdmenu:section:{key}")]
+        for key in keys
+    ]
+    rows.append([InlineKeyboardButton(text="🧩 الأوامر المضافة للمجموعة", callback_data="cmdmenu:custom")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def show_command_menu(target: Message | CallbackQuery, section: str | None = None):
+    message = target.message if isinstance(target, CallbackQuery) else target
+    if section == "custom":
+        rows = await all_rows(
+            "SELECT alias,command FROM command_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE",
+            (message.chat.id,),
+        ) if message.chat.type != "private" else []
+        body = "🧩 <b>الأوامر المضافة للمجموعة</b>"
+        body += "\n" + "\n".join(
+            f"• <code>{html.escape(alias)}</code> ← {html.escape(command)}"
+            for alias, command in rows[:50]
+        ) if rows else "\nلا توجد اختصارات مضافة حالياً."
+        markup = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="↩️ كل الأوامر", callback_data="cmdmenu:home")]
+        ])
+    elif section in COMMAND_MENU_SECTIONS:
+        title, body = COMMAND_MENU_SECTIONS[section]
+        body = f"📚 <b>{title}</b>\n\n{body}"
+        markup = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="↩️ كل الأوامر", callback_data="cmdmenu:home")]
+        ])
+    else:
+        body = (
+            "📚 <b>دليل أوامر زينا</b>\n"
+            "اختر القسم لمعرفة الأوامر وطريقة استخدامها. بعض الأوامر تتطلب رتبة أو صلاحية مشرف."
+        )
+        markup = command_menu_keyboard()
+    if isinstance(target, CallbackQuery):
+        try:
+            await message.edit_text(body, reply_markup=markup)
+        except TelegramAPIError:
+            await message.answer(body, reply_markup=markup)
+        await target.answer()
+    else:
+        await message.answer(body, reply_markup=markup)
+
+
+@router.message(Command("commands"))
+async def command_menu_slash(message: Message):
+    await show_command_menu(message)
+
+
+@router.callback_query(F.data.startswith("cmdmenu:"))
+async def command_menu_callback(query: CallbackQuery):
+    parts = (query.data or "").split(":")
+    section = parts[2] if len(parts) > 2 else None
+    await show_command_menu(query, section)
 
 
 def _extract_response_content(message: Message):
@@ -379,21 +491,14 @@ async def delete_custom_alias(message: Message):
     await message.reply("🗑 تم حذف الاختصار." if cur.rowcount else "لم أجد هذا الاختصار.")
 
 
-@router.message(F.text.in_(COMMAND_LIST_ALIASES))
+@router.message(F.text.in_({".الأوامر", "الأوامر", "الاوامر", "اوامر"}))
+async def list_all_commands(message: Message):
+    await show_command_menu(message)
+
+
+@router.message(F.text.in_({".الأوامر المضافة", "الأوامر المضافة", "الاوامر المضافة"}))
 async def list_custom_aliases(message: Message):
-    if message.chat.type == "private":
-        await message.reply("قائمة الأوامر تظهر داخل المجموعة.")
-        return
-    rows = await all_rows(
-        "SELECT alias,command FROM command_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE",
-        (message.chat.id,),
-    )
-    if not rows:
-        await message.reply("لا توجد أسماء بديلة محفوظة.")
-        return
-    lines = ["🧩 <b>الأوامر</b>"]
-    lines.extend(f"• {html.escape(alias)} ← {html.escape(command)}" for alias, command in rows[:50])
-    await message.reply("\n".join(lines))
+    await show_command_menu(message, "custom")
 
 
 @router.message(F.text.regexp(NORMAL_REPLY_ADD_PATTERN))

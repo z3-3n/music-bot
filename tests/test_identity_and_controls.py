@@ -91,17 +91,12 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
             reply_to_message=Message.model_construct(photo=[PhotoSize.model_construct(file_id="reply", file_unique_id="reply", width=10, height=10)]),
         )
         handler = AsyncMock(return_value="handled")
-        with patch("zina.command_locks.execute", new=AsyncMock()) as execute:
+        with patch("zina.command_locks.record_group_message", new=AsyncMock()) as record:
             result = await CommandTextMiddleware()(handler, event, {})
         self.assertEqual(result, "handled")
-        queries = [call.args[0] for call in execute.await_args_list]
-        self.assertTrue(any("photos=photos+1" in query for query in queries))
-        self.assertTrue(any("comments=comments+1" in query for query in queries))
-        directory_call = next(
-            call for call in execute.await_args_list
-            if "INSERT INTO user_group_directory" in call.args[0]
+        record.assert_awaited_once_with(
+            -100123, 55, "sample_user", "sample", photo=True, comment=True
         )
-        self.assertEqual(directory_call.args[1], (-100123, 55, "sample_user", "sample"))
 
     async def test_active_members_are_displayed_as_clickable_account_names(self):
         message = SimpleNamespace(

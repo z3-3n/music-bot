@@ -2,10 +2,16 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from zina.roles import ROLE_POWER, power
+from zina.roles import ROLE_POWER, has_bot_role, power
 
 
 class EffectiveRolePowerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_any_assigned_zeena_rank_is_detected_as_protected(self):
+        with patch("zina.roles.get_role", new=AsyncMock(return_value="مميز")):
+            self.assertTrue(await has_bot_role(-1001, 55))
+        with patch("zina.roles.get_role", new=AsyncMock(return_value=None)):
+            self.assertFalse(await has_bot_role(-1001, 55))
+
     async def test_higher_custom_role_applies_to_telegram_administrator(self):
         bot = SimpleNamespace(
             get_chat_member=AsyncMock(return_value=SimpleNamespace(status="administrator"))

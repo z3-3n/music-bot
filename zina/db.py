@@ -1,4 +1,5 @@
 import os
+from contextlib import asynccontextmanager
 
 import aiosqlite
 
@@ -251,13 +252,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_xo_game_per_group
  ON xo_games(chat_id) WHERE status IN ('waiting','active');
 """
 
+_ENSURED_GROUPS: set[tuple[str, int]] = set()
+
+
+@asynccontextmanager
+async def _connect():
+    db = await aiosqlite.connect(DB_PATH, timeout=5)
+    try:
+        await db.execute("PRAGMA busy_timeout=5000")
+        if DB_PATH != ":memory:":
+            await db.execute("PRAGMA synchronous=NORMAL")
+        yield db
+    finally:
+        await db.close()
+
+
 async def init_db():
     # Persistent-volume mount points may not exist until the service starts.
     # Create the parent directory before SQLite attempts to open the database.
     if DB_PATH != ":memory:":
         parent = os.path.dirname(os.path.abspath(DB_PATH))
         os.makedirs(parent, exist_ok=True)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
+        if DB_PATH != ":memory:":
+            await db.execute("PRAGMA journal_mode=WAL")
         await db.executescript(SCHEMA)
         # Additive migrations keep existing SQLite volumes compatible.
         migrations = {
@@ -292,20 +310,56 @@ async def init_db():
         await db.commit()
 
 async def execute(query, args=()):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         cur = await db.execute(query, args)
         await db.commit()
         return cur
 
 async def one(query, args=()):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         cur = await db.execute(query, args)
         return await cur.fetchone()
 
 async def all_rows(query, args=()):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         cur = await db.execute(query, args)
         return await cur.fetchall()
 
+async def record_group_message(
+    chat_id: int,
+    user_id: int,
+    username: str | None,
+    display_name: str,
+    *,
+    photo: bool = False,
+    comment: bool = False,
+):
+    """Persist member recency and optional media counters with one SQLite transaction."""
+    async with _connect() as db:
+        await db.execute(
+            "INSERT INTO user_group_directory(chat_id,user_id,username,display_name) "
+            "VALUES(?,?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET "
+            "username=excluded.username,display_name=excluded.display_name,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, user_id, username, display_name),
+        )
+        if photo:
+            await db.execute(
+                "INSERT INTO stats(chat_id,user_id,photos) VALUES(?,?,1) "
+                "ON CONFLICT(chat_id,user_id) DO UPDATE SET photos=photos+1",
+                (chat_id, user_id),
+            )
+        if comment:
+            await db.execute(
+                "INSERT INTO stats(chat_id,user_id,comments) VALUES(?,?,1) "
+                "ON CONFLICT(chat_id,user_id) DO UPDATE SET comments=comments+1",
+                (chat_id, user_id),
+            )
+        await db.commit()
+
+
 async def ensure_group(chat_id):
+    key = (DB_PATH, int(chat_id))
+    if key in _ENSURED_GROUPS:
+        return
     await execute("INSERT OR IGNORE INTO groups_cfg(chat_id) VALUES(?)", (chat_id,))
+    _ENSURED_GROUPS.add(key)
