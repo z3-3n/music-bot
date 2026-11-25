@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import (
@@ -43,6 +44,7 @@ from zina.roles import (
 )
 
 router = Router()
+welcome_router = Router(name="channel_welcome")
 logger = logging.getLogger(__name__)
 flood = defaultdict(lambda: deque(maxlen=8))
 _word_reaction_cache = {}
@@ -926,40 +928,62 @@ async def edited_message_protection(m: Message):
     )
 
 
-@router.message(F.new_chat_members)
-async def welcome(m: Message):
-    await ensure_group(m.chat.id)
-    cfg = await one("SELECT welcome FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
+def _welcome_caption(chat, user) -> str:
+    display_name = html.escape(user.full_name)
+    group_name = html.escape(chat.title or "المجموعة")
+    username = f'<a href="tg://user?id={user.id}">@{html.escape(user.username)}</a>' if user.username else "لا يوجد"
+    joined_at = datetime.now(ZoneInfo("Asia/Aden")).strftime("%Y/%m/%d — %I:%M %p")
+    return (
+        f"حيا وقوا يا <b>{display_name}</b>، نورت <b>{group_name}</b>\n"
+        "أهم شيء الأخلاق ورخاي الطبع والرقدة بحين والالتزام بالقوانين، "
+        "وخذ راحتك وافتهن وأنس، لا تدفع لا إيجار ولا شي 😹🌹\n"
+        "━━━━━━━━━━━━━━\n"
+        f"👤 الاسم: {display_name}\n"
+        f"🔗 اليوزر: {username}\n"
+        f"🆔 الآيدي: <code>{user.id}</code>\n"
+        f"🕒 تاريخ ووقت الانضمام: {joined_at}"
+    )
+
+
+async def _send_welcome(bot, chat, user):
+    await ensure_group(chat.id)
+    cfg = await one("SELECT welcome FROM groups_cfg WHERE chat_id=?", (chat.id,))
     if not cfg or not cfg[0]:
         return
-    joined_at = datetime.now(ZoneInfo("Asia/Aden")).strftime("%Y/%m/%d — %I:%M %p")
-    for u in m.new_chat_members:
-        if u.is_bot:
-            continue
-        display_name = html.escape(u.full_name)
-        group_name = html.escape(m.chat.title or "المجموعة")
-        username = f'<a href="tg://user?id={u.id}">@{html.escape(u.username)}</a>' if u.username else "لا يوجد"
-        caption = (
-            f"🖤 <b>أهلاً بك في {group_name}</b>\n"
-            "━━━━━━━━━━━━━━\n"
-            f"✨ نورت المجموعة يا {display_name}\n"
-            f"👤 الاسم: {display_name}\n"
-            f"🔗 اليوزر: {username}\n"
-            f"🆔 الآيدي: <code>{u.id}</code>\n"
-            f"🕒 تاريخ ووقت الانضمام: {joined_at}\n"
-            "━━━━━━━━━━━━━━\n"
-            "نتمنى لك وقتاً ممتعاً بيننا."
-        )
-        try:
-            photos = await m.bot.get_user_profile_photos(u.id, limit=1)
-            if photos.total_count and photos.photos:
-                photo = max(photos.photos[0], key=lambda item: item.width * item.height)
-                await m.answer_photo(photo.file_id, caption=caption)
-            else:
-                await m.answer(caption)
-        except TelegramAPIError:
-            logger.exception("Welcome profile photo lookup failed for user %s", u.id)
-            await m.answer(caption)
+    caption = _welcome_caption(chat, user)
+    try:
+        photos = await bot.get_user_profile_photos(user.id, limit=1)
+        if photos.total_count and photos.photos:
+            photo = max(photos.photos[0], key=lambda item: item.width * item.height)
+            await bot.send_photo(chat.id, photo.file_id, caption=caption)
+            return
+    except Exception:
+        logger.exception("Welcome profile photo lookup/send failed for user %s", user.id)
+    await bot.send_message(chat.id, caption)
+
+
+@router.message(F.new_chat_members)
+async def welcome(m: Message):
+    for user in m.new_chat_members:
+        if not user.is_bot:
+            await _send_welcome(m.bot, m.chat, user)
+
+
+def _is_member(member) -> bool:
+    status = getattr(member.status, "value", member.status)
+    if status in {"member", "administrator", "creator"}:
+        return True
+    return status == "restricted" and bool(getattr(member, "is_member", False))
+
+
+@welcome_router.chat_member()
+async def welcome_channel_member(update: ChatMemberUpdated):
+    if update.chat.type == "channel":
+        user = update.new_chat_member.user
+        if user and not user.is_bot and not _is_member(update.old_chat_member) and _is_member(update.new_chat_member):
+            await _send_welcome(update.bot, update.chat, user)
+    # Let existing membership-audit and campaign handlers process this update too.
+    raise SkipHandler
 
 
 @router.message(F.video_chat_started)

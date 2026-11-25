@@ -668,18 +668,19 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             chat=SimpleNamespace(id=-10055, title="أصدقاء <المدينة>"),
             new_chat_members=[SimpleNamespace(id=2, is_bot=False, full_name="عضو جديد", username=None)],
             bot=SimpleNamespace(
-                get_user_profile_photos=AsyncMock(return_value=SimpleNamespace(total_count=0, photos=[]))
+                get_user_profile_photos=AsyncMock(return_value=SimpleNamespace(total_count=0, photos=[])),
+                send_message=AsyncMock(),
+                send_photo=AsyncMock(),
             ),
-            answer=AsyncMock(),
-            answer_photo=AsyncMock(),
         )
         with (
             patch("zina.handlers.ensure_group", new=AsyncMock()),
             patch("zina.handlers.one", new=AsyncMock(return_value=(1,))),
         ):
             await welcome(message)
-        greeting = message.answer.await_args.args[0]
-        self.assertIn("أهلاً بك في أصدقاء &lt;المدينة&gt;", greeting)
+        greeting = message.bot.send_message.await_args.args[1]
+        self.assertIn("نورت <b>أصدقاء &lt;المدينة&gt;</b>", greeting)
+        self.assertIn("حيا وقوا يا <b>عضو جديد</b>", greeting)
         self.assertNotIn("أهلاً بك في زينا", greeting)
 
     async def test_moderation_cannot_ban_or_mute_member_with_zeena_rank(self):
