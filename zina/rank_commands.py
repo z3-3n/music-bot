@@ -10,6 +10,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from zina.blur_commands import outgoing_photo_upload
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
 from zina.reply_templates import render_reply_template
@@ -207,9 +208,11 @@ async def member_avatar(m: Message):
             return
         file_id = photos.photos[0][-1].file_id
         caption = f"🖼 صورة الملف الشخصي\n🆔 <code>{target_id}</code>"
-        await m.answer_photo(file_id, caption=caption)
-    except TelegramAPIError:
-        await m.reply("تعذر جلب صورة الملف الشخصي لهذا الحساب.")
+        upload = await outgoing_photo_upload(m, file_id)
+        await m.answer_photo(upload, caption=caption)
+    except (TelegramAPIError, OSError, ValueError):
+        logger.exception("Could not fetch or blur profile photo for %s", target_id)
+        await m.reply("تعذر جلب صورة الملف الشخصي أو تطبيق التشويش عليها.")
 
 
 @router.message(F.text.in_({".جهاتي", "جهاتي"}))
@@ -295,10 +298,12 @@ async def text_id_command(m: Message):
         try:
             photos = await m.bot.get_user_profile_photos(user.id, limit=1)
             if photos.photos:
-                await m.answer_photo(photos.photos[0][-1].file_id, caption=card[:1024], reply_markup=keyboard)
+                file_id = photos.photos[0][-1].file_id
+                upload = await outgoing_photo_upload(m, file_id)
+                await m.answer_photo(upload, caption=card[:1024], reply_markup=keyboard)
                 return
-        except TelegramAPIError:
-            logger.debug("Could not attach profile photo to identity card for %s", user.id, exc_info=True)
+        except (TelegramAPIError, OSError, ValueError):
+            logger.debug("Could not attach or blur profile photo for identity card %s", user.id, exc_info=True)
     await m.answer(card, reply_markup=keyboard)
 
 

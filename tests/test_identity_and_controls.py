@@ -39,6 +39,7 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
             reply_to_message=None, bot=bot, answer=AsyncMock(), answer_photo=AsyncMock(),
         )
         with patch.object(rank_commands, "one", new=AsyncMock(side_effect=rank_one)), \
+             patch.object(rank_commands, "outgoing_photo_upload", new=AsyncMock(return_value="profile-photo")), \
              patch("zina.reply_templates.one", new=AsyncMock(side_effect=template_one)), \
              patch("zina.reply_templates.get_role", new=AsyncMock(return_value="مميز")):
             await rank_commands.text_id_command(message)

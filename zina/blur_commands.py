@@ -28,6 +28,20 @@ async def _blur_image(bot, file_id):
         return output
 
 
+async def outgoing_photo_upload(message: Message, file_id: str):
+    """Return the original photo or a blurred upload when group auto-blur is enabled."""
+    if message.chat.type == "private":
+        return file_id
+    setting = await one(
+        "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='auto_blur'",
+        (message.chat.id,),
+    )
+    if not setting or not setting[0]:
+        return file_id
+    output = await _blur_image(message.bot, file_id)
+    return BufferedInputFile(output.getvalue(), filename="zeena-blurred.jpg")
+
+
 def _image_file_id(message: Message):
     if message is None:
         return None
