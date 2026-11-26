@@ -27,6 +27,14 @@ class WordReactionMatchingTests(unittest.TestCase):
         )
         self.assertEqual(selected, "🔥")
 
+    def test_exact_keyword_matches_when_it_is_the_entire_message(self):
+        self.assertEqual(handlers._select_word_reaction("اسود", [("اسود", "🖤")]), "🖤")
+
+    def test_general_reaction_is_fallback_and_specific_keyword_wins(self):
+        rows = [("عام", "✨"), ("اسود", "🖤")]
+        self.assertEqual(handlers._select_word_reaction("كلام عادي", rows), "✨")
+        self.assertEqual(handlers._select_word_reaction("اسود", rows), "🖤")
+
 
 class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
@@ -50,12 +58,30 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
             patch.object(handlers, "ensure_group", new=AsyncMock()),
             patch.object(handlers, "one", new=AsyncMock(return_value=None)),
             patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[("#الجو", "🔥")])),
-            patch.object(handlers, "_schedule_message_reaction") as schedule,
+            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()) as apply_reaction,
             patch.object(handlers, "record_message_activity", new=AsyncMock()),
             patch.object(handlers, "all_rows", new=AsyncMock(return_value=[])),
         ):
             await handlers.text_handler(message)
-        schedule.assert_called_once_with(message.bot, -100789, 51, "🔥")
+        apply_reaction.assert_awaited_once_with(message.bot, -100789, 51, "🔥")
+
+    async def test_exact_keyword_reaction_is_attempted_even_when_saved_reply_matches(self):
+        message = self.message("اسود")
+        with (
+            patch.object(handlers, "ensure_group", new=AsyncMock()),
+            patch.object(
+                handlers,
+                "one",
+                new=AsyncMock(side_effect=[None, None, ("هذا رد الكلمة", "text", None, "")]),
+            ),
+            patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[("اسود", "🔥")])),
+            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()) as apply_reaction,
+            patch.object(handlers, "record_message_activity", new=AsyncMock()),
+            patch.object(handlers, "_send_filter_response", new=AsyncMock()) as send_reply,
+        ):
+            await handlers.text_handler(message)
+        apply_reaction.assert_awaited_once_with(message.bot, -100789, 51, "🔥")
+        send_reply.assert_awaited_once()
 
     async def test_setup_command_accepts_and_normalizes_leading_hash(self):
         message = self.message(".ضع تفاعل #الجو")
@@ -65,7 +91,7 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
             patch.object(handlers, "ensure_group", new=AsyncMock()),
             patch.object(handlers, "one", new=AsyncMock(return_value=None)),
             patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[])),
-            patch.object(handlers, "_schedule_message_reaction"),
+            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()),
             patch.object(handlers, "record_message_activity", new=AsyncMock()),
             patch.object(handlers, "_can_manage_word_reactions", new=AsyncMock(return_value=True)),
         ):

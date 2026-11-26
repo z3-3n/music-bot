@@ -29,6 +29,7 @@ from zina.config import OWNER_IDS
 from zina.db import all_rows, ensure_group, execute, one
 from zina.developer_alerts import notify_group_event
 from zina.developers import is_developer
+from zina.member_targets import resolve_member_target
 from zina.reply_templates import render_reply_template
 from zina.roles import (
     BASIC_POWER,
@@ -49,9 +50,8 @@ welcome_router = Router(name="channel_welcome")
 logger = logging.getLogger(__name__)
 flood = defaultdict(lambda: deque(maxlen=8))
 _word_reaction_cache = {}
-_reaction_tasks = set()
 _WORD_REACTION_CACHE_TTL = 5.0
-_MAX_PENDING_REACTION_REQUESTS = 32
+_GENERAL_REACTION_KEYWORDS = {"عام", "للجميع", "كل الرسائل"}
 BOT_CHANNEL_URL = "https://t.me/P3_3g"
 BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.IGNORECASE)
 ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*زينا[.!؟،\s]*$", re.IGNORECASE)
@@ -112,12 +112,17 @@ def _normalize_word_reaction_text(value: str) -> str:
 def _select_word_reaction(text: str, reaction_rows) -> str:
     normalized_text = _normalize_word_reaction_text(text)
     matches = []
+    general_emoji = None
     for keyword, emoji in reaction_rows:
         normalized_keyword = _normalize_word_reaction_text(keyword)
-        if normalized_keyword and normalized_keyword in normalized_text:
+        if normalized_keyword in _GENERAL_REACTION_KEYWORDS:
+            general_emoji = emoji
+        elif normalized_keyword and normalized_keyword in normalized_text:
             matches.append((len(normalized_keyword), emoji))
     if matches:
         return max(matches, key=lambda match: match[0])[1]
+    if general_emoji:
+        return general_emoji
     return "❤️" if "بوت" in normalized_text else "🖤"
 
 
@@ -128,18 +133,16 @@ async def _apply_message_reaction(bot, chat_id: int, message_id: int, emoji: str
             message_id=message_id,
             reaction=[{"type": "emoji", "emoji": emoji}],
         )
-    except TelegramAPIError:
-        logger.debug("Reaction %s is unavailable in chat %s", emoji, chat_id)
+    except TelegramAPIError as exc:
+        logger.warning(
+            "Telegram rejected reaction %s in chat %s (message %s): %s",
+            emoji,
+            chat_id,
+            message_id,
+            exc,
+        )
     except Exception:
         logger.exception("Could not set a reaction in chat %s", chat_id)
-
-
-def _schedule_message_reaction(bot, chat_id: int, message_id: int, emoji: str):
-    if len(_reaction_tasks) >= _MAX_PENDING_REACTION_REQUESTS:
-        return
-    task = asyncio.create_task(_apply_message_reaction(bot, chat_id, message_id, emoji))
-    _reaction_tasks.add(task)
-    task.add_done_callback(_reaction_tasks.discard)
 
 
 def contains_link(text: str, entities=None) -> bool:
@@ -152,7 +155,7 @@ def contains_link(text: str, entities=None) -> bool:
     return False
 
 async def target_reply(m):
-    return m.reply_to_message.from_user if m.reply_to_message else None
+    return await resolve_member_target(m)
 
 def _default_member_permissions(group_permissions=None):
     return group_permissions or ChatPermissions(
@@ -476,6 +479,8 @@ def submenu_keyboard(
         ]
     elif section == "locks":
         rows = [
+            [InlineKeyboardButton(text="🔒 قفل أمر", callback_data="zina:lock_command")],
+            [InlineKeyboardButton(text="🔓 فتح أمر", callback_data="zina:unlock_command")],
             [InlineKeyboardButton(text="📋 عرض الأوامر المقفلة", callback_data="zina:locks_list")],
             [InlineKeyboardButton(text="🔐 أقفال أنواع المحتوى", callback_data="zina:content_locks")],
             [InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")],
@@ -630,6 +635,18 @@ async def settings_callback(q: CallbackQuery):
         "features": "🧩 ميزات المجموعة",
         "alerts": "🔔 تنبيهات المالك",
     }
+    if action in ("lock_command", "unlock_command"):
+        pending_panel_input[(chat_id, q.from_user.id)] = (action, time.monotonic() + 300)
+        instruction = (
+            "أرسل اسم الأمر الذي تريد قفله. سأعرض لك بعدها أزرار اختيار الرتبة."
+            if action == "lock_command"
+            else "أرسل اسم الأمر الذي تريد فتحه."
+        )
+        await q.message.edit_text(
+            f"🔒 <b>إدارة قفل الأوامر</b>\n{instruction}\nاكتب «الغاء» لإلغاء العملية."
+        )
+        await q.answer()
+        return
     if action.startswith("feature_toggle:"):
         feature = action.split(":", 1)[1]
         defaults = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
@@ -1267,6 +1284,55 @@ async def text_handler(m: Message):
             pending_action = None
             await m.reply("لم تعد تملك صلاحية تعديل إعدادات المجموعة.")
     if pending_action:
+        if pending_action == "lock_command":
+            if await power(m.bot, chat_id, uid) < BASIC_POWER:
+                await m.reply("قفل الأوامر متاح لمالك المجموعة والأساسي وما فوق.")
+                return
+            command_name = text.strip().lstrip(".").strip()
+            if not command_name or len(command_name) > 80:
+                pending_panel_input[(chat_id, uid)] = (pending_action, time.monotonic() + 300)
+                await m.reply("أرسل اسم أمر صحيحاً لا يتجاوز 80 حرفاً، أو اكتب «الغاء».")
+                return
+            session_token = str(time.monotonic_ns())
+            pending_lock_role[(chat_id, uid)] = (
+                command_name,
+                time.monotonic() + 300,
+                session_token,
+            )
+            await m.reply(
+                f"اختر الحد الأدنى لرتبة تنفيذ الأمر <b>{html.escape(command_name)}</b>. "
+                "الرتبة المختارة وما فوقها فقط تستطيع استخدامه.",
+                reply_markup=_command_lock_keyboard(uid, session_token),
+            )
+            return
+        if pending_action == "unlock_command":
+            if await power(m.bot, chat_id, uid) < BASIC_POWER:
+                await m.reply("فتح الأوامر متاح لمالك المجموعة والأساسي وما فوق.")
+                return
+            command_name = text.strip().lstrip(".").strip()
+            if not command_name or len(command_name) > 80:
+                pending_panel_input[(chat_id, uid)] = (pending_action, time.monotonic() + 300)
+                await m.reply("أرسل اسم الأمر الصحيح الذي تريد فتحه، أو اكتب «الغاء».")
+                return
+            lock = await one(
+                "SELECT min_role FROM command_locks WHERE chat_id=? AND command=?",
+                (chat_id, command_name),
+            )
+            if not lock:
+                await m.reply("هذا الأمر غير مقفل.")
+                return
+            actor_power = await power(m.bot, chat_id, uid)
+            if not can_unlock_command(actor_power, lock[0]):
+                await m.reply(
+                    f"لا يمكنك فتح هذا الأمر؛ فتحه يتطلب رتبة <b>{html.escape(lock[0])}</b> أو رتبة أعلى."
+                )
+                return
+            await execute(
+                "DELETE FROM command_locks WHERE chat_id=? AND command=?",
+                (chat_id, command_name),
+            )
+            await m.reply("تم فتح الأمر للجميع.")
+            return
         if pending_action=="edit_rules":
             await ensure_group(chat_id)
             await execute("UPDATE groups_cfg SET rules=? WHERE chat_id=?",(text,chat_id))
@@ -1316,7 +1382,9 @@ async def text_handler(m: Message):
                 return
         reaction_rows = await _word_reactions_for_chat(chat_id)
         selected_emoji = _select_word_reaction(text, reaction_rows)
-        _schedule_message_reaction(m.bot, chat_id, m.message_id, selected_emoji)
+        # Await the API call so exact-keyword messages that also trigger a saved
+        # reply do not return before the reaction request has been attempted.
+        await _apply_message_reaction(m.bot, chat_id, m.message_id, selected_emoji)
         await record_message_activity(chat_id, uid, m.message_id)
 
     if text == ".قفل امر" or text.startswith(".قفل امر "):
@@ -1388,7 +1456,10 @@ async def text_handler(m: Message):
             return
         target = await target_reply(m)
         if not target:
-            await m.reply("استخدم الأمر بالرد على رسالة العضو.")
+            await m.reply(
+                "رد على رسالة العضو أو اكتب @username بعد الأمر. "
+                "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل اسم المستخدم."
+            )
             return
         raising = text.startswith(".رفع ")
         role_name = after(text, ".رفع " if raising else ".تنزيل ").strip()
@@ -1483,7 +1554,10 @@ async def text_handler(m: Message):
                     logger.warning("Telegram message action failed: %s", error)
                 return
             if not target:
-                await m.reply("استخدم الأمر بالرد على رسالة العضو.")
+                await m.reply(
+                    "رد على رسالة العضو أو اكتب @username بعد الأمر. "
+                    "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل اسم المستخدم."
+                )
                 return
             target_role = await get_role(chat_id, target.id)
             if target_role and action in {"ban", "kick", "mute"}:

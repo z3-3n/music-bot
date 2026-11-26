@@ -39,6 +39,116 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
                          "notification_message_id", "read_message_id",
                          "sent_at", "read_at"}.issubset(columns))
 
+    async def test_group_type_selection_links_to_private_bot_chat(self):
+        whisper_id = await self.make_whisper(state="choosing_type", content_type="text")
+        query = SimpleNamespace(
+            from_user=SimpleNamespace(id=11),
+            data=f"wh:type:{whisper_id}:t",
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=99, type="supergroup"),
+                edit_text=AsyncMock(),
+            ),
+            bot=SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="zeena_bot"))),
+            answer=AsyncMock(),
+        )
+        await whispers.whisper_callback(query)
+        state = (await db.one("SELECT state FROM whispers WHERE id=?", (whisper_id,)))[0]
+        self.assertEqual(state, "awaiting_text")
+        self.assertIn("في الخاص فقط", query.message.edit_text.await_args.args[0])
+        keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
+        self.assertEqual(
+            keyboard.inline_keyboard[0][0].url,
+            f"https://t.me/zeena_bot?start=whisper_{whisper_id}",
+        )
+
+    async def test_private_start_payload_prompts_sender_for_content(self):
+        whisper_id = await self.make_whisper(state="awaiting_text")
+        await db.execute("UPDATE whispers SET expires_at=? WHERE id=?", (9999999999, whisper_id))
+        message = SimpleNamespace(
+            text=f"/start whisper_{whisper_id}",
+            chat=SimpleNamespace(type="private", id=11),
+            from_user=SimpleNamespace(id=11),
+            answer=AsyncMock(),
+        )
+        await whispers.whisper_private_start(message)
+        message.answer.assert_awaited_once()
+        self.assertIn("أرسل نص الهمسة", message.answer.await_args.args[0])
+
+    async def test_group_content_is_deleted_and_never_saved(self):
+        whisper_id = await self.make_whisper(state="awaiting_text", content="")
+        await db.execute("UPDATE whispers SET expires_at=? WHERE id=?", (9999999999, whisper_id))
+        bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="zeena_bot")))
+        message = SimpleNamespace(
+            text="هذه همسة خاصة",
+            photo=None, video=None, video_note=None, audio=None, voice=None,
+            document=None, animation=None, sticker=None, caption=None,
+            entities=None, caption_entities=None,
+            chat=SimpleNamespace(id=99, type="supergroup"),
+            from_user=SimpleNamespace(id=11, is_bot=False),
+            delete=AsyncMock(), answer=AsyncMock(), bot=bot,
+        )
+        await whispers.whisper_content_input(message)
+        message.delete.assert_awaited_once()
+        state, text = await db.one(
+            "SELECT state,text_content FROM whispers WHERE id=?", (whisper_id,)
+        )
+        self.assertEqual((state, text), ("awaiting_text", ""))
+        self.assertIn("في الخاص", message.answer.await_args.args[0])
+        self.assertIn(
+            f"https://t.me/zeena_bot?start=whisper_{whisper_id}",
+            message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url,
+        )
+
+    async def test_private_content_is_saved_and_sender_gets_approval_buttons(self):
+        whisper_id = await self.make_whisper(state="awaiting_text")
+        await db.execute("UPDATE whispers SET expires_at=? WHERE id=?", (9999999999, whisper_id))
+        message = self.input_message(text="هذه همسة خاصة")
+        with patch.object(whispers, "_present_whisper", new=AsyncMock(return_value=True)) as preview:
+            await whispers.whisper_content_input(message)
+        preview.assert_awaited_once()
+        state, text = await db.one(
+            "SELECT state,text_content FROM whispers WHERE id=?", (whisper_id,)
+        )
+        self.assertEqual((state, text), ("draft_ready", "هذه همسة خاصة"))
+
+    async def test_private_preview_send_button_requires_sender_confirmation(self):
+        whisper_id = await self.make_whisper(state="draft_ready", content="محتوى سري")
+        await db.execute(
+            "UPDATE whispers SET media_file_id=NULL,content_type='text',text_content=? WHERE id=?",
+            ("محتوى سري", whisper_id),
+        )
+        query, bot = self.callback_fixture(whisper_id, user_id=11, chat_id=11, action="send")
+        bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=901))
+        await whispers.whisper_callback(query)
+        bot.send_message.assert_awaited_once()
+        self.assertEqual(bot.send_message.await_args.args[0], 22)
+        state, notice_id = await db.one(
+            "SELECT state,notification_message_id FROM whispers WHERE id=?", (whisper_id,)
+        )
+        self.assertEqual((state, notice_id), ("sent", 901))
+        query.answer.assert_awaited_once_with("تم إرسال إشعار الهمسة للمستلم.")
+
+    async def test_whisper_command_accepts_known_username_and_removes_target_marker_from_text(self):
+        from aiogram.types import User
+
+        target = User(id=22, is_bot=False, first_name="Recipient", username="recipient")
+        message = SimpleNamespace(
+            text=".ه باليوزر @recipient مرحباً",
+            chat=SimpleNamespace(id=-10099, type="supergroup", title="اختبار"),
+            from_user=SimpleNamespace(id=11, is_bot=False),
+            reply_to_message=None,
+            delete=AsyncMock(),
+            answer=AsyncMock(),
+        )
+        with (
+            patch.object(whispers, "resolve_member_target", new=AsyncMock(return_value=target)),
+            patch.object(whispers, "_whispers_enabled", new=AsyncMock(return_value=True)),
+            patch.object(whispers, "_create_whisper", new=AsyncMock()) as create,
+        ):
+            await whispers.whisper_start(message)
+        message.delete.assert_awaited_once()
+        create.assert_awaited_once_with(message, target, "مرحباً")
+
     async def test_delivery_is_owner_claimed_and_persists_private_notice(self):
         whisper_id = await self.make_whisper()
         notice = SimpleNamespace(message_id=700)

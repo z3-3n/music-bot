@@ -96,6 +96,7 @@ def command_menu_keyboard():
         for key in keys
     ]
     rows.append([InlineKeyboardButton(text="🧩 الأوامر المضافة للمجموعة", callback_data="cmdmenu:custom")])
+    rows.append([InlineKeyboardButton(text="⚙️ أزرار التفعيل والمنع والقفل", callback_data="cmdmenu:panel")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -112,13 +113,15 @@ async def show_command_menu(target: Message | CallbackQuery, section: str | None
             for alias, command in rows[:50]
         ) if rows else "\nلا توجد اختصارات مضافة حالياً."
         markup = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="↩️ كل الأوامر", callback_data="cmdmenu:home")]
+            [InlineKeyboardButton(text="↩️ كل الأوامر", callback_data="cmdmenu:home")],
+            [InlineKeyboardButton(text="⚙️ أزرار التحكم", callback_data="cmdmenu:panel")],
         ])
     elif section in COMMAND_MENU_SECTIONS:
         title, body = COMMAND_MENU_SECTIONS[section]
         body = f"📚 <b>{title}</b>\n\n{body}"
         markup = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="↩️ كل الأوامر", callback_data="cmdmenu:home")]
+            [InlineKeyboardButton(text="↩️ كل الأوامر", callback_data="cmdmenu:home")],
+            [InlineKeyboardButton(text="⚙️ أزرار التحكم", callback_data="cmdmenu:panel")],
         ])
     else:
         body = (
@@ -144,8 +147,35 @@ async def command_menu_slash(message: Message):
 @router.callback_query(F.data.startswith("cmdmenu:"))
 async def command_menu_callback(query: CallbackQuery):
     parts = (query.data or "").split(":")
-    section = parts[2] if len(parts) > 2 else None
-    await show_command_menu(query, section)
+    if len(parts) > 2 and parts[1] == "section":
+        section = parts[2]
+    else:
+        section = parts[1] if len(parts) > 1 else "home"
+    if section == "panel":
+        if not query.message or query.message.chat.type == "private":
+            await query.answer("افتح أزرار التحكم من داخل المجموعة بكتابة /panel.", show_alert=True)
+            return
+        from zina.db import ensure_group
+        from zina.handlers import settings_keyboard
+        from zina.roles import can_manage_group
+
+        chat_id = query.message.chat.id
+        if not query.from_user or not await can_manage_group(query.bot, chat_id, query.from_user.id):
+            await query.answer("أزرار التحكم متاحة لمدير المجموعة والرتب الأعلى فقط.", show_alert=True)
+            return
+        await ensure_group(chat_id)
+        cfg = await one(
+            "SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",
+            (chat_id,),
+        )
+        await query.message.edit_text(
+            "⚙️ <b>أزرار التحكم بالمجموعة</b>\n"
+            "اختر قسماً للتفعيل أو التعطيل والمنع والقفل والفتح:",
+            reply_markup=settings_keyboard(cfg),
+        )
+        await query.answer()
+        return
+    await show_command_menu(query, None if section == "home" else section)
 
 
 def _extract_response_content(message: Message):
