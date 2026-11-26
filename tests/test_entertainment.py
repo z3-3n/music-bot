@@ -77,6 +77,53 @@ class EntertainmentCatalogTests(unittest.TestCase):
 
 
 class CommandAliasDispatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_add_command_prompt_starts_flow_and_captures_builtin_without_dispatch(self):
+        from zina.command_locks import CommandTextMiddleware
+        from zina.handlers import pending_custom_command, text_handler
+
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        key = (-100123, 55)
+        start_message = Message(
+            message_id=1,
+            date=datetime.now(UTC),
+            chat=Chat(id=-100123, type="supergroup"),
+            from_user=User(id=55, is_bot=False, first_name="Owner"),
+            text="اضف امر",
+        ).as_(bot)
+        old_command_message = Message(
+            message_id=2,
+            date=datetime.now(UTC),
+            chat=Chat(id=-100123, type="supergroup"),
+            from_user=User(id=55, is_bot=False, first_name="Owner"),
+            text="ا",
+        ).as_(bot)
+        async def dispatch_handler(event, _data):
+            return await text_handler(event)
+
+        dispatch = AsyncMock(side_effect=dispatch_handler)
+        try:
+            with (
+                patch.dict(pending_custom_command, {}, clear=True),
+                patch("zina.command_locks.record_group_message", new=AsyncMock()),
+                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[])),
+                patch("zina.command_locks.power", new=AsyncMock(return_value=800)),
+                patch("zina.handlers.require_owner_basic", new=AsyncMock(return_value=True)),
+                patch("zina.handlers.ensure_group", new=AsyncMock()),
+                patch("zina.handlers.one", new=AsyncMock(return_value=None)),
+                patch("zina.handlers._word_reactions_for_chat", new=AsyncMock(return_value=[])),
+                patch("zina.handlers._schedule_message_reaction"),
+                patch("zina.handlers.record_message_activity", new=AsyncMock()),
+                patch.object(Message, "reply", new=AsyncMock()),
+            ):
+                await CommandTextMiddleware()(dispatch, start_message, {})
+                self.assertEqual(pending_custom_command[key][0], "old")
+                dispatch.reset_mock()
+                await CommandTextMiddleware()(dispatch, old_command_message, {})
+                self.assertEqual(pending_custom_command[key][0:2], ("new", "ا"))
+                dispatch.assert_not_awaited()
+        finally:
+            await bot.session.close()
+
     async def test_add_command_captures_old_command_without_running_it_then_alias_runs_it(self):
         from zina.command_locks import CommandTextMiddleware
         from zina.handlers import pending_custom_command

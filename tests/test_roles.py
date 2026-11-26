@@ -2,10 +2,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from zina.roles import ROLE_POWER, has_bot_role, power
+from zina.roles import _MEMBER_STATUS_CACHE, ROLE_POWER, has_bot_role, power
 
 
 class EffectiveRolePowerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        _MEMBER_STATUS_CACHE.clear()
+
     async def test_any_assigned_zeena_rank_is_detected_as_protected(self):
         with patch("zina.roles.get_role", new=AsyncMock(return_value="مميز")):
             self.assertTrue(await has_bot_role(-1001, 55))
