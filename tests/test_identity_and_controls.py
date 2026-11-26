@@ -100,15 +100,14 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_active_members_are_displayed_as_clickable_account_names(self):
+        async def get_member(_chat_id, user_id):
+            username = "alice_user" if user_id == 1 else None
+            name = "Alice" if user_id == 1 else "Legacy Member"
+            return SimpleNamespace(user=SimpleNamespace(full_name=name, username=username))
+
         message = SimpleNamespace(
             chat=SimpleNamespace(id=-100123, type="supergroup"),
-            bot=SimpleNamespace(
-                get_chat_member=AsyncMock(
-                    return_value=SimpleNamespace(
-                        user=SimpleNamespace(full_name="Legacy Member")
-                    )
-                )
-            ),
+            bot=SimpleNamespace(get_chat_member=AsyncMock(side_effect=get_member)),
             reply=AsyncMock(),
             answer=AsyncMock(),
         )
@@ -124,10 +123,13 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
             await active_members_list(message)
 
         body = message.reply.await_args.args[0]
-        self.assertIn('<a href="tg://user?id=1">1. Alice &amp; &lt;Friends&gt;</a>', body)
+        self.assertIn('<a href="tg://user?id=1">1. @alice_user</a>', body)
         self.assertIn('<a href="tg://user?id=2">2. @sample_user</a>', body)
         self.assertIn('<a href="tg://user?id=3">3. Legacy Member</a>', body)
-        message.bot.get_chat_member.assert_awaited_once_with(-100123, 3)
+        self.assertNotIn("عضو 1", body)
+        self.assertNotIn("عضو 2", body)
+        self.assertNotIn("عضو 3", body)
+        self.assertEqual(message.bot.get_chat_member.await_count, 2)
 
     async def test_lock_rank_keyboard_routes_each_rank_to_an_indexed_callback(self):
         keyboard = _command_lock_keyboard(55, "session-token")

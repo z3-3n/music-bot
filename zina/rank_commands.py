@@ -355,15 +355,17 @@ async def active_members_list(m: Message):
     semaphore = asyncio.Semaphore(5)
 
     async def linked_member_name(user_id, display_name, username):
-        label = display_name or (f"@{username}" if username else None)
-        if not label:
+        if username:
+            label = f"@{username}"
+        else:
             async with semaphore:
                 try:
                     member = await m.bot.get_chat_member(m.chat.id, user_id)
-                    label = member.user.full_name or str(user_id)
+                    profile = member.user
+                    label = f"@{profile.username}" if profile.username else (display_name or profile.full_name)
                 except TelegramAPIError:
-                    label = f"عضو {user_id}"
-        return html.escape(label)
+                    label = display_name
+        return html.escape(label or "عضو")
 
     names = await asyncio.gather(
         *(linked_member_name(user_id, display_name, username)
