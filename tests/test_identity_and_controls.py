@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from zina import rank_commands
 from zina.handlers import _command_lock_keyboard
+from zina.rank_commands import active_members_list
 
 
 class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
@@ -38,6 +39,7 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
             reply_to_message=None, bot=bot, answer=AsyncMock(), answer_photo=AsyncMock(),
         )
         with patch.object(rank_commands, "one", new=AsyncMock(side_effect=rank_one)), \
+             patch.object(rank_commands, "outgoing_photo_upload", new=AsyncMock(return_value="profile-photo")), \
              patch("zina.reply_templates.one", new=AsyncMock(side_effect=template_one)), \
              patch("zina.reply_templates.get_role", new=AsyncMock(return_value="مميز")):
             await rank_commands.text_id_command(message)
@@ -90,12 +92,44 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
             reply_to_message=Message.model_construct(photo=[PhotoSize.model_construct(file_id="reply", file_unique_id="reply", width=10, height=10)]),
         )
         handler = AsyncMock(return_value="handled")
-        with patch("zina.command_locks.execute", new=AsyncMock()) as execute:
+        with patch("zina.command_locks.record_group_message", new=AsyncMock()) as record:
             result = await CommandTextMiddleware()(handler, event, {})
         self.assertEqual(result, "handled")
-        queries = [call.args[0] for call in execute.await_args_list]
-        self.assertTrue(any("photos=photos+1" in query for query in queries))
-        self.assertTrue(any("comments=comments+1" in query for query in queries))
+        record.assert_awaited_once_with(
+            -100123, 55, "sample_user", "sample", photo=True, comment=True
+        )
+
+    async def test_active_members_are_displayed_as_clickable_account_names(self):
+        async def get_member(_chat_id, user_id):
+            username = "alice_user" if user_id == 1 else None
+            name = "Alice" if user_id == 1 else "Legacy Member"
+            return SimpleNamespace(user=SimpleNamespace(full_name=name, username=username))
+
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-100123, type="supergroup"),
+            bot=SimpleNamespace(get_chat_member=AsyncMock(side_effect=get_member)),
+            reply=AsyncMock(),
+            answer=AsyncMock(),
+        )
+        rows = [
+            (1, 42, "Alice & <Friends>", None),
+            (2, 35, None, "sample_user"),
+            (3, 20, None, None),
+        ]
+        with (
+            patch("zina.rank_commands.one", new=AsyncMock(return_value=None)),
+            patch("zina.rank_commands.all_rows", new=AsyncMock(return_value=rows)),
+        ):
+            await active_members_list(message)
+
+        body = message.reply.await_args.args[0]
+        self.assertIn('<a href="tg://user?id=1">1. @alice_user</a>', body)
+        self.assertIn('<a href="tg://user?id=2">2. @sample_user</a>', body)
+        self.assertIn('<a href="tg://user?id=3">3. Legacy Member</a>', body)
+        self.assertNotIn("عضو 1", body)
+        self.assertNotIn("عضو 2", body)
+        self.assertNotIn("عضو 3", body)
+        self.assertEqual(message.bot.get_chat_member.await_count, 2)
 
     async def test_lock_rank_keyboard_routes_each_rank_to_an_indexed_callback(self):
         keyboard = _command_lock_keyboard(55, "session-token")

@@ -1,14 +1,17 @@
+import asyncio
 import html
 import json
 import logging
 import random
 import re
 import time
+import unicodedata
 from collections import defaultdict, deque
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import (
@@ -20,7 +23,7 @@ from aiogram.types import (
     Message,
 )
 
-from zina.bank import apply_points
+from zina.bank import record_message_activity
 from zina.command_locks import CONTENT_LOCK_TYPES, message_content_types
 from zina.config import OWNER_IDS
 from zina.db import all_rows, ensure_group, execute, one
@@ -35,17 +38,30 @@ from zina.roles import (
     can_manage_group,
     can_unlock_command,
     get_role,
+    has_bot_role,
     is_exempt,
     is_group_creator,
     power,
 )
 
 router = Router()
+welcome_router = Router(name="channel_welcome")
 logger = logging.getLogger(__name__)
 flood = defaultdict(lambda: deque(maxlen=8))
+_word_reaction_cache = {}
+_reaction_tasks = set()
+_WORD_REACTION_CACHE_TTL = 5.0
+_MAX_PENDING_REACTION_REQUESTS = 32
 BOT_CHANNEL_URL = "https://t.me/P3_3g"
 BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.IGNORECASE)
 ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*زينا[.!؟،\s]*$", re.IGNORECASE)
+FEATURE_PANEL_SETTINGS = (
+    ("whispers", "الهمسات", True),
+    ("member_replies", "ردود الأعضاء", False),
+    ("auto_blur", "التشويش التلقائي", False),
+    ("fun_ranks", "رتب التسلية", True),
+    ("id_with_photo", "صورة بطاقة الآيدي", False),
+)
 
 def get_text(m: Message):
     return (m.text or m.caption or "").strip()
@@ -61,6 +77,69 @@ async def _can_manage_word_reactions(bot, chat_id: int, user_id: int) -> bool:
         or await is_group_creator(bot, chat_id, user_id)
         or await is_exempt(chat_id, user_id)
     )
+
+
+async def _word_reactions_for_chat(chat_id: int):
+    loop = asyncio.get_running_loop()
+    key = (id(loop), chat_id)
+    cached = _word_reaction_cache.get(key)
+    now = time.monotonic()
+    if cached and now - cached[0] < _WORD_REACTION_CACHE_TTL:
+        return cached[1]
+    await execute(
+        "INSERT OR IGNORE INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES(?,?,?,?)",
+        (chat_id, "زينا", "❤️", 0),
+    )
+    rows = await all_rows(
+        "SELECT keyword,emoji FROM word_reactions WHERE chat_id=?", (chat_id,)
+    )
+    if len(_word_reaction_cache) > 1024:
+        _word_reaction_cache.clear()
+    _word_reaction_cache[key] = (now, rows)
+    return rows
+
+
+def _normalize_word_reaction_text(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value or "").casefold()
+    cleaned = []
+    for char in normalized:
+        if char == "ـ" or unicodedata.category(char).startswith("M"):
+            continue
+        cleaned.append(" " if unicodedata.category(char).startswith("P") else char)
+    return " ".join("".join(cleaned).split()).lstrip("#").strip()
+
+
+def _select_word_reaction(text: str, reaction_rows) -> str:
+    normalized_text = _normalize_word_reaction_text(text)
+    matches = []
+    for keyword, emoji in reaction_rows:
+        normalized_keyword = _normalize_word_reaction_text(keyword)
+        if normalized_keyword and normalized_keyword in normalized_text:
+            matches.append((len(normalized_keyword), emoji))
+    if matches:
+        return max(matches, key=lambda match: match[0])[1]
+    return "❤️" if "بوت" in normalized_text else "🖤"
+
+
+async def _apply_message_reaction(bot, chat_id: int, message_id: int, emoji: str):
+    try:
+        await bot.set_message_reaction(
+            chat_id=chat_id,
+            message_id=message_id,
+            reaction=[{"type": "emoji", "emoji": emoji}],
+        )
+    except TelegramAPIError:
+        logger.debug("Reaction %s is unavailable in chat %s", emoji, chat_id)
+    except Exception:
+        logger.exception("Could not set a reaction in chat %s", chat_id)
+
+
+def _schedule_message_reaction(bot, chat_id: int, message_id: int, emoji: str):
+    if len(_reaction_tasks) >= _MAX_PENDING_REACTION_REQUESTS:
+        return
+    task = asyncio.create_task(_apply_message_reaction(bot, chat_id, message_id, emoji))
+    _reaction_tasks.add(task)
+    task.add_done_callback(_reaction_tasks.discard)
 
 
 def contains_link(text: str, entities=None) -> bool:
@@ -180,12 +259,12 @@ async def require_owner_basic(m):
 @router.message(Command("start"))
 async def start(m: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⚙️ الإعدادات", callback_data="zinastart:settings")],
+        [InlineKeyboardButton(text="📚 الأوامر", callback_data="cmdmenu:home")],
         [InlineKeyboardButton(text="➕ إضافة زينا إلى مجموعة", url="https://t.me/" + (await m.bot.get_me()).username + "?startgroup=true")]
     ])
     await m.answer(
         "🖤 أهلاً بك في <b>زينا | ZEENA</b>\n"
-        "بوت إدارة وحماية المجموعات. أضفني إلى مجموعتك، ثم افتح الإعدادات من داخلها.",
+        "بوت إدارة وحماية المجموعات. أضفني إلى مجموعتك، ثم استخدم /commands لدليل الأوامر أو /panel للإعدادات.",
         reply_markup=keyboard
     )
 
@@ -239,9 +318,11 @@ async def bot_call_reply(m: Message):
 
 @router.message(Command("help"))
 async def help_command(m: Message):
+    from zina.owner_commands import command_menu_keyboard
+
     await m.answer(
         "🖤 <b>قائمة أوامر زينا | ZEENA</b>\n\n"
-        "<b>الأساسيات:</b> /start ، /help ، /id ، /settings ، /panel ، /stats ، /shortcuts ، ا أو ايدي لبطاقة الآيدي\n"
+        "<b>الأساسيات:</b> /start ، /commands ، /help ، /id ، /panel ، /stats ، /shortcuts ، ا أو ايدي لبطاقة الآيدي\n"
         "<b>المطورون:</b> /dev أو لوحة المطورين (لأعضاء فريق ZEENA فقط وفي الخاص).\n"
         "<b>الإدارة:</b> حظر ، فك حظر ، طرد ، كتم ، فك كتم ، تحذير ، مسح ، تثبيت\n"
         "<b>الحماية:</b> ترحيب تشغيل/ايقاف ، منع الروابط تشغيل/ايقاف ، منع التكرار تشغيل/ايقاف\n"
@@ -259,14 +340,15 @@ async def help_command(m: Message):
         "<b>الرسائل الخاصة:</b> أرسل خاص @username أو الآيدي ثم نص الرسالة (للمدير وما فوق)\n"
         "<b>الذكاء:</b> سؤال+ اكتب سؤالك وواصل الاستفسار في نفس المحادثة لمدة 7 أيام ، تشغيل الذكاء ، ايقاف الذكاء (للمالك وما فوق)\n"
         "<b>أوامر إضافية:</b> قفل امر ثم اختر الرتبة من الأزرار، ضع تفاعل الكلمة (لصاحب المجموعة والمطورين)، تفعيل/تعطيل الايدي بالصورة، تفعيل/تعطيل التشويش، والاختصارات. كل رسالة فيها بوت تتفاعل ❤️.\n\n"
-        "ملاحظة: الموسيقى داخل المكالمات تحتاج مكوّناً صوتياً منفصلاً، وليست مفعّلة في نسخة Bot API الحالية."
+        "ملاحظة: الموسيقى داخل المكالمات تحتاج مكوّناً صوتياً منفصلاً، وليست مفعّلة في نسخة Bot API الحالية.",
+        reply_markup=command_menu_keyboard(),
     )
 
 
 @router.callback_query(F.data == "zinastart:settings")
 async def start_settings_callback(q: CallbackQuery):
     if not q.message or q.message.chat.type == "private":
-        await q.answer("افتح /settings داخل المجموعة لإدارة إعداداتها.", show_alert=True)
+        await q.answer("افتح /panel داخل المجموعة لإدارة إعداداتها.", show_alert=True)
         return
     chat_id = q.message.chat.id
     if not q.from_user or not await can_manage_group(q.bot, chat_id, q.from_user.id):
@@ -336,8 +418,12 @@ def settings_keyboard(cfg):
             InlineKeyboardButton(text="⭐ النقاط", callback_data="zina:points"),
         ],
         [
-            InlineKeyboardButton(text="🔒 قفل الأوامر", callback_data="zina:locks"),
+            InlineKeyboardButton(text="🔒 الأوامر والمحتوى", callback_data="zina:locks"),
             InlineKeyboardButton(text="📊 الإحصائيات", callback_data="zina:stats"),
+        ],
+        [
+            InlineKeyboardButton(text="🧩 ميزات المجموعة", callback_data="zina:features"),
+            InlineKeyboardButton(text="🔔 تنبيهات المالك", callback_data="zina:alerts"),
         ],
         [InlineKeyboardButton(text=state("الترحيب",cfg[0]),callback_data="zina:toggle:welcome")],
         [InlineKeyboardButton(text=state("منع التكرار",cfg[1]),callback_data="zina:toggle:antiflood")],
@@ -345,7 +431,26 @@ def settings_keyboard(cfg):
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
 
-def submenu_keyboard(section, cfg, ai_enabled=True, content_lock_state=None):
+async def _feature_panel_state(chat_id: int) -> dict[str, bool]:
+    state = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
+    rows = await all_rows(
+        "SELECT feature,enabled FROM feature_settings WHERE chat_id=?",
+        (chat_id,),
+    )
+    for feature, enabled in rows:
+        if feature in state:
+            state[feature] = bool(enabled)
+    return state
+
+
+def submenu_keyboard(
+    section,
+    cfg,
+    ai_enabled=True,
+    content_lock_state=None,
+    feature_state=None,
+    alert_enabled=True,
+):
     rows = []
     if section == "security":
         rows = [
@@ -384,6 +489,22 @@ def submenu_keyboard(section, cfg, ai_enabled=True, content_lock_state=None):
             )]
             for lock_type, label in CONTENT_LOCK_TYPES
         ]
+    elif section == "features":
+        feature_state = feature_state or {
+            key: default for key, _label, default in FEATURE_PANEL_SETTINGS
+        }
+        rows = [
+            [InlineKeyboardButton(
+                text=f"{'🟠 إيقاف' if feature_state.get(key, default) else '🩵 تشغيل'} {label}",
+                callback_data=f"zina:feature_toggle:{key}",
+            )]
+            for key, label, default in FEATURE_PANEL_SETTINGS
+        ]
+    elif section == "alerts":
+        rows = [[InlineKeyboardButton(
+            text=f"{'🟠 إيقاف' if alert_enabled else '🩵 تشغيل'} تنبيهات المالك",
+            callback_data="zina:owner_alerts_toggle",
+        )]]
     elif section == "ai":
         rows = [
             [InlineKeyboardButton(text=f"{'🟠 إيقاف' if ai_enabled else '🩵 تشغيل'} الذكاء الاصطناعي", callback_data="zina:ai_toggle")],
@@ -505,8 +626,61 @@ async def settings_callback(q: CallbackQuery):
         "ai": "🤖 إعدادات الذكاء الاصطناعي",
         "fun": "🎮 إعدادات الترفيه",
         "points": "⭐ إعدادات النقاط",
-        "locks": "🔒 إعدادات قفل الأوامر",
+        "locks": "🔒 إعدادات الأوامر والمحتوى",
+        "features": "🧩 ميزات المجموعة",
+        "alerts": "🔔 تنبيهات المالك",
     }
+    if action.startswith("feature_toggle:"):
+        feature = action.split(":", 1)[1]
+        defaults = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
+        if feature not in defaults:
+            await q.answer("الميزة غير معروفة.", show_alert=True)
+            return
+        row = await one(
+            "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature=?",
+            (chat_id, feature),
+        )
+        current = bool(row[0]) if row else defaults[feature]
+        enabled = int(not current)
+        await execute(
+            "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,feature) DO UPDATE SET enabled=excluded.enabled, "
+            "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, feature, enabled, q.from_user.id),
+        )
+        await q.message.edit_text(
+            "🧩 <b>ميزات المجموعة</b>\nتم حفظ الإعدادات:",
+            reply_markup=submenu_keyboard(
+                "features", cfg, feature_state=await _feature_panel_state(chat_id)
+            ),
+        )
+        await q.answer("تم حفظ الإعداد.")
+        return
+    if action == "owner_alerts_toggle":
+        authorized = await power(q.bot, chat_id, q.from_user.id) >= BASIC_POWER
+        if not authorized:
+            try:
+                member = await q.bot.get_chat_member(chat_id, q.from_user.id)
+                authorized = getattr(member.status, "value", member.status) == "creator"
+            except TelegramAPIError:
+                authorized = False
+        if not authorized:
+            await q.answer("تنبيهات المالك لمالك المجموعة أو المالك الأساسي وما فوق.", show_alert=True)
+            return
+        row = await one("SELECT enabled FROM group_alert_settings WHERE chat_id=?", (chat_id,))
+        enabled = int(not (bool(row[0]) if row else True))
+        await execute(
+            "INSERT INTO group_alert_settings(chat_id,enabled,updated_by) VALUES(?,?,?) "
+            "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled, "
+            "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, enabled, q.from_user.id),
+        )
+        await q.message.edit_text(
+            "🔔 <b>تنبيهات المالك</b>\nتم حفظ الإعداد:",
+            reply_markup=submenu_keyboard("alerts", cfg, alert_enabled=bool(enabled)),
+        )
+        await q.answer("تم حفظ الإعداد.")
+        return
     if action == "content_locks":
         rows = await all_rows(
             "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
@@ -687,13 +861,26 @@ async def settings_callback(q: CallbackQuery):
         return
     if action in titles:
         ai_enabled = True
+        feature_state = None
+        alert_enabled = True
         if action == "ai":
             group_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
             global_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
             ai_enabled = bool(group_row[0] if group_row else (global_row[0] if global_row else 1))
+        elif action == "features":
+            feature_state = await _feature_panel_state(chat_id)
+        elif action == "alerts":
+            alert_row = await one("SELECT enabled FROM group_alert_settings WHERE chat_id=?", (chat_id,))
+            alert_enabled = bool(alert_row[0]) if alert_row else True
         await q.message.edit_text(
             titles[action] + "\nاختر الإعداد أو الإجراء المطلوب:",
-            reply_markup=submenu_keyboard(action, cfg, ai_enabled=ai_enabled),
+            reply_markup=submenu_keyboard(
+                action,
+                cfg,
+                ai_enabled=ai_enabled,
+                feature_state=feature_state,
+                alert_enabled=alert_enabled,
+            ),
         )
         await q.answer()
         return
@@ -748,7 +935,11 @@ async def edited_message_protection(m: Message):
         (m.chat.id,),
     )
     blocked_types.intersection_update({row[0] for row in enabled_rows} | {"links"})
-    if not blocked_types or await can_manage_group(m.bot, m.chat.id, m.from_user.id):
+    if (
+        not blocked_types
+        or await has_bot_role(m.chat.id, m.from_user.id)
+        or await can_manage_group(m.bot, m.chat.id, m.from_user.id)
+    ):
         return
     try:
         await m.delete()
@@ -760,39 +951,62 @@ async def edited_message_protection(m: Message):
     )
 
 
-@router.message(F.new_chat_members)
-async def welcome(m: Message):
-    await ensure_group(m.chat.id)
-    cfg = await one("SELECT welcome FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
+def _welcome_caption(chat, user) -> str:
+    display_name = html.escape(user.full_name)
+    group_name = html.escape(chat.title or "المجموعة")
+    username = f'<a href="tg://user?id={user.id}">@{html.escape(user.username)}</a>' if user.username else "لا يوجد"
+    joined_at = datetime.now(ZoneInfo("Asia/Aden")).strftime("%Y/%m/%d — %I:%M %p")
+    return (
+        f"حيا وقوا يا <b>{display_name}</b>، نورت <b>{group_name}</b>\n"
+        "أهم شيء الأخلاق ورخاي الطبع والرقدة بحين والالتزام بالقوانين، "
+        "وخذ راحتك وافتهن وأنس، لا تدفع لا إيجار ولا شي 😹🌹\n"
+        "━━━━━━━━━━━━━━\n"
+        f"👤 الاسم: {display_name}\n"
+        f"🔗 اليوزر: {username}\n"
+        f"🆔 الآيدي: <code>{user.id}</code>\n"
+        f"🕒 تاريخ ووقت الانضمام: {joined_at}"
+    )
+
+
+async def _send_welcome(bot, chat, user):
+    await ensure_group(chat.id)
+    cfg = await one("SELECT welcome FROM groups_cfg WHERE chat_id=?", (chat.id,))
     if not cfg or not cfg[0]:
         return
-    joined_at = datetime.now(ZoneInfo("Asia/Aden")).strftime("%Y/%m/%d — %I:%M %p")
-    for u in m.new_chat_members:
-        if u.is_bot:
-            continue
-        display_name = html.escape(u.full_name)
-        username = f'<a href="tg://user?id={u.id}">@{html.escape(u.username)}</a>' if u.username else "لا يوجد"
-        caption = (
-            "🖤 <b>أهلاً بك في زينا</b>\n"
-            "━━━━━━━━━━━━━━\n"
-            f"✨ نورت المجموعة يا {display_name}\n"
-            f"👤 الاسم: {display_name}\n"
-            f"🔗 اليوزر: {username}\n"
-            f"🆔 الآيدي: <code>{u.id}</code>\n"
-            f"🕒 تاريخ ووقت الانضمام: {joined_at}\n"
-            "━━━━━━━━━━━━━━\n"
-            "نتمنى لك وقتاً ممتعاً بيننا."
-        )
-        try:
-            photos = await m.bot.get_user_profile_photos(u.id, limit=1)
-            if photos.total_count and photos.photos:
-                photo = max(photos.photos[0], key=lambda item: item.width * item.height)
-                await m.answer_photo(photo.file_id, caption=caption)
-            else:
-                await m.answer(caption)
-        except TelegramAPIError:
-            logger.exception("Welcome profile photo lookup failed for user %s", u.id)
-            await m.answer(caption)
+    caption = _welcome_caption(chat, user)
+    try:
+        photos = await bot.get_user_profile_photos(user.id, limit=1)
+        if photos.total_count and photos.photos:
+            photo = max(photos.photos[0], key=lambda item: item.width * item.height)
+            await bot.send_photo(chat.id, photo.file_id, caption=caption)
+            return
+    except Exception:
+        logger.exception("Welcome profile photo lookup/send failed for user %s", user.id)
+    await bot.send_message(chat.id, caption)
+
+
+@router.message(F.new_chat_members)
+async def welcome(m: Message):
+    for user in m.new_chat_members:
+        if not user.is_bot:
+            await _send_welcome(m.bot, m.chat, user)
+
+
+def _is_member(member) -> bool:
+    status = getattr(member.status, "value", member.status)
+    if status in {"member", "administrator", "creator"}:
+        return True
+    return status == "restricted" and bool(getattr(member, "is_member", False))
+
+
+@welcome_router.chat_member()
+async def welcome_channel_member(update: ChatMemberUpdated):
+    if update.chat.type == "channel":
+        user = update.new_chat_member.user
+        if user and not user.is_bot and not _is_member(update.old_chat_member) and _is_member(update.new_chat_member):
+            await _send_welcome(update.bot, update.chat, user)
+    # Let existing membership-audit and campaign handlers process this update too.
+    raise SkipHandler
 
 
 @router.message(F.video_chat_started)
@@ -1037,6 +1251,7 @@ async def text_handler(m: Message):
             "ON CONFLICT(chat_id,keyword) DO UPDATE SET emoji=excluded.emoji,created_by=excluded.created_by",
             (chat_id, keyword, emoji, uid),
         )
+        _word_reaction_cache.pop((id(asyncio.get_running_loop()), chat_id), None)
         pending_word_reaction.pop((chat_id, uid), None)
         await m.reply(f"تم ضبط التفاعل {emoji} للكلمة «{html.escape(keyword)}».")
         return
@@ -1078,7 +1293,7 @@ async def text_handler(m: Message):
     if m.chat.type != "private":
         await ensure_group(chat_id)
         cfg = await one("SELECT antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
-        if cfg and cfg[0] and not await is_exempt(chat_id, uid):
+        if cfg and cfg[0] and not await has_bot_role(chat_id, uid):
             q = flood[(chat_id,uid)]
             q.append(time.monotonic())
             if len(q) >= 6 and q[-1]-q[0] < 5:
@@ -1090,6 +1305,7 @@ async def text_handler(m: Message):
                 return
         if (
             cfg and cfg[1] and contains_link(text, m.entities or m.caption_entities)
+            and not await has_bot_role(chat_id, uid)
             and not await can_manage_group(m.bot, chat_id, uid)
         ):
                 try:
@@ -1098,26 +1314,10 @@ async def text_handler(m: Message):
                     logger.debug("Could not delete link message %s", m.message_id, exc_info=True)
                 await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة نشر روابط", "تم حذف رسالة تحتوي رابطاً ممنوعاً.")
                 return
-        await execute("INSERT OR IGNORE INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES(?,?,?,?)", (chat_id,"زينا","❤️",0))
-        selected_emoji = "🖤"
-        reaction_rows = await all_rows("SELECT keyword,emoji FROM word_reactions WHERE chat_id=?", (chat_id,))
-        if "بوت" in text.casefold():
-            selected_emoji = "❤️"
-        else:
-            for keyword, emoji in reaction_rows:
-                if keyword and keyword.casefold() in text.casefold():
-                    selected_emoji = emoji
-                    break
-        try:
-            await m.bot.set_message_reaction(
-                chat_id=chat_id,
-                message_id=m.message_id,
-                reaction=[{"type": "emoji", "emoji": selected_emoji}],
-            )
-        except TelegramAPIError:
-            logger.info("Reaction %s is not available in chat %s", selected_emoji, chat_id)
-        await execute("INSERT INTO stats(chat_id,user_id,messages) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET messages=messages+1", (chat_id,uid))
-        await apply_points(chat_id, uid, 1, "مشاركة برسالة", f"message:{chat_id}:{m.message_id}")
+        reaction_rows = await _word_reactions_for_chat(chat_id)
+        selected_emoji = _select_word_reaction(text, reaction_rows)
+        _schedule_message_reaction(m.bot, chat_id, m.message_id, selected_emoji)
+        await record_message_activity(chat_id, uid, m.message_id)
 
     if text == ".قفل امر" or text.startswith(".قفل امر "):
         if not m.from_user or await power(m.bot, chat_id, uid) < BASIC_POWER:
@@ -1175,7 +1375,7 @@ async def text_handler(m: Message):
         if not m.from_user or not await _can_manage_word_reactions(m.bot, chat_id, uid):
             await m.reply("إعداد تفاعلات الكلمات لصاحب المجموعة والمطورين فقط.")
             return
-        keyword = after(text, ".ضع تفاعل").strip()
+        keyword = after(text, ".ضع تفاعل").strip().lstrip("#").strip()
         if not keyword or len(keyword) > 50:
             await m.reply("الصيغة: ضع تفاعل الكلمة")
             return
@@ -1192,10 +1392,13 @@ async def text_handler(m: Message):
             return
         raising = text.startswith(".رفع ")
         role_name = after(text, ".رفع " if raising else ".تنزيل ").strip()
+        if role_name.endswith(" بالرد"):
+            role_name = role_name[:-len(" بالرد")].strip()
         role_name = {
             "أساسي": "اساسي",
             "مالك أساسي": "مالك اساسي",
             "أدمن": "ادمن",
+            "اسثناء": "استثناء",
         }.get(role_name, role_name)
         if role_name not in ROLE_POWER or role_name == "مالك المجموعة":
             await m.reply("الرتبة غير معروفة. الرتب المتاحة: " + "، ".join(r for r in ROLE_NAMES if r != "مالك المجموعة"))
@@ -1282,6 +1485,12 @@ async def text_handler(m: Message):
             if not target:
                 await m.reply("استخدم الأمر بالرد على رسالة العضو.")
                 return
+            target_role = await get_role(chat_id, target.id)
+            if target_role and action in {"ban", "kick", "mute"}:
+                await m.reply(
+                    f"لا يمكن حظر أو طرد أو كتم صاحب رتبة زينا ({html.escape(target_role)})."
+                )
+                return
             actor_power = await power(m.bot, chat_id, uid)
             target_power = await power(m.bot, chat_id, target.id)
             if target.id == uid or actor_power <= target_power:
@@ -1335,8 +1544,13 @@ async def text_handler(m: Message):
                 elif action == "warn":
                     await execute("INSERT INTO warns(chat_id,user_id,count) VALUES(?,?,1) ON CONFLICT(chat_id,user_id) DO UPDATE SET count=count+1", (chat_id,target.id))
                     count = (await one("SELECT count FROM warns WHERE chat_id=? AND user_id=?", (chat_id,target.id)))[0]
-                    await m.reply(f"⚠️ تم تحذير {html.escape(target.full_name)}. التحذيرات: {count}/3")
-                    if count >= 3:
+                    warning_note = ""
+                    if count >= 3 and target_role:
+                        warning_note = "\nتجاوز الحظر التلقائي لأن للعضو رتبة زينا."
+                    await m.reply(
+                        f"⚠️ تم تحذير {html.escape(target.full_name)}. التحذيرات: {count}/3{warning_note}"
+                    )
+                    if count >= 3 and not target_role:
                         await m.bot.ban_chat_member(chat_id, target.id)
                         # Clear only after Telegram confirms the automatic ban.
                         # If the API call fails, retain the count so the next

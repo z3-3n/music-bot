@@ -1,3 +1,4 @@
+import asyncio
 import html
 import logging
 from datetime import datetime
@@ -9,6 +10,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from zina.blur_commands import outgoing_photo_upload
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
 from zina.reply_templates import render_reply_template
@@ -206,9 +208,11 @@ async def member_avatar(m: Message):
             return
         file_id = photos.photos[0][-1].file_id
         caption = f"🖼 صورة الملف الشخصي\n🆔 <code>{target_id}</code>"
-        await m.answer_photo(file_id, caption=caption)
-    except TelegramAPIError:
-        await m.reply("تعذر جلب صورة الملف الشخصي لهذا الحساب.")
+        upload = await outgoing_photo_upload(m, file_id)
+        await m.answer_photo(upload, caption=caption)
+    except (TelegramAPIError, OSError, ValueError):
+        logger.exception("Could not fetch or blur profile photo for %s", target_id)
+        await m.reply("تعذر جلب صورة الملف الشخصي أو تطبيق التشويش عليها.")
 
 
 @router.message(F.text.in_({".جهاتي", "جهاتي"}))
@@ -294,10 +298,12 @@ async def text_id_command(m: Message):
         try:
             photos = await m.bot.get_user_profile_photos(user.id, limit=1)
             if photos.photos:
-                await m.answer_photo(photos.photos[0][-1].file_id, caption=card[:1024], reply_markup=keyboard)
+                file_id = photos.photos[0][-1].file_id
+                upload = await outgoing_photo_upload(m, file_id)
+                await m.answer_photo(upload, caption=card[:1024], reply_markup=keyboard)
                 return
-        except TelegramAPIError:
-            logger.debug("Could not attach profile photo to identity card for %s", user.id, exc_info=True)
+        except (TelegramAPIError, OSError, ValueError):
+            logger.debug("Could not attach or blur profile photo for identity card %s", user.id, exc_info=True)
     await m.answer(card, reply_markup=keyboard)
 
 
@@ -336,15 +342,54 @@ async def active_members_list(m: Message):
     )
     limit = max(1, min(100, int(setting[0]))) if setting else 100
     rows = await all_rows(
-        "SELECT user_id,messages FROM stats WHERE chat_id=? ORDER BY messages DESC LIMIT ?",
+        "SELECT s.user_id,s.messages,d.display_name,d.username "
+        "FROM stats AS s LEFT JOIN user_group_directory AS d "
+        "ON d.chat_id=s.chat_id AND d.user_id=s.user_id "
+        "WHERE s.chat_id=? ORDER BY s.messages DESC LIMIT ?",
         (m.chat.id, limit),
     )
     if not rows:
         await m.reply("لا توجد تفاعلات مسجلة بعد.")
         return
+
+    semaphore = asyncio.Semaphore(5)
+
+    async def linked_member_name(user_id, display_name, username):
+        if username:
+            label = f"@{username}"
+        else:
+            async with semaphore:
+                try:
+                    member = await m.bot.get_chat_member(m.chat.id, user_id)
+                    profile = member.user
+                    label = f"@{profile.username}" if profile.username else (display_name or profile.full_name)
+                except TelegramAPIError:
+                    label = display_name
+        return html.escape(label or "عضو")
+
+    names = await asyncio.gather(
+        *(linked_member_name(user_id, display_name, username)
+          for user_id, _count, display_name, username in rows)
+    )
     lines = ["👥 <b>الأعضاء المتفاعلون</b>"]
-    lines.extend(f'<a href="tg://user?id={uid}">{i}. {uid}</a> — {count} رسالة' for i,(uid,count) in enumerate(rows,1))
-    await m.reply("\n".join(lines))
+    lines.extend(
+        f'<a href="tg://user?id={user_id}">{index}. {name}</a> — {count} رسالة'
+        for index, ((user_id, count, _display_name, _username), name) in enumerate(
+            zip(rows, names, strict=True), 1
+        )
+    )
+    current = [lines[0]]
+    chunks = []
+    for line in lines[1:]:
+        if sum(map(len, current)) + len(line) + len(current) > 3500:
+            chunks.append("\n".join(current))
+            current = []
+        current.append(line)
+    if current:
+        chunks.append("\n".join(current))
+    await m.reply(chunks[0])
+    for chunk in chunks[1:]:
+        await m.answer(chunk)
 
 
 @router.message(F.text.in_({".الاختصارات", "الاختصارات"}))

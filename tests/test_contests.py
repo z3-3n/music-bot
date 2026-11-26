@@ -126,6 +126,9 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
         self.db_patch = patch.object(db, "DB_PATH", str(Path(self.tmp.name) / "contest.sqlite3"))
         self.db_patch.start()
         await contests.init_contests_db()
+        await db.execute(
+            "CREATE TABLE roles(chat_id INTEGER,user_id INTEGER,role TEXT,PRIMARY KEY(chat_id,user_id))"
+        )
 
     async def asyncTearDown(self):
         self.db_patch.stop()
@@ -293,6 +296,59 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
         await contests._safe_callback_answer(callback, "غير مسموح", show_alert=True)
         callback.answer.assert_awaited_once()
         callback.message.answer.assert_awaited_once_with("غير مسموح")
+
+    async def test_button_answer_is_acknowledged_before_answer_processing(self):
+        query = SimpleNamespace(
+            id="answer-callback",
+            data="ct:answer:12:3:1",
+            from_user=SimpleNamespace(id=55),
+            answer=AsyncMock(),
+            message=SimpleNamespace(answer=AsyncMock()),
+        )
+
+        async def record_answer(*args):
+            self.assertEqual(args[0], query)
+            query.answer.assert_awaited_once_with(None, show_alert=False)
+
+        with patch.object(contests, "_record_answer", new=AsyncMock(side_effect=record_answer)):
+            await contests.contest_callbacks(query)
+        query.answer.assert_awaited_once()
+
+    async def test_correct_and_incorrect_answers_are_recorded_and_correct_answer_scores(self):
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,answer_mode,state) "
+            "VALUES(-100123,55,'manual','buttons','launched')"
+        )
+        await db.execute(
+            "INSERT INTO contest_questions(draft_id,question_no,question,options_json,correct_index,sent) "
+            "VALUES(?,1,'سؤال',?,2,1)",
+            (draft.lastrowid, json.dumps(["أ", "ب", "ج", "د"], ensure_ascii=False)),
+        )
+        session = await db.execute(
+            "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status,current_no,question_message_id) "
+            "VALUES(?,-100123,55,'active',1,900)", (draft.lastrowid,)
+        )
+        bot = SimpleNamespace(edit_message_text=AsyncMock(), send_message=AsyncMock())
+        wrong_event = SimpleNamespace(
+            from_user=SimpleNamespace(id=66, is_bot=False, full_name="Wrong"), bot=bot,
+        )
+        correct_event = SimpleNamespace(
+            from_user=SimpleNamespace(id=77, is_bot=False, full_name="Winner"), bot=bot,
+        )
+
+        self.assertFalse(await contests._record_answer(wrong_event, session.lastrowid, 1, 0))
+        self.assertTrue(await contests._record_answer(correct_event, session.lastrowid, 1, 2))
+        self.assertEqual(
+            await db.one("SELECT selected_index FROM contest_attempts WHERE user_id=66"), (0,)
+        )
+        self.assertEqual(
+            await db.one("SELECT user_id FROM contest_winners WHERE session_id=?", (session.lastrowid,)),
+            (77,),
+        )
+        self.assertEqual(
+            await db.one("SELECT points FROM contest_scores WHERE session_id=? AND user_id=77", (session.lastrowid,)),
+            (1,),
+        )
 
 
 if __name__ == "__main__":

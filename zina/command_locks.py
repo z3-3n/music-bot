@@ -1,13 +1,30 @@
+import html
 import logging
+import time
 
 from aiogram import BaseMiddleware
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 
-from zina.db import all_rows, execute
-from zina.roles import ROLE_POWER, can_manage_group, power
+from zina.db import all_rows, execute, record_group_message
+from zina.roles import ROLE_POWER, can_manage_group, has_bot_role, power
 
 logger = logging.getLogger(__name__)
+QUERY_CACHE_TTL = 2.0
+QUERY_CACHE_MAX_GROUPS = 512
+
+
+async def _cached_rows(cache, key, query, args):
+    now = time.monotonic()
+    entry = cache.get(key)
+    if entry and now - entry[0] < QUERY_CACHE_TTL:
+        return entry[1]
+    rows = await all_rows(query, args)
+    if len(cache) >= QUERY_CACHE_MAX_GROUPS:
+        cache.clear()
+    cache[key] = (now, rows)
+    return rows
+
 
 CONTENT_LOCK_TYPES = (
     ("forwards", "التوجيه"), ("photos", "الصور"), ("videos", "الفيديو"),
@@ -52,7 +69,7 @@ KNOWN_COMMANDS = (
     "تحدي", "روليت", "أحكام", "عقاب", "كت تويت", "زووم", "الألعاب", "العاب", "قائمة الألعاب", "بات", "لغز", "حزورة", "رياضيات", "عواصم", "أعلام", "إنجليزي", "ايموجي", "إيموجي", "دين", "عامة", "أسئلة", "اسئلة", "سؤال", "خمن", "معاني", "كلمات", "حروف", "المختلف", "العكس", "أمثلة", "الأسرع", "ترتيب", "تفكيك", "كتابة", "اسألني", "تصويت", "موسيقى",
     "أرسل خاص", "ارسل خاص", "اضف صوت", "مسح صوت", "مسح الصوتيات", "الصوتيات",
     "رتب التسلية", "تفعيل رتب التسلية", "تعطيل رتب التسلية", "تفعيل الانذارات", "تعطيل الانذارات", "لوحة المطورين", "فريق زينا", "فريق المطورين", "رتبتي المطور", "صلاحياتي كمطور", "تعيين مطور", "سحب رتبة مطور", "سجل المطورين", "إحصائيات زينا", "احصائيات زينا", "فحص زينا", "جهاتي", "الاختصارات", "المتفاعلين", "معرف ايموجي", "ايدي",
-    "اضف رد مميز", "مسح رد مميز", "الردود المميزة", "مسح امر", "الأوامر", "الأوامر المضافة",
+    "اضف رد مميز", "مسح رد مميز", "الردود المميزة", "مسح امر", "الأوامر", "الاوامر", "اوامر", "الأوامر المضافة", "الاوامر المضافة",
     "همس", "همسة", "همسه", "اهمس", "اهمسلي", "ه", "همسات", "تفعيل اهمس", "تعطيل اهمس", "صيح", "ردود الاعضاء", "إعدادات ردي", "تفعيل ردي", "تعطيل ردي", "تفعيل ردي بالصورة", "تعطيل ردي بالصورة", "تفعيل الايدي بالصورة", "تعطيل الايدي بالصورة", "تفعيل التشويش", "تعطيل التشويش", "مسابقة", "سحب", "السحوبات", "الغاء السحب", "الأساسيين", "الأساسي", "المالكين الأساسيين",
     "المالكين", "المدراء", "الأدمنية", "الادمنية", "المميزين", "المستثنين",
     "المنشئين", "المنشئ", "المطورين", "المطورين الثانويين",
@@ -86,31 +103,109 @@ def normalize_command(value: str) -> str:
 
 
 class CommandTextMiddleware(BaseMiddleware):
+    def __init__(self):
+        super().__init__()
+        self._query_cache = {}
+
     async def __call__(self, handler, event, data):
         if not isinstance(event, Message):
             return await handler(event, data)
         if event.from_user and not event.from_user.is_bot and event.chat.type != "private":
-            await execute(
-                "INSERT INTO user_group_directory(chat_id,user_id,username) VALUES(?,?,?) "
-                "ON CONFLICT(chat_id,user_id) DO UPDATE SET username=excluded.username,updated_at=CURRENT_TIMESTAMP",
-                (event.chat.id,event.from_user.id,event.from_user.username),
+            await record_group_message(
+                event.chat.id,
+                event.from_user.id,
+                event.from_user.username,
+                event.from_user.full_name,
+                photo=bool(event.photo),
+                comment=bool(
+                    event.reply_to_message
+                    and event.reply_to_message.photo
+                    and (event.text or event.caption)
+                ),
             )
-            if event.photo:
+        text = (event.text or "").strip()
+        if text.lstrip(".").strip().casefold() in {"الغاء", "إلغاء"} and event.from_user:
+            # Cancel only user-level interactive input. Active contests, command
+            # protection setup, and features with their own stop controls remain untouched.
+            from zina.handlers import (
+                pending_custom_command,
+                pending_panel_input,
+                pending_word_reaction,
+            )
+            from zina.media_commands import _pending_audio
+            from zina.member_replies import pending_replies
+            from zina.owner_commands import (
+                pending_normal_replies,
+                pending_special_replies,
+            )
+
+            key = (event.chat.id, event.from_user.id)
+            pending_maps = (
+                pending_custom_command,
+                pending_panel_input,
+                pending_word_reaction,
+                pending_normal_replies,
+                pending_special_replies,
+                pending_replies,
+                _pending_audio,
+            )
+            cancelled = False
+            for mapping in pending_maps:
+                cancelled = mapping.pop(key, None) is not None or cancelled
+            await event.reply(
+                "تم إلغاء العملية الجارية." if cancelled
+                else "لا توجد عملية قابلة للإلغاء حالياً. المسابقات وأوامر الحماية لها تحكمها الخاص."
+            )
+            return
+        if event.text and event.chat.type != "private" and event.from_user:
+            from zina.handlers import pending_custom_command
+
+            key = (event.chat.id, event.from_user.id)
+            state = pending_custom_command.get(key)
+            if state:
+                stage, old_command, expires_at = state
+                if time.monotonic() >= expires_at:
+                    pending_custom_command.pop(key, None)
+                    await event.reply("انتهت مهلة إضافة الأمر. ابدأ من جديد بكتابة: اضف امر")
+                    return
+                if await power(event.bot, event.chat.id, event.from_user.id) < ROLE_POWER["مالك اساسي"]:
+                    pending_custom_command.pop(key, None)
+                    await event.reply("إضافة الأوامر الجديدة للمالك الأساسي والرتب الأعلى فقط.")
+                    return
+                if stage == "old":
+                    old_command = text.strip()
+                    if old_command.startswith("/"):
+                        old_command = old_command[1:].split("@", 1)[0].strip()
+                    else:
+                        old_command = old_command.lstrip(".").strip()
+                    if not old_command or len(old_command) > 100:
+                        await event.reply("أرسل اسم أمر موجود وصحيح.")
+                        return
+                    pending_custom_command[key] = ("new", old_command, time.monotonic() + 300)
+                    await event.reply(
+                        f"تم استلام الأمر «{html.escape(old_command)}» دون تنفيذه. "
+                        "أرسل الآن الاسم الجديد الذي تريد استخدامه له."
+                    )
+                    return
+                alias = text.strip()
+                if not alias or len(alias) > 60 or alias.startswith(("/", ".")):
+                    await event.reply("اسم الأمر الجديد غير صالح. أرسله كنص قصير بدون نقطة.")
+                    return
                 await execute(
-                    "INSERT INTO stats(chat_id,user_id,photos) VALUES(?,?,1) "
-                    "ON CONFLICT(chat_id,user_id) DO UPDATE SET photos=photos+1",
-                    (event.chat.id,event.from_user.id),
+                    "INSERT INTO command_aliases(chat_id,alias,command,created_by) VALUES(?,?,?,?) "
+                    "ON CONFLICT(chat_id,alias) DO UPDATE SET command=excluded.command,created_by=excluded.created_by",
+                    (event.chat.id, alias, old_command, event.from_user.id),
                 )
-            if (event.reply_to_message and event.reply_to_message.photo
-                    and (event.text or event.caption)):
-                await execute(
-                    "INSERT INTO stats(chat_id,user_id,comments) VALUES(?,?,1) "
-                    "ON CONFLICT(chat_id,user_id) DO UPDATE SET comments=comments+1",
-                    (event.chat.id,event.from_user.id),
+                self._query_cache.pop(("aliases", event.chat.id), None)
+                pending_custom_command.pop(key, None)
+                await event.reply(
+                    f"✅ تم حفظ «{html.escape(alias)}» كاختصار للأمر «{html.escape(old_command)}». "
+                    f"اكتب «{html.escape(alias)}» لاحقاً لتنفيذ الأمر."
                 )
+                return
+
         if not event.text or event.chat.type == "private":
             return await handler(event, data)
-        text = event.text.strip()
         if not text or text.startswith((".", "/", "!")):
             return await handler(event, data)
 
@@ -126,16 +221,21 @@ class CommandTextMiddleware(BaseMiddleware):
 
         # Custom aliases are group-specific. Match whole alias phrases (not
         # partial words), and preserve arguments after the alias for the target.
-        rows = await all_rows(
+        rows = await _cached_rows(
+            self._query_cache,
+            ("aliases", event.chat.id),
             "SELECT alias,command FROM command_aliases WHERE chat_id=?",
             (event.chat.id,),
         )
         for alias, command in sorted(rows, key=lambda row: len(row[0]), reverse=True):
             if text.casefold() == alias.casefold() or text.casefold().startswith(alias.casefold() + " "):
                 arguments = text[len(alias):]
-                event = event.model_copy(
-                    update={"text": "." + command.lstrip("./") + arguments}
-                )
+                target = normalize_command(command)
+                for builtin in sorted(BUILTIN_ALIASES, key=len, reverse=True):
+                    if target.casefold() == builtin.casefold() or target.casefold().startswith(builtin.casefold() + " "):
+                        target = BUILTIN_ALIASES[builtin] + target[len(builtin):]
+                        break
+                event = event.model_copy(update={"text": "." + target + arguments})
                 return await handler(event, data)
 
         for command in sorted(KNOWN_COMMANDS, key=len, reverse=True):
@@ -146,6 +246,10 @@ class CommandTextMiddleware(BaseMiddleware):
 
 
 class CommandLockMiddleware(BaseMiddleware):
+    def __init__(self):
+        super().__init__()
+        self._query_cache = {}
+
     async def __call__(self, handler, event, data):
         if not isinstance(event, Message) or event.chat.type == "private":
             return await handler(event, data)
@@ -153,13 +257,17 @@ class CommandLockMiddleware(BaseMiddleware):
         if event.from_user:
             content_types = message_content_types(event)
             if content_types:
-                rows = await all_rows(
+                rows = await _cached_rows(
+                    self._query_cache,
+                    ("content_locks", event.chat.id),
                     "SELECT content_type FROM content_locks WHERE chat_id=? AND enabled=1",
                     (event.chat.id,),
                 )
                 locked_types = content_types.intersection(row[0] for row in rows)
-                if locked_types and not await can_manage_group(
-                    event.bot, event.chat.id, event.from_user.id
+                if (
+                    locked_types
+                    and not await has_bot_role(event.chat.id, event.from_user.id)
+                    and not await can_manage_group(event.bot, event.chat.id, event.from_user.id)
                 ):
                     try:
                         await event.delete()
@@ -178,7 +286,9 @@ class CommandLockMiddleware(BaseMiddleware):
         incoming = normalize_command(text)
         if not incoming or incoming.startswith(("قفل امر", "فتح امر")):
             return await handler(event, data)
-        rows = await all_rows(
+        rows = await _cached_rows(
+            self._query_cache,
+            ("command_locks", event.chat.id),
             "SELECT command,min_role FROM command_locks WHERE chat_id=?",
             (event.chat.id,),
         )

@@ -21,7 +21,7 @@ from groq import AsyncGroq
 
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
-from zina.roles import ROLE_POWER, is_exempt, is_group_creator, power
+from zina.roles import ROLE_POWER, has_bot_role, is_group_creator, power
 
 router = Router(name="contests")
 log = logging.getLogger(__name__)
@@ -71,8 +71,11 @@ class NumericContestFilter(BaseFilter):
     async def __call__(self, message: Message):
         if message.chat.type == "private" or not message.from_user or message.from_user.is_bot:
             return False
-        row = await one("SELECT d.answer_mode FROM contest_sessions s JOIN contest_drafts d ON d.id=s.draft_id WHERE s.chat_id=? AND s.status='active' ORDER BY s.id DESC LIMIT 1", (message.chat.id,))
-        return bool(row and row[0] in ("number", "number_en"))
+        row = await one(
+            "SELECT 1 FROM contest_sessions WHERE chat_id=? AND status='active' LIMIT 1",
+            (message.chat.id,),
+        )
+        return bool(row)
 
 
 class ContestNoiseFilter(BaseFilter):
@@ -95,7 +98,7 @@ class ContestNoiseFilter(BaseFilter):
             return False
         if row[2] in ("number", "number_en") and re.fullmatch(r"\s*[1-4١٢٣٤]\s*", text):
             return False
-        return not await is_exempt(message.chat.id, message.from_user.id)
+        return not await has_bot_role(message.chat.id, message.from_user.id)
 
 
 async def init_contests_db():
@@ -476,10 +479,27 @@ async def contest_callbacks(q: CallbackQuery):
         return
 
     if action == "answer":
-        session_id = int(parts[2])
-        qno = int(parts[3])
-        option = int(parts[4])
-        await _record_answer(q,session_id,qno,option)
+        try:
+            session_id, qno, option = map(int, parts[2:5])
+        except (TypeError, ValueError):
+            await _safe_callback_answer(q, "زر الإجابة غير صالح.", show_alert=True)
+            return
+        # Acknowledge immediately so Telegram never leaves the button spinning
+        # while the answer is being checked and recorded.
+        await _safe_callback_answer(q)
+        try:
+            await _record_answer(q, session_id, qno, option)
+        except Exception:
+            log.exception(
+                "Could not process answer callback for session %s question %s",
+                session_id,
+                qno,
+            )
+            if q.message:
+                try:
+                    await q.message.answer("تعذر تسجيل إجابتك الآن. أعد المحاولة قبل انتهاء الوقت.")
+                except TelegramAPIError:
+                    log.info("Could not report contest answer failure to chat")
         return
 
     if action in ("mode", "numberstyle", "cat", "level", "count", "aimode", "aidigit"):
@@ -1066,15 +1086,19 @@ async def _close_question_locked(bot, session_id, qno, winner_id, display_name, 
     return True
 
 
-async def _submit_answer_feedback(event, text, *, alert=False):
+async def _submit_answer_feedback(event, text):
     if isinstance(event, CallbackQuery):
-        await _safe_callback_answer(event, text, show_alert=alert)
+        # The answer-button handler acknowledges callbacks before database work;
+        # show result feedback in-chat if the callback was already acknowledged.
+        await _safe_callback_answer(event, text, show_alert=True)
     elif isinstance(event, Message):
         await event.reply(text)
 
 
 async def _cleanup_numeric_message(event, mute_noise: bool):
-    if not mute_noise or not isinstance(event, Message):
+    if not mute_noise or not isinstance(event, Message) or not event.from_user:
+        return
+    if await has_bot_role(event.chat.id, event.from_user.id):
         return
     try:
         await event.delete()
@@ -1086,12 +1110,13 @@ async def _record_answer(event, session_id, qno, option):
     session = await one(
         "SELECT contest_sessions.chat_id,contest_sessions.current_no,contest_sessions.status,"
         "contest_sessions.draft_id,contest_drafts.answer_mode,contest_drafts.mute_noise "
-        "FROM contest_sessions JOIN contest_drafts USING(draft_id) "
+        "FROM contest_sessions JOIN contest_drafts "
+        "ON contest_sessions.draft_id=contest_drafts.id "
         "WHERE contest_sessions.id=?",
         (session_id,),
     )
     if not session or session[2] != "active" or session[1] != qno:
-        await _submit_answer_feedback(event, "انتهى هذا السؤال.", alert=True)
+        await _submit_answer_feedback(event, "انتهى هذا السؤال.")
         return False
     question = await one(
         "SELECT correct_index,sent FROM contest_questions WHERE draft_id=? AND question_no=?",
@@ -1192,8 +1217,6 @@ async def numeric_contest_answer(message:Message):
     if not s:
         return
     d=await one("SELECT answer_mode,mute_noise FROM contest_drafts WHERE id=?",(s[2],))
-    if d[0] not in ("number", "number_en"):
-        return
     raw = message.text.strip()
     if d[0] == "number_en" and any(character in raw for character in "٠١٢٣٤"):
         await message.reply("اكتب رقم الإجابة بالأرقام الإنجليزية فقط: 1 أو 2 أو 3 أو 4.")

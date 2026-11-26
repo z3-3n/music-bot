@@ -32,6 +32,20 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
         self.hub_patch.stop()
         self.temp.cleanup()
 
+    async def test_numeric_answer_bypasses_interrupted_competition_wizard_state(self):
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=55, is_bot=False),
+            chat=SimpleNamespace(id=-100123, type="supergroup"),
+            text="2",
+        )
+        with (
+            patch.object(hub, "one", new=AsyncMock(return_value=(1,))),
+            patch.object(hub, "_get_state", new=AsyncMock(return_value=("campaign_ad", {}))) as get_state,
+        ):
+            matched = await hub.CompetitionInputFilter()(message)
+        self.assertFalse(matched)
+        get_state.assert_not_awaited()
+
     def test_hub_has_real_section_callbacks(self):
         keyboard = hub.main_keyboard()
         callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]

@@ -9,7 +9,11 @@ import aiosqlite
 from aiogram.exceptions import TelegramAPIError
 from aiogram.methods import SendMessage
 
-from zina.bank import apply_points_in_transaction, transfer_points_in_transaction
+from zina.bank import (
+    apply_points_in_transaction,
+    record_message_activity,
+    transfer_points_in_transaction,
+)
 from zina.db import SCHEMA
 from zina.games import (
     GAME_ALIASES,
@@ -23,6 +27,29 @@ from zina.games import (
 
 
 class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_message_count_and_points_share_one_idempotent_transaction(self):
+        import zina.db as db_module
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/activity.sqlite3"
+            with patch.object(db_module, "DB_PATH", path):
+                async with aiosqlite.connect(path) as connection:
+                    await connection.executescript(SCHEMA)
+                await record_message_activity(-100, 7, 123)
+                await record_message_activity(-100, 7, 123)
+                self.assertEqual(
+                    await db_module.one("SELECT messages FROM stats WHERE chat_id=-100 AND user_id=7"),
+                    (2,),
+                )
+                self.assertEqual(
+                    await db_module.one("SELECT points FROM points WHERE chat_id=-100 AND user_id=7"),
+                    (1,),
+                )
+                self.assertEqual(
+                    await db_module.one("SELECT COUNT(*) FROM points_ledger WHERE tx_key='message:-100:123'"),
+                    (1,),
+                )
+
     async def test_reward_is_idempotent_and_ledger_matches_balance(self):
         async with aiosqlite.connect(":memory:") as db:
             await db.executescript(SCHEMA)

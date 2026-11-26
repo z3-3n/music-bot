@@ -23,6 +23,7 @@ from aiogram.types import BotCommand
 
 from zina.ai_memory import cleanup_expired_messages
 from zina.bank import router as bank_router
+from zina.blur_commands import OutgoingPhotoBlurMiddleware
 from zina.blur_commands import router as blur_router
 from zina.command_locks import CommandLockMiddleware, CommandTextMiddleware
 from zina.community import giveaway_worker
@@ -38,6 +39,7 @@ from zina.developers import router as developers_router
 from zina.extra import router as extra_router
 from zina.games import router as games_router
 from zina.handlers import router as core_router
+from zina.handlers import welcome_router
 from zina.media_commands import router as media_router
 from zina.member_replies import router as member_replies_router
 from zina.owner_commands import router as owner_router
@@ -68,11 +70,13 @@ async def main():
     await init_contests_db()
     await init_competition_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(OutgoingPhotoBlurMiddleware())
     await restore_contest_timers(bot)
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
     # Apply command and content locks before handler filters, including to media.
     dp.message.outer_middleware(CommandLockMiddleware())
+    dp.include_router(welcome_router)
     dp.include_router(competition_hub_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
@@ -96,7 +100,7 @@ async def main():
     await bot.set_my_commands([
         BotCommand(command="start", description="تشغيل زينا"),
         BotCommand(command="help", description="قائمة أوامر زينا"),
-        BotCommand(command="settings", description="إعدادات المجموعة"),
+        BotCommand(command="commands", description="دليل أوامر زينا"),
         BotCommand(command="panel", description="لوحة التحكم"),
         BotCommand(command="stats", description="إحصائيات المجموعة"),
         BotCommand(command="id", description="معرفة الآيدي"),

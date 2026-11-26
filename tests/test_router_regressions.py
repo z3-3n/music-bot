@@ -26,6 +26,7 @@ from zina.developer_alerts import (
 from zina.handlers import (
     BOT_CALL_PATTERN,
     BOT_CHANNEL_URL,
+    FEATURE_PANEL_SETTINGS,
     ZEENA_PROFILE_PATTERN,
     bot_call_reply,
     edited_message_protection,
@@ -37,6 +38,7 @@ from zina.handlers import (
     start_settings_callback,
     submenu_keyboard,
     text_handler,
+    welcome,
     zeena_profile_call,
 )
 from zina.handlers import (
@@ -220,6 +222,36 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("🩵 تشغيل الترحيب", labels)
         query.answer.assert_awaited_once_with("تم حفظ الإعداد.")
 
+    async def test_feature_toggle_callback_persists_and_refreshes_feature_menu(self):
+        query = SimpleNamespace(
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=-10055, type="group"),
+                edit_text=AsyncMock(),
+            ),
+            from_user=SimpleNamespace(id=55),
+            bot=SimpleNamespace(),
+            data="zina:feature_toggle:member_replies",
+            answer=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(side_effect=[(1, 1, 0), None])),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[("member_replies", 1)])),
+            patch("zina.handlers.execute", new=AsyncMock()) as execute,
+        ):
+            await settings_callback(query)
+        execute.assert_awaited_once_with(
+            "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,feature) DO UPDATE SET enabled=excluded.enabled, "
+            "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (-10055, "member_replies", 1, 55),
+        )
+        keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
+        labels = [button.text for row in keyboard.inline_keyboard for button in row]
+        self.assertIn("🟠 إيقاف ردود الأعضاء", labels)
+        query.answer.assert_awaited_once_with("تم حفظ الإعداد.")
+
     def test_settings_keyboard_callbacks_have_matching_routes(self):
         callbacks = {
             button.callback_data
@@ -228,7 +260,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                 *(submenu_keyboard(section, (1, 1, 0)) for section in (
                     "security", "moderation", "roles", "rules", "responses",
                     "welcome", "links", "ai", "fun", "points", "locks", "stats",
-                    "content_locks",
+                    "content_locks", "features", "alerts",
                 )),
             )
             for row in keyboard.inline_keyboard
@@ -236,12 +268,13 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         }
         route_actions = {
             "security", "moderation", "roles", "rules", "responses", "welcome",
-            "links", "ai", "fun", "points", "locks", "stats", "refresh",
+            "links", "ai", "fun", "points", "locks", "stats", "features", "alerts", "refresh",
             "toggle:welcome", "toggle:antiflood", "toggle:anti_links",
             "bot_permissions", "moderation_info", "roles_list", "roles_info",
             "locks_list", "locks_info", "edit_rules", "show_rules", "add_reply",
             "delete_reply", "ai_toggle", "ai_info", "fun_info", "points_me",
-            "points_top", "points_info", "content_locks",
+            "points_top", "points_info", "content_locks", "owner_alerts_toggle",
+            *(f"feature_toggle:{key}" for key, _label, _default in FEATURE_PANEL_SETTINGS),
             *(f"content_toggle:{key}" for key, _label in CONTENT_LOCK_TYPES),
         }
         self.assertTrue(all(callback.startswith("zina:") for callback in callbacks))
@@ -304,6 +337,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                     text=text,
                 ).as_(bot)
                 with (
+                    patch("zina.command_locks.record_group_message", new=AsyncMock()),
                     patch("zina.command_locks.execute", new=AsyncMock()),
                     patch("zina.command_locks.all_rows", new=AsyncMock(return_value=aliases)),
                 ):
@@ -375,9 +409,10 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.one", new=AsyncMock(side_effect=[(0, 0), None])),
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
             patch("zina.handlers.execute", new=AsyncMock()),
-            patch("zina.handlers.apply_points", new=AsyncMock()),
+            patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
+            patch("zina.handlers.get_role", new=AsyncMock(return_value=None)),
             patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
             patch("zina.handlers.notify_group_event", new=AsyncMock()),
         ):
@@ -411,9 +446,10 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.one", new=AsyncMock(side_effect=[(0, 0), (3,)])),
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
             patch("zina.handlers.execute", new=execute),
-            patch("zina.handlers.apply_points", new=AsyncMock()),
+            patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
+            patch("zina.handlers.get_role", new=AsyncMock(return_value=None)),
             patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
             patch("zina.handlers.notify_group_event", new=AsyncMock()),
         ):
@@ -461,11 +497,36 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             with (
                 patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos",)])),
                 patch("zina.command_locks.can_manage_group", new=AsyncMock(return_value=False)),
+                patch("zina.command_locks.has_bot_role", new=AsyncMock(return_value=False)),
                 patch.object(Message, "delete", new=AsyncMock()) as delete,
             ):
                 await CommandLockMiddleware()(handler, message, {})
             delete.assert_awaited_once()
             handler.assert_not_awaited()
+        finally:
+            await bot.session.close()
+
+    async def test_content_lock_preserves_messages_from_zeena_rank_holders(self):
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        message = Message(
+            message_id=2,
+            date=datetime.now(UTC),
+            chat=Chat(id=-10055, type="supergroup"),
+            from_user=User(id=56, is_bot=False, first_name="Ranked"),
+            photo=[PhotoSize(file_id="photo-2", file_unique_id="photo-2", width=10, height=10)],
+        ).as_(bot)
+        handler = AsyncMock(return_value="passed")
+        try:
+            with (
+                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos",)])),
+                patch("zina.command_locks.has_bot_role", new=AsyncMock(return_value=True)),
+                patch("zina.command_locks.can_manage_group", new=AsyncMock(return_value=False)),
+                patch.object(Message, "delete", new=AsyncMock()) as delete,
+            ):
+                result = await CommandLockMiddleware()(handler, message, {})
+            self.assertEqual(result, "passed")
+            handler.assert_awaited_once()
+            delete.assert_not_awaited()
         finally:
             await bot.session.close()
 
@@ -526,6 +587,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("zina.handlers.one", new=AsyncMock(return_value=(0,))),
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[("photos",)])),
+            patch("zina.handlers.has_bot_role", new=AsyncMock(return_value=False)),
             patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=False)),
             patch("zina.handlers.notify_group_event", new=AsyncMock()) as notify,
         ):
@@ -547,6 +609,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("zina.handlers.one", new=AsyncMock(return_value=(1,))),
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
+            patch("zina.handlers.has_bot_role", new=AsyncMock(return_value=False)),
             patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=False)),
             patch("zina.handlers.notify_group_event", new=AsyncMock()) as notify,
         ):
@@ -600,6 +663,61 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         send_dm.assert_awaited_once()
         group_alert.assert_awaited_once()
 
+    async def test_welcome_greeting_uses_escaped_group_title(self):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-10055, title="أصدقاء <المدينة>"),
+            new_chat_members=[SimpleNamespace(id=2, is_bot=False, full_name="عضو جديد", username=None)],
+            bot=SimpleNamespace(
+                get_user_profile_photos=AsyncMock(return_value=SimpleNamespace(total_count=0, photos=[])),
+                send_message=AsyncMock(),
+                send_photo=AsyncMock(),
+            ),
+        )
+        with (
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(return_value=(1,))),
+        ):
+            await welcome(message)
+        greeting = message.bot.send_message.await_args.args[1]
+        self.assertIn("نورت <b>أصدقاء &lt;المدينة&gt;</b>", greeting)
+        self.assertIn("حيا وقوا يا <b>عضو جديد</b>", greeting)
+        self.assertNotIn("أهلاً بك في زينا", greeting)
+
+    async def test_moderation_cannot_ban_or_mute_member_with_zeena_rank(self):
+        target = SimpleNamespace(id=88, full_name="عضو برتبة")
+        bot = SimpleNamespace(
+            ban_chat_member=AsyncMock(),
+            restrict_chat_member=AsyncMock(),
+            set_message_reaction=AsyncMock(),
+        )
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-10055, type="supergroup", title="Test group"),
+            from_user=SimpleNamespace(id=55, is_bot=False),
+            text=".حظر",
+            caption=None,
+            entities=[],
+            caption_entities=[],
+            message_id=88,
+            reply_to_message=SimpleNamespace(from_user=target),
+            bot=bot,
+            reply=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(return_value=(0, 0))),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[])),
+            patch("zina.handlers.execute", new=AsyncMock()),
+            patch("zina.handlers.record_message_activity", new=AsyncMock()),
+            patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
+            patch("zina.handlers.get_role", new=AsyncMock(return_value="مميز")),
+        ):
+            await handlers_module.text_handler(message)
+        message.reply.assert_awaited_once()
+        self.assertIn("صاحب رتبة زينا", message.reply.await_args.args[0])
+        bot.ban_chat_member.assert_not_awaited()
+        bot.restrict_chat_member.assert_not_awaited()
+
     async def test_member_add_tracking_does_not_block_welcome_router(self):
         message = self.message("", bot=SimpleNamespace())
         message.from_user = SimpleNamespace(id=1, is_bot=False)
@@ -639,7 +757,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             keyboard = answer.await_args.kwargs["reply_markup"]
             buttons = [button for row in keyboard.inline_keyboard for button in row]
             self.assertEqual(len(buttons), 2)
-            self.assertEqual(buttons[0].callback_data, "zinastart:settings")
+            self.assertEqual(buttons[0].callback_data, "cmdmenu:home")
             self.assertIn("startgroup=true", buttons[1].url)
         finally:
             await bot.session.close()

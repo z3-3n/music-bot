@@ -63,6 +63,11 @@ async def is_exempt(chat_id: int, user_id: int) -> bool:
     return await get_role(chat_id, user_id) == "استثناء"
 
 
+async def has_bot_role(chat_id: int, user_id: int) -> bool:
+    """Return whether the member has any ZEENA-assigned group role."""
+    return await get_role(chat_id, user_id) is not None
+
+
 async def is_group_creator(bot: Bot, chat_id: int, user_id: int) -> bool:
     return await _get_member_status(bot, chat_id, user_id) == "creator"
 
