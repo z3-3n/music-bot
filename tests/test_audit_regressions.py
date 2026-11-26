@@ -68,9 +68,14 @@ class RouterPropagationRegressionTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaises(SkipHandler),
         ):
             await record_added_members(message)
-        execute.assert_awaited_once_with(
-            "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
-            (-1001, 2, 1),
+        self.assertEqual(execute.await_count, 2)
+        self.assertEqual(execute.await_args_list[0].args[1], (-1001, 2, None, ""))
+        self.assertEqual(
+            execute.await_args_list[1].args,
+            (
+                "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
+                (-1001, 2, 1),
+            ),
         )
 
     async def test_blur_upload_uses_aiogram_input_file(self):

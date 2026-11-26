@@ -14,6 +14,7 @@ from aiogram.types import (
 )
 
 from zina.db import all_rows, execute, one
+from zina.member_targets import resolve_member_target
 from zina.roles import ROLE_POWER, power
 
 router = Router()
@@ -41,9 +42,12 @@ async def shout_to_member(message: Message):
     if message.chat.type == "private" or not message.from_user:
         await message.answer("استخدم «صيح» بالرد على رسالة العضو داخل المجموعة.")
         return
-    target = message.reply_to_message.from_user if message.reply_to_message else None
+    target = await resolve_member_target(message)
     if not target:
-        await message.answer("رد على رسالة العضو ثم اكتب «صيح».")
+        await message.answer(
+            "رد على رسالة العضو أو اكتب «صيح @username». "
+            "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل اسم المستخدم."
+        )
         return
     if target.is_bot or target.id == message.from_user.id:
         await message.answer("اختر عضواً آخر بالرد على رسالته.")

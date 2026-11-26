@@ -9,7 +9,7 @@ from collections import defaultdict, deque
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import BaseFilter
+from aiogram.filters import BaseFilter, CommandStart
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -19,6 +19,7 @@ from aiogram.types import (
 )
 
 from zina.db import all_rows, execute, one
+from zina.member_targets import resolve_member_target
 from zina.roles import ROLE_POWER, power
 
 router = Router(name="whispers")
@@ -58,6 +59,16 @@ def _input_keyboard(whisper_id: int):
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="⏹ إيقاف الإدخال", callback_data=f"wh:cancel_input:{whisper_id}"),
         InlineKeyboardButton(text="🗑 حذف الهمسة", callback_data=f"wh:delete:{whisper_id}"),
+    ]])
+
+
+def _private_whisper_keyboard(bot_username: str, whisper_id: int):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="📩 أرسلها للبوت بالخاص",
+            url=f"https://t.me/{bot_username}?start=whisper_{whisper_id}",
+        ),
+        InlineKeyboardButton(text="⏹ إلغاء", callback_data=f"wh:cancel_input:{whisper_id}"),
     ]])
 
 
@@ -295,9 +306,12 @@ AUTO_WHISPER_TEXTS = (
 
 @router.message(F.text.in_({".اهمسلي", "اهمسلي"}))
 async def send_random_whisper(message: Message):
-    target = message.reply_to_message.from_user if message.reply_to_message else None
+    target = await resolve_member_target(message)
     if message.chat.type == "private" or not message.from_user or not target:
-        await message.answer("استخدم «اهمسلي» بالرد على رسالة العضو في المجموعة.")
+        await message.answer(
+            "استخدم «اهمسلي» بالرد على العضو أو اكتب «اهمسلي @username». "
+            "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل اسم المستخدم."
+        )
         return
     if not await _whispers_enabled(message.chat.id):
         await message.answer("الهمسات معطلة في هذه المجموعة حالياً.")
@@ -366,9 +380,18 @@ async def _create_whisper(message: Message, target, payload: str = ""):
 async def whisper_start(message: Message):
     if message.chat.type == "private" or not message.from_user or message.from_user.is_bot:
         return
-    target = message.reply_to_message.from_user if message.reply_to_message else None
+    target = await resolve_member_target(message)
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) > 1 else ""
+    if target and target.username:
+        payload = re.sub(
+            rf"(?<![\w@])@{re.escape(target.username)}\b",
+            "",
+            payload,
+            count=1,
+            flags=re.IGNORECASE,
+        ).strip()
+        payload = re.sub(r"^(?:باليوزر|باسم المستخدم)\s*", "", payload, flags=re.IGNORECASE)
     # Remove the command immediately: legacy syntax may carry private text.
     try:
         await message.delete()
@@ -379,7 +402,10 @@ async def whisper_start(message: Message):
         await message.answer("الهمسات معطلة في هذه المجموعة حالياً.")
         return
     if not target:
-        await message.answer("ابدأ الهمس بالرد على رسالة المستلم: همس")
+        await message.answer(
+            "ابدأ الهمس بالرد على رسالة المستلم أو اكتب «همس @username». "
+            "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل اسم المستخدم."
+        )
         return
     if target.is_bot or target.id == message.from_user.id:
         await message.answer("اختر عضواً آخر من المجموعة.")
@@ -448,6 +474,26 @@ async def whisper_content_input(message: Message):
     if not row:
         return
     whisper_id, state, sent_at, group_id = row
+    if message.chat.type != "private":
+        try:
+            await message.delete()
+        except TelegramAPIError:
+            await message.answer(
+                "لم أحفظ المحتوى. أحتاج صلاحية حذف الرسائل، ومحتوى الهمسة يُرسل في الخاص فقط."
+            )
+            return
+        markup = None
+        try:
+            bot_username = (await message.bot.get_me()).username
+            if bot_username:
+                markup = _private_whisper_keyboard(bot_username, whisper_id)
+        except TelegramAPIError:
+            logger.info("Could not create private whisper link for %s", whisper_id)
+        await message.answer(
+            "🔒 لا ترسل محتوى الهمسة في المجموعة. أرسلها للبوت في الخاص عبر الزر.",
+            reply_markup=markup,
+        )
+        return
     if not await _whispers_enabled(group_id):
         if message.chat.type != "private":
             try:
@@ -508,10 +554,7 @@ async def whisper_content_input(message: Message):
         )
     whisper = await _get_whisper(whisper_id)
     if not await _present_whisper(message.bot, whisper):
-        if message.chat.type == "private":
-            await message.answer("تعذر عرض المعاينة. أعد المحاولة من «همسات» بعد التأكد من بدء المحادثة مع زينا.")
-        else:
-            await message.answer("حُفظت الهمسة بأمان. افتح زينا في الخاص عبر /start ثم أرسل «همسات» لإدارتها.")
+        await message.answer("تعذر عرض المعاينة. تأكد من بدء محادثة زينا عبر الزر ثم أعد المحاولة من «همسات».")
 
 
 @router.message(F.text.regexp(re.compile(r"^\.?همسات$")))
@@ -595,6 +638,45 @@ async def _deliver_whisper(bot, whisper_id: int, sender_id: int) -> bool:
     return True
 
 
+@router.message(
+    CommandStart(deep_link=True),
+    F.text.regexp(re.compile(r"^/start(?:@[A-Za-z0-9_]+)?\s+whisper_\d+$", re.IGNORECASE)),
+)
+async def whisper_private_start(message: Message):
+    if message.chat.type != "private" or not message.from_user:
+        return
+    match = re.search(r"\bwhisper_(\d+)\s*$", message.text or "", re.IGNORECASE)
+    if not match:
+        return
+    whisper_id = int(match.group(1))
+    whisper = await _get_whisper(whisper_id)
+    if not whisper or whisper["sender_id"] != message.from_user.id:
+        await message.answer("رابط الهمسة غير صالح أو لا يخصك.")
+        return
+    state = whisper["state"]
+    if state not in _INPUT_STATES:
+        await message.answer("لم يعد إدخال هذه الهمسة بانتظارك. ابدأ من المجموعة من جديد.")
+        return
+    if whisper["expires_at"] and whisper["expires_at"] < time.time():
+        fallback = ("sent" if whisper["sent_at"] else "draft_ready") if state.startswith("editing_") else "choosing_type"
+        await execute(
+            "UPDATE whispers SET state=?,expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (fallback, whisper_id),
+        )
+        await message.answer("انتهت مهلة إدخال الهمسة؛ لم يُحفظ أي محتوى. أعد اختيار النوع من المجموعة.")
+        return
+    if not await _whispers_enabled(whisper["group_id"]):
+        fallback = ("sent" if whisper["sent_at"] else "draft_ready") if state.startswith("editing_") else "choosing_type"
+        await execute(
+            "UPDATE whispers SET state=?,expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (fallback, whisper_id),
+        )
+        await message.answer("الهمسات معطلة في المجموعة؛ لم يبدأ إدخال المحتوى.")
+        return
+    prompt = "أرسل نص الهمسة الآن." if state.endswith("text") else "أرسل صورة أو فيديو أو ملفاً أو صوتاً أو بصمة صوتية/فيديو الآن."
+    await message.answer(prompt, reply_markup=_input_keyboard(whisper_id))
+
+
 @router.callback_query(F.data.startswith("wh:"))
 async def whisper_callback(query: CallbackQuery):
     if not query.from_user or not query.data:
@@ -643,22 +725,35 @@ async def whisper_callback(query: CallbackQuery):
             )
             await query.answer("انتهت مهلة اختيار المحتوى. أعد فتح إدارة الهمسة.", show_alert=True)
             return
+        bot_username = None
+        if source_is_group:
+            try:
+                bot_username = (await query.bot.get_me()).username
+            except TelegramAPIError:
+                bot_username = None
+            if not bot_username:
+                await query.answer("تعذر إنشاء رابط الخاص الآن. أعد المحاولة بعد قليل.", show_alert=True)
+                return
+
         state = ("editing_" if editing else "awaiting_") + ("text" if parts[3] == "t" else "media")
         await execute(
             "UPDATE whispers SET state=?,expires_at=?,updated_at=CURRENT_TIMESTAMP "
             "WHERE id=? AND sender_id=?",
             (state, time.time() + 600, whisper_id, query.from_user.id),
         )
-        prompt = "أرسل نص الهمسة الآن." if parts[3] == "t" else "أرسل الصورة أو الفيديو أو الصوت أو الملف الآن."
-        if query.message:
-            await query.message.edit_text(
-                prompt,
-                reply_markup=_input_keyboard(whisper_id),
+        if source_is_group:
+            prompt = (
+                "✅ اخترت نوع الهمسة. محتوى الهمسة يُرسل للبوت في الخاص فقط، ولن يُطلب منك إرساله في المجموعة. "
+                "اضغط الزر ثم اضغط Start."
             )
+            markup = _private_whisper_keyboard(bot_username, whisper_id)
         else:
-            await query.bot.send_message(
-                query.from_user.id, prompt, reply_markup=_input_keyboard(whisper_id)
-            )
+            prompt = "أرسل نص الهمسة الآن." if parts[3] == "t" else "أرسل صورة أو فيديو أو ملفاً أو صوتاً أو بصمة صوتية/فيديو الآن."
+            markup = _input_keyboard(whisper_id)
+        if query.message:
+            await query.message.edit_text(prompt, reply_markup=markup)
+        else:
+            await query.bot.send_message(query.from_user.id, prompt, reply_markup=markup)
         await query.answer()
         return
 
@@ -683,9 +778,17 @@ async def whisper_callback(query: CallbackQuery):
                 await query.answer("تعذر الإرسال. تأكد أن المستلم بدأ زينا عبر /start، ثم حاول مجدداً.", show_alert=True)
                 return
             try:
-                await query.message.edit_reply_markup(reply_markup=_owner_keyboard({**whisper, "state": "sent"}))
+                if is_source_group:
+                    await query.message.edit_text(
+                        "✅ تم إرسال إشعار الهمسة للمستلم. محتوى الهمسة خاص ولا يظهر في المجموعة.",
+                        reply_markup=None,
+                    )
+                else:
+                    await query.message.edit_reply_markup(
+                        reply_markup=_owner_keyboard({**whisper, "state": "sent"})
+                    )
             except TelegramAPIError:
-                pass
+                logger.info("Could not update whisper approval message %s", whisper_id)
             await query.answer("تم إرسال إشعار الهمسة للمستلم.")
             return
         if action == "manage":

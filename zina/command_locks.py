@@ -1,5 +1,6 @@
 import html
 import logging
+import re
 import time
 
 from aiogram import BaseMiddleware
@@ -100,6 +101,25 @@ def normalize_command(value: str) -> str:
     parts = value.split(" ", 1)
     parts[0] = parts[0].split("@", 1)[0]
     return " ".join(parts)
+
+
+def strip_zeena_command_prefix(text: str) -> str | None:
+    """Strip an explicit Arabic/English bot-name prefix only before a known command."""
+    match = re.match(r"^(?:يا\s+)?(?:زينا|zeena)[\s,:،؛.!؟]+(.+)$", text or "", re.IGNORECASE)
+    if not match:
+        return None
+    command_text = match.group(1).strip()
+    candidate = normalize_command(command_text)
+    if not candidate:
+        return None
+    known = [*KNOWN_COMMANDS, *BUILTIN_ALIASES]
+    if any(
+        candidate == normalize_command(command)
+        or candidate.startswith(normalize_command(command) + " ")
+        for command in known
+    ):
+        return command_text
+    return None
 
 
 class CommandTextMiddleware(BaseMiddleware):
@@ -203,6 +223,12 @@ class CommandTextMiddleware(BaseMiddleware):
                     f"اكتب «{html.escape(alias)}» لاحقاً لتنفيذ الأمر."
                 )
                 return
+
+        if event.chat.type != "private" and text:
+            prefixed_command = strip_zeena_command_prefix(text)
+            if prefixed_command:
+                text = prefixed_command
+                event = event.model_copy(update={"text": text})
 
         if not event.text or event.chat.type == "private":
             return await handler(event, data)

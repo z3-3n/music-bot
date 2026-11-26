@@ -13,6 +13,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from zina.blur_commands import outgoing_photo_upload
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
+from zina.member_targets import resolve_member_target
 from zina.reply_templates import render_reply_template
 from zina.roles import ROLE_POWER, get_role, power
 
@@ -233,6 +234,23 @@ async def my_contacts(m: Message):
 
 @router.message(F.new_chat_members)
 async def record_added_members(m: Message):
+    # Keep usernames searchable even before newly added members send a message.
+    if m.chat.type != "private":
+        for member in (m.new_chat_members or []):
+            if member.is_bot:
+                continue
+            await execute(
+                "INSERT INTO user_group_directory(chat_id,user_id,username,display_name) "
+                "VALUES(?,?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET "
+                "username=excluded.username,display_name=excluded.display_name,updated_at=CURRENT_TIMESTAMP",
+                (
+                    m.chat.id,
+                    member.id,
+                    getattr(member, "username", None),
+                    getattr(member, "full_name", None) or getattr(member, "first_name", ""),
+                ),
+            )
+
     # Attribute additions only when another member performed the add action.
     # Joining via one's own invite link/self-join is not counted as an addition.
     actor = m.from_user
@@ -270,7 +288,7 @@ async def custom_emoji_id_command(message: Message):
 
 @router.message(F.text.in_({".ايدي", "ايدي", ".ا", "ا"}))
 async def text_id_command(m: Message):
-    user = m.reply_to_message.from_user if m.reply_to_message and m.reply_to_message.from_user else m.from_user
+    user = await resolve_member_target(m) or m.from_user
     if not user:
         return
     card_template = (

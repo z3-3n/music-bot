@@ -44,6 +44,7 @@ from zina.handlers import (
 from zina.handlers import (
     router as core_router,
 )
+from zina.owner_commands import command_menu_callback, command_menu_slash
 from zina.rank_commands import record_added_members
 
 
@@ -175,6 +176,61 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("zina:toggle:welcome", callbacks)
         query.answer.assert_awaited_once()
 
+    async def test_commands_entry_sends_inline_keyboard_not_text_only(self):
+        message = SimpleNamespace(answer=AsyncMock())
+        await command_menu_slash(message)
+        message.answer.assert_awaited_once()
+        keyboard = message.answer.await_args.kwargs["reply_markup"]
+        callbacks = {
+            button.callback_data
+            for row in keyboard.inline_keyboard
+            for button in row
+        }
+        self.assertIn("cmdmenu:section:protection", callbacks)
+        self.assertIn("cmdmenu:panel", callbacks)
+
+    async def test_command_menu_callbacks_route_sections_and_custom_aliases(self):
+        for callback_data, expected in (
+            ("cmdmenu:section:basics", "basics"),
+            ("cmdmenu:custom", "custom"),
+            ("cmdmenu:home", None),
+        ):
+            query = SimpleNamespace(data=callback_data)
+            with patch("zina.owner_commands.show_command_menu", new=AsyncMock()) as show:
+                await command_menu_callback(query)
+            show.assert_awaited_once_with(query, expected)
+
+    async def test_command_menu_controls_button_opens_settings_keyboard(self):
+        query = SimpleNamespace(
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=-10055, type="group"),
+                edit_text=AsyncMock(),
+            ),
+            from_user=SimpleNamespace(id=55),
+            bot=SimpleNamespace(),
+            data="cmdmenu:panel",
+            answer=AsyncMock(),
+        )
+        with (
+            patch("zina.roles.can_manage_group", new=AsyncMock(return_value=True)),
+            patch("zina.db.ensure_group", new=AsyncMock()) as ensure_group,
+            patch("zina.owner_commands.one", new=AsyncMock(return_value=(1, 0, 1))),
+        ):
+            await command_menu_callback(query)
+
+        ensure_group.assert_awaited_once_with(-10055)
+        query.message.edit_text.assert_awaited_once()
+        self.assertIn("أزرار التحكم", query.message.edit_text.await_args.args[0])
+        keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
+        callbacks = {
+            button.callback_data
+            for row in keyboard.inline_keyboard
+            for button in row
+        }
+        self.assertIn("zina:security", callbacks)
+        self.assertIn("zina:locks", callbacks)
+        query.answer.assert_awaited_once()
+
     async def test_settings_callback_denies_non_manager_before_database_access(self):
         query = SimpleNamespace(
             message=SimpleNamespace(chat=SimpleNamespace(id=-10055, type="group")),
@@ -252,6 +308,51 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("🟠 إيقاف ردود الأعضاء", labels)
         query.answer.assert_awaited_once_with("تم حفظ الإعداد.")
 
+    async def test_locks_panel_button_starts_command_lock_keyboard_flow(self):
+        from zina.handlers import pending_lock_role, pending_panel_input, text_handler
+
+        query = SimpleNamespace(
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=-10055, type="group"),
+                edit_text=AsyncMock(),
+            ),
+            from_user=SimpleNamespace(id=55),
+            bot=SimpleNamespace(),
+            data="zina:lock_command",
+            answer=AsyncMock(),
+        )
+        with (
+            patch.dict(pending_panel_input, {}, clear=True),
+            patch.dict(pending_lock_role, {}, clear=True),
+            patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(return_value=(1, 1, 0))),
+        ):
+            await settings_callback(query)
+            self.assertEqual(pending_panel_input[(-10055, 55)][0], "lock_command")
+
+            message = self.message("ايدي")
+            message.reply = AsyncMock()
+            with (
+                patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=True)),
+                patch("zina.handlers.ensure_group", new=AsyncMock()),
+                patch("zina.handlers.one", new=AsyncMock(return_value=None)),
+                patch("zina.handlers._word_reactions_for_chat", new=AsyncMock(return_value=[])),
+                patch("zina.handlers._apply_message_reaction", new=AsyncMock()),
+                patch("zina.handlers.record_message_activity", new=AsyncMock()),
+                patch("zina.handlers.power", new=AsyncMock(return_value=1000)),
+            ):
+                await text_handler(message)
+
+        self.assertNotIn((-10055, 55), pending_panel_input)
+        keyboard = message.reply.await_args.kwargs["reply_markup"]
+        role_callbacks = {
+            button.callback_data
+            for row in keyboard.inline_keyboard
+            for button in row
+        }
+        self.assertTrue(all(value.startswith("lockrole:55:") for value in role_callbacks))
+
     def test_settings_keyboard_callbacks_have_matching_routes(self):
         callbacks = {
             button.callback_data
@@ -271,7 +372,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             "links", "ai", "fun", "points", "locks", "stats", "features", "alerts", "refresh",
             "toggle:welcome", "toggle:antiflood", "toggle:anti_links",
             "bot_permissions", "moderation_info", "roles_list", "roles_info",
-            "locks_list", "locks_info", "edit_rules", "show_rules", "add_reply",
+            "lock_command", "unlock_command", "locks_list", "locks_info", "edit_rules", "show_rules", "add_reply",
             "delete_reply", "ai_toggle", "ai_info", "fun_info", "points_me",
             "points_top", "points_info", "content_locks", "owner_alerts_toggle",
             *(f"feature_toggle:{key}" for key, _label, _default in FEATURE_PANEL_SETTINGS),
@@ -727,9 +828,19 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaises(SkipHandler),
         ):
             await record_added_members(message)
-        execute.assert_awaited_once_with(
-            "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
-            (-10055, 2, 1),
+        self.assertEqual(execute.await_count, 2)
+        self.assertEqual(execute.await_args_list[0].args[0],
+            "INSERT INTO user_group_directory(chat_id,user_id,username,display_name) "
+            "VALUES(?,?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET "
+            "username=excluded.username,display_name=excluded.display_name,updated_at=CURRENT_TIMESTAMP",
+        )
+        self.assertEqual(execute.await_args_list[0].args[1], (-10055, 2, None, ""))
+        self.assertEqual(
+            execute.await_args_list[1].args,
+            (
+                "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
+                (-10055, 2, 1),
+            ),
         )
 
     async def test_start_reaches_core_router_and_builds_buttons(self):
