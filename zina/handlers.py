@@ -5,6 +5,7 @@ import logging
 import random
 import re
 import time
+import unicodedata
 from collections import defaultdict, deque
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
@@ -96,6 +97,28 @@ async def _word_reactions_for_chat(chat_id: int):
         _word_reaction_cache.clear()
     _word_reaction_cache[key] = (now, rows)
     return rows
+
+
+def _normalize_word_reaction_text(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value or "").casefold()
+    cleaned = []
+    for char in normalized:
+        if char == "ـ" or unicodedata.category(char).startswith("M"):
+            continue
+        cleaned.append(" " if unicodedata.category(char).startswith("P") else char)
+    return " ".join("".join(cleaned).split()).lstrip("#").strip()
+
+
+def _select_word_reaction(text: str, reaction_rows) -> str:
+    normalized_text = _normalize_word_reaction_text(text)
+    matches = []
+    for keyword, emoji in reaction_rows:
+        normalized_keyword = _normalize_word_reaction_text(keyword)
+        if normalized_keyword and normalized_keyword in normalized_text:
+            matches.append((len(normalized_keyword), emoji))
+    if matches:
+        return max(matches, key=lambda match: match[0])[1]
+    return "❤️" if "بوت" in normalized_text else "🖤"
 
 
 async def _apply_message_reaction(bot, chat_id: int, message_id: int, emoji: str):
@@ -1291,15 +1314,8 @@ async def text_handler(m: Message):
                     logger.debug("Could not delete link message %s", m.message_id, exc_info=True)
                 await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة نشر روابط", "تم حذف رسالة تحتوي رابطاً ممنوعاً.")
                 return
-        selected_emoji = "🖤"
         reaction_rows = await _word_reactions_for_chat(chat_id)
-        if "بوت" in text.casefold():
-            selected_emoji = "❤️"
-        else:
-            for keyword, emoji in reaction_rows:
-                if keyword and keyword.casefold() in text.casefold():
-                    selected_emoji = emoji
-                    break
+        selected_emoji = _select_word_reaction(text, reaction_rows)
         _schedule_message_reaction(m.bot, chat_id, m.message_id, selected_emoji)
         await record_message_activity(chat_id, uid, m.message_id)
 
@@ -1359,7 +1375,7 @@ async def text_handler(m: Message):
         if not m.from_user or not await _can_manage_word_reactions(m.bot, chat_id, uid):
             await m.reply("إعداد تفاعلات الكلمات لصاحب المجموعة والمطورين فقط.")
             return
-        keyword = after(text, ".ضع تفاعل").strip()
+        keyword = after(text, ".ضع تفاعل").strip().lstrip("#").strip()
         if not keyword or len(keyword) > 50:
             await m.reply("الصيغة: ضع تفاعل الكلمة")
             return
