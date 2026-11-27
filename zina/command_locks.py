@@ -130,7 +130,9 @@ class CommandTextMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         if not isinstance(event, Message):
             return await handler(event, data)
-        if event.from_user and not event.from_user.is_bot and event.chat.type != "private":
+        if event.from_user and event.from_user.is_bot:
+            return await handler(event, data)
+        if event.from_user and event.chat.type != "private":
             await record_group_message(
                 event.chat.id,
                 event.from_user.id,
@@ -245,6 +247,13 @@ class CommandTextMiddleware(BaseMiddleware):
                 )
                 return await handler(event, data)
 
+        # Built-in command names are reserved and cannot be shadowed by a
+        # group alias (for example mapping «الأوامر» to an old settings command).
+        for command in sorted(KNOWN_COMMANDS, key=len, reverse=True):
+            if text == command or text.startswith((command + " ", command + "\n")):
+                event = event.model_copy(update={"text": "." + text})
+                return await handler(event, data)
+
         # Custom aliases are group-specific. Match whole alias phrases (not
         # partial words), and preserve arguments after the alias for the target.
         rows = await _cached_rows(
@@ -264,10 +273,6 @@ class CommandTextMiddleware(BaseMiddleware):
                 event = event.model_copy(update={"text": "." + target + arguments})
                 return await handler(event, data)
 
-        for command in sorted(KNOWN_COMMANDS, key=len, reverse=True):
-            if text == command or text.startswith((command + " ", command + "\n")):
-                event = event.model_copy(update={"text": "." + text})
-                break
         return await handler(event, data)
 
 
@@ -277,7 +282,11 @@ class CommandLockMiddleware(BaseMiddleware):
         self._query_cache = {}
 
     async def __call__(self, handler, event, data):
-        if not isinstance(event, Message) or event.chat.type == "private":
+        if (
+            not isinstance(event, Message)
+            or event.chat.type == "private"
+            or (event.from_user and event.from_user.is_bot)
+        ):
             return await handler(event, data)
 
         if event.from_user:

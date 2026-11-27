@@ -1,4 +1,4 @@
-"""Resolve group members mentioned by reply or a previously observed username."""
+"""Resolve group members by reply, text mention, or previously observed ID/username."""
 import re
 
 from aiogram.types import Message, User
@@ -6,6 +6,24 @@ from aiogram.types import Message, User
 from zina.db import one
 
 _USERNAME_PATTERN = re.compile(r"(?<![\w@])@([A-Za-z0-9_]{5,32})")
+_USER_ID_PATTERN = re.compile(r"(?<!\w)([1-9][0-9]{4,19})(?!\w)")
+
+
+def strip_target_reference(value: str, target: User | None) -> str:
+    """Remove an explicit target token from the remaining command arguments."""
+    result = value or ""
+    if not target:
+        return result.strip()
+    if target.username:
+        result = re.sub(
+            rf"(?<![\w@])@{re.escape(target.username)}\b",
+            "",
+            result,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+    result = re.sub(rf"(?<!\w){target.id}(?!\w)", "", result, count=1)
+    return result.strip()
 
 
 async def resolve_member_target(message: Message) -> User | None:
@@ -38,6 +56,11 @@ async def resolve_member_target(message: Message) -> User | None:
             is_bot=False,
             first_name=f"ID {id_match.group(1)}",
         )
+    id_match = _USER_ID_PATTERN.search(text)
+    if id_match:
+        user_id = int(id_match.group(1))
+        return User(id=user_id, is_bot=False, first_name=f"ID {user_id}")
+
     usernames = _USERNAME_PATTERN.findall(text)
     for username in usernames:
         row = await one(
@@ -52,4 +75,5 @@ async def resolve_member_target(message: Message) -> User | None:
                 first_name=row[2] or username,
                 username=row[1] or username,
             )
+
     return None

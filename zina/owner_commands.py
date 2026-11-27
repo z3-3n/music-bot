@@ -521,7 +521,7 @@ async def delete_custom_alias(message: Message):
     await message.reply("🗑 تم حذف الاختصار." if cur.rowcount else "لم أجد هذا الاختصار.")
 
 
-@router.message(F.text.in_({".الأوامر", "الأوامر", "الاوامر", "اوامر"}))
+@router.message(F.text.in_({".الأوامر", ".الاوامر", ".اوامر", "الأوامر", "الاوامر", "اوامر"}))
 async def list_all_commands(message: Message):
     await show_command_menu(message)
 

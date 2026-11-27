@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiogram.types import User
 
-from zina.member_targets import resolve_member_target
+from zina.member_targets import resolve_member_target, strip_target_reference
 
 
 class MemberTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
@@ -35,6 +35,22 @@ class MemberTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(target.id, 987)
         self.assertEqual(target.username, "p5_9p")
         self.assertEqual(target.full_name, "Target Member")
+
+    async def test_resolves_numeric_id_from_this_group_directory(self):
+        message = self.message(".كتم 987654")
+        with patch("zina.member_targets.one", new=AsyncMock()) as one:
+            target = await resolve_member_target(message)
+        one.assert_not_awaited()
+        self.assertEqual(target.id, 987654)
+        self.assertEqual(target.full_name, "ID 987654")
+
+    def test_strips_explicit_username_or_numeric_target_from_role_arguments(self):
+        username_target = User(id=987654, is_bot=False, first_name="Target", username="known_user")
+        numeric_target = User(id=987654, is_bot=False, first_name="Target")
+        self.assertEqual(
+            strip_target_reference("مدير @known_user", username_target), "مدير"
+        )
+        self.assertEqual(strip_target_reference("مدير 987654", numeric_target), "مدير")
 
     async def test_reply_target_takes_precedence_without_database_lookup(self):
         replied_user = User(id=77, is_bot=False, first_name="Reply Target")

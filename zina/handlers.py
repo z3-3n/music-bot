@@ -29,7 +29,7 @@ from zina.config import OWNER_IDS
 from zina.db import all_rows, ensure_group, execute, one
 from zina.developer_alerts import notify_group_event
 from zina.developers import is_developer
-from zina.member_targets import resolve_member_target
+from zina.member_targets import resolve_member_target, strip_target_reference
 from zina.reply_templates import render_reply_template
 from zina.roles import (
     BASIC_POWER,
@@ -159,28 +159,27 @@ async def target_reply(m):
 
 
 async def _is_saved_reply_trigger(chat_id: int, message_text: str) -> bool:
-    """Do not let anti-flood delete messages that are valid saved-reply triggers."""
+    """Protect valid reply triggers from anti-flood deletion without changing dispatch matching."""
     value = (message_text or "").strip()
     if not value:
         return False
-    markdown = await one(
+    if await one(
         "SELECT 1 FROM markdown_replies WHERE chat_id=? AND keyword=?",
         (chat_id, value.casefold()),
-    )
-    if markdown:
+    ):
         return True
-    normal = await one(
+    if await one(
         "SELECT 1 FROM filters WHERE chat_id=? AND keyword=?",
         (chat_id, value.lower()),
-    )
-    if normal:
+    ):
         return True
-    special_rows = await all_rows(
+    rows = await all_rows(
         "SELECT keyword FROM special_replies WHERE chat_id=?",
         (chat_id,),
     )
-    lowered = value.casefold()
-    return any(keyword and str(keyword).casefold() in lowered for (keyword,) in special_rows)
+    folded = value.casefold()
+    return any(keyword and str(keyword).casefold() in folded for (keyword,) in rows)
+
 
 def _default_member_permissions(group_permissions=None):
     return group_permissions or ChatPermissions(
@@ -966,7 +965,7 @@ async def settings_callback(q: CallbackQuery):
 )
 async def edited_message_protection(m: Message):
     """Reapply enabled link and content locks when a group message is edited."""
-    if not m.from_user or m.chat.type == "private":
+    if not m.from_user or getattr(m.from_user, "is_bot", False) or m.chat.type == "private":
         return
     cfg = await one("SELECT anti_links FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
     blocked_types = message_content_types(m)
@@ -1384,11 +1383,13 @@ async def text_handler(m: Message):
     if m.chat.type != "private":
         await ensure_group(chat_id)
         cfg = await one("SELECT antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
-        saved_reply_trigger = await _is_saved_reply_trigger(chat_id, text)
-        if cfg and cfg[0] and not saved_reply_trigger and not await has_bot_role(chat_id, uid):
+        if cfg and cfg[0] and not await has_bot_role(chat_id, uid):
             q = flood[(chat_id,uid)]
             q.append(time.monotonic())
-            if len(q) >= 6 and q[-1]-q[0] < 5:
+            if (
+                len(q) >= 6 and q[-1]-q[0] < 5
+                and not await _is_saved_reply_trigger(chat_id, text)
+            ):
                 try:
                     await m.delete()
                 except TelegramAPIError:
@@ -1483,12 +1484,14 @@ async def text_handler(m: Message):
         target = await target_reply(m)
         if not target:
             await m.reply(
-                "رد على رسالة العضو أو اكتب @username بعد الأمر. "
-                "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل اسم المستخدم."
+                "رد على رسالة العضو أو اكتب @username معروفاً للبوت أو الآيدي الرقمي بعد الأمر. "
+                "يجب أن يكون البوت قد شاهد العضو كي يحل @username؛ ويمكن إدخال الآيدي مباشرة."
             )
             return
         raising = text.startswith(".رفع ")
-        role_name = after(text, ".رفع " if raising else ".تنزيل ").strip()
+        role_name = strip_target_reference(
+            after(text, ".رفع " if raising else ".تنزيل "), target
+        )
         if role_name.endswith(" بالرد"):
             role_name = role_name[:-len(" بالرد")].strip()
         role_name = {
@@ -1581,8 +1584,8 @@ async def text_handler(m: Message):
                 return
             if not target:
                 await m.reply(
-                    "رد على رسالة العضو أو اكتب @username بعد الأمر. "
-                    "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل اسم المستخدم."
+                    "رد على رسالة العضو أو اكتب @username معروفاً للبوت أو الآيدي الرقمي بعد الأمر. "
+                    "يجب أن يكون البوت قد شاهد العضو كي يحل @username؛ ويمكن إدخال الآيدي مباشرة."
                 )
                 return
             target_role = await get_role(chat_id, target.id)

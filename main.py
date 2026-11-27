@@ -78,6 +78,8 @@ async def main():
     dp.message.outer_middleware(CommandLockMiddleware())
     dp.include_router(welcome_router)
     dp.include_router(competition_hub_router)
+    # Private whisper input must be evaluated before the contest text wizard.
+    dp.include_router(whispers_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
     dp.include_router(developers_router)
@@ -88,7 +90,6 @@ async def main():
     dp.include_router(bank_router)
     dp.include_router(games_router)
     dp.include_router(polls_router)
-    dp.include_router(whispers_router)
     dp.include_router(community_router)
     dp.include_router(extra_router)
     dp.include_router(profile_router)

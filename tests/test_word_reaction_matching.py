@@ -52,6 +52,66 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
             delete=AsyncMock(),
         )
 
+    async def test_antiflood_does_not_delete_a_valid_saved_reply_trigger(self):
+        message = self.message("hello")
+        now = handlers.time.monotonic()
+        flood_state = {(message.chat.id, message.from_user.id): handlers.deque([now - 1] * 5, maxlen=8)}
+        with (
+            patch.object(handlers, "flood", flood_state),
+            patch.object(handlers, "ensure_group", new=AsyncMock()),
+            patch.object(
+                handlers,
+                "one",
+                new=AsyncMock(side_effect=[
+                    (1, 0), None, (1,), None,
+                    ("saved answer", "text", None, ""),
+                ]),
+            ),
+            patch.object(handlers, "has_bot_role", new=AsyncMock(return_value=False)),
+            patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[])),
+            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()),
+            patch.object(handlers, "record_message_activity", new=AsyncMock()),
+            patch.object(handlers, "_send_filter_response", new=AsyncMock()) as send_reply,
+            patch.object(handlers, "notify_group_event", new=AsyncMock()) as notify,
+        ):
+            await handlers.text_handler(message)
+        message.delete.assert_not_awaited()
+        send_reply.assert_awaited_once()
+        notify.assert_not_awaited()
+
+    async def test_saved_reply_probe_uses_exact_markdown_matching_first(self):
+        with (
+            patch.object(handlers, "one", new=AsyncMock(return_value=("answer",))) as one,
+            patch.object(handlers, "all_rows", new=AsyncMock()) as all_rows,
+        ):
+            self.assertTrue(await handlers._is_saved_reply_trigger(-100789, "  مرحباً  "))
+        self.assertEqual(
+            one.await_args.args,
+            (
+                "SELECT 1 FROM markdown_replies WHERE chat_id=? AND keyword=?",
+                (-100789, "مرحباً".casefold()),
+            ),
+        )
+        all_rows.assert_not_awaited()
+
+    async def test_saved_reply_probe_keeps_filter_exact_and_special_substring_paths_separate(self):
+        with (
+            patch.object(handlers, "one", new=AsyncMock(side_effect=[None, ("answer",)])) as one,
+            patch.object(handlers, "all_rows", new=AsyncMock()) as all_rows,
+        ):
+            self.assertTrue(await handlers._is_saved_reply_trigger(-100789, "Keyword"))
+        self.assertEqual(one.await_args_list[1].args[1], (-100789, "keyword"))
+        all_rows.assert_not_awaited()
+
+        with (
+            patch.object(handlers, "one", new=AsyncMock(return_value=None)),
+            patch.object(handlers, "all_rows", new=AsyncMock(return_value=[("inside",)])) as all_rows,
+        ):
+            self.assertTrue(await handlers._is_saved_reply_trigger(-100789, "a sentence inside here"))
+        all_rows.assert_awaited_once_with(
+            "SELECT keyword FROM special_replies WHERE chat_id=?", (-100789,)
+        )
+
     async def test_configured_keyword_reacts_when_it_appears_in_a_sentence(self):
         message = self.message("اليوم الجو لطيف جداً في صنعاء")
         with (
@@ -90,7 +150,9 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(handlers.pending_word_reaction, {}, clear=True),
             patch.object(handlers, "ensure_group", new=AsyncMock()),
             patch.object(handlers, "one", new=AsyncMock(return_value=None)),
+            patch.object(handlers, "all_rows", new=AsyncMock(return_value=[])),
             patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[])),
+
             patch.object(handlers, "_apply_message_reaction", new=AsyncMock()),
             patch.object(handlers, "record_message_activity", new=AsyncMock()),
             patch.object(handlers, "_can_manage_word_reactions", new=AsyncMock(return_value=True)),

@@ -63,6 +63,17 @@ class PrivateWizardFilter(BaseFilter):
         # Do not swallow bot commands or non-text updates while a wizard is waiting.
         if not message.text or message.text.strip().startswith(("/", ".")):
             return False
+        # Whisper input has its own durable per-user conversation session. Do not
+        # consume its text as a contest question/options, even if the contest
+        # draft was created earlier or this router is evaluated first.
+        whisper_input = await one(
+            "SELECT 1 FROM whisper_input_sessions s JOIN whispers w ON w.id=s.whisper_id "
+            "WHERE s.user_id=? AND w.state IN ('awaiting_text','awaiting_media','editing_text','editing_media') "
+            "AND (w.expires_at IS NULL OR w.expires_at>?) LIMIT 1",
+            (message.from_user.id, time.time()),
+        )
+        if whisper_input:
+            return False
         row = await _private_draft(message.from_user.id, message.bot)
         return bool(row and row[5] in ("question", "options", "delete_number"))
 

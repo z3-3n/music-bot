@@ -32,6 +32,7 @@ _WHISPER_FIELDS = (
     "media_file_id", "caption", "entities_json", "pending_content_type", "pending_text",
     "pending_media_file_id", "pending_caption", "pending_entities_json", "notification_message_id",
     "read_message_id", "sent_at", "read_at", "expires_at",
+    "group_notification_message_id", "group_warning_sent",
 )
 
 
@@ -100,6 +101,15 @@ def _recipient_keyboard(whisper):
     ]])
 
 
+def _group_recipient_keyboard(bot_username: str, whisper_id: int):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="👁️ رؤية الهمسة",
+            url=f"https://t.me/{bot_username}?start=whisper_read_{whisper_id}",
+        )
+    ]])
+
+
 def _after_read_keyboard(whisper):
     username = whisper["sender_username"]
     label = f"💌 اهمس لـ @{username}" if username else f"💌 اهمس لـ {whisper['sender_name']}"
@@ -113,20 +123,65 @@ async def _get_whisper(whisper_id: int):
         "SELECT id,group_id,group_name,sender_id,recipient_id,sender_name,sender_username,"
         "recipient_name,recipient_username,state,content_type,text_content,media_file_id,caption,entities_json,"
         "pending_content_type,pending_text,pending_media_file_id,pending_caption,pending_entities_json,"
-        "notification_message_id,read_message_id,sent_at,read_at,expires_at "
+        "notification_message_id,read_message_id,sent_at,read_at,expires_at,"
+        "group_notification_message_id,group_warning_sent "
         "FROM whispers WHERE id=?",
         (whisper_id,),
     )
     return _row_dict(row)
 
 
+async def _set_input_session(user_id: int, whisper_id: int) -> None:
+    await execute(
+        "INSERT INTO whisper_input_sessions(user_id,whisper_id,created_at) VALUES(?,?,?) "
+        "ON CONFLICT(user_id) DO UPDATE SET whisper_id=excluded.whisper_id,created_at=excluded.created_at",
+        (user_id, whisper_id, time.time()),
+    )
+
+
+async def _clear_input_session(user_id: int, whisper_id: int | None = None) -> None:
+    if whisper_id is None:
+        await execute("DELETE FROM whisper_input_sessions WHERE user_id=?", (user_id,))
+    else:
+        await execute(
+            "DELETE FROM whisper_input_sessions WHERE user_id=? AND whisper_id=?",
+            (user_id, whisper_id),
+        )
+
+
+async def _active_input_whisper(user_id: int):
+    row = await one(
+        "SELECT w.id,w.state,w.expires_at,w.sent_at,w.group_id "
+        "FROM whisper_input_sessions s JOIN whispers w ON w.id=s.whisper_id "
+        "WHERE s.user_id=?",
+        (user_id,),
+    )
+    if not row or row[1] not in _INPUT_STATES:
+        await _clear_input_session(user_id)
+        return None
+    if row[2] and row[2] < time.time():
+        fallback = ("sent" if row[3] else "draft_ready") if row[1].startswith("editing_") else "choosing_type"
+        await execute(
+            "UPDATE whispers SET state=?,expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (fallback, row[0]),
+        )
+        await _clear_input_session(user_id, row[0])
+        return None
+    return row
+
+
 async def _delete_delivery_messages(bot, whisper) -> bool:
     """Try to retract only this whisper's notification and revealed content."""
-    for message_id in (whisper["notification_message_id"], whisper["read_message_id"]):
+    deliveries = (
+        (whisper["recipient_id"], whisper["notification_message_id"]),
+        (whisper["recipient_id"], whisper["read_message_id"]),
+        (whisper["group_id"], whisper["group_notification_message_id"]),
+    )
+    for chat_id, message_id in deliveries:
         if not message_id:
             continue
         try:
-            await bot.delete_message(whisper["recipient_id"], message_id)
+            await bot.delete_message(chat_id, message_id)
         except TelegramAPIError as error:
             # A previous retry may already have removed that message.
             if "message to delete not found" in str(error).casefold():
@@ -383,6 +438,8 @@ async def whisper_start(message: Message):
     target = await resolve_member_target(message)
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) > 1 else ""
+    if target:
+        payload = re.sub(rf"^{target.id}(?:\s+|$)", "", payload, count=1).strip()
     if target and target.username:
         payload = re.sub(
             rf"(?<![\w@])@{re.escape(target.username)}\b",
@@ -403,8 +460,8 @@ async def whisper_start(message: Message):
         return
     if not target:
         await message.answer(
-            "ابدأ الهمس بالرد على رسالة المستلم أو اكتب «همس @username». "
-            "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل اسم المستخدم."
+            "ابدأ الهمس بالرد على رسالة المستلم أو اكتب «همس @username» أو «همس الآيدي». "
+            "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل الاسم أو الآيدي."
         )
         return
     if target.is_bot or target.id == message.from_user.id:
@@ -417,37 +474,44 @@ class PendingWhisperInputFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
         if not message.from_user or message.from_user.is_bot:
             return False
-        if message.text and (message.text.startswith(("/", ".")) or (
-            message.chat.type == "private" and message.text.strip() == "همسات"
-        )):
+        if message.text and (message.text.strip().startswith(("/", ".")) or message.text.strip() == "همسات"):
             return False
         if message.chat.type == "private":
             row = await one(
-                "SELECT id,state,expires_at,sent_at FROM whispers WHERE sender_id=? AND state IN (?,?,?,?) "
-                "ORDER BY id DESC LIMIT 1",
+                "SELECT w.id,w.state,w.expires_at,w.sent_at,w.group_id "
+                "FROM whisper_input_sessions s JOIN whispers w ON w.id=s.whisper_id "
+                "WHERE s.user_id=? AND w.state IN (?,?,?,?)",
                 (message.from_user.id, *_INPUT_STATES),
             )
         else:
             row = await one(
-                "SELECT id,state,expires_at,sent_at FROM whispers WHERE group_id=? AND sender_id=? AND state IN (?,?,?,?) "
-                "ORDER BY id DESC LIMIT 1",
+                "SELECT id,state,expires_at,sent_at,group_id FROM whispers "
+                "WHERE group_id=? AND sender_id=? AND state IN (?,?,?,?) "
+                "AND private_started_at IS NULL ORDER BY id DESC LIMIT 1",
                 (message.chat.id, message.from_user.id, *_INPUT_STATES),
             )
         if not row:
             return False
-        whisper_id, state, expires_at, sent_at = row
+        whisper_id, state, expires_at, sent_at, _group_id = row
         if expires_at and expires_at < time.time():
             fallback = ("sent" if sent_at else "draft_ready") if state.startswith("editing_") else "choosing_type"
             await execute(
                 "UPDATE whispers SET state=?,expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                 (fallback, whisper_id),
             )
+            await _clear_input_session(message.from_user.id, whisper_id)
             if message.chat.type != "private":
                 try:
                     await message.delete()
                 except TelegramAPIError:
-                    await message.answer("انتهت مهلة إدخال الهمسة، ولم أستطع إخفاء رسالتك. لم تُحفظ كهمسة.")
-                    return True
+                    logger.warning("Could not remove expired whisper input in group %s", message.chat.id)
+                warning = await execute(
+                    "UPDATE whispers SET group_warning_sent=1 WHERE id=? AND group_warning_sent=0",
+                    (whisper_id,),
+                )
+                if warning.rowcount:
+                    await message.answer("انتهت مهلة إدخال الهمسة؛ لم يُحفظ هذا المحتوى. أعد بدء العملية من الخاص.")
+                return True
             await message.answer("انتهت مهلة إدخال الهمسة؛ لم يُحفظ هذا المحتوى. أعد فتح «همسات» للمتابعة.")
             return True
         return True
@@ -461,11 +525,11 @@ async def whisper_content_input(message: Message):
     if not message.from_user:
         return
     if message.chat.type == "private":
-        row = await one(
-            "SELECT id,state,sent_at,group_id FROM whispers WHERE sender_id=? AND state IN (?,?,?,?) "
-            "ORDER BY id DESC LIMIT 1",
-            (message.from_user.id, *_INPUT_STATES),
-        )
+        active = await _active_input_whisper(message.from_user.id)
+        if not active:
+            return
+        whisper_id, state, _expires_at, sent_at, group_id = active
+        row = (whisper_id, state, sent_at, group_id)
     else:
         row = await one(
             "SELECT id,state,sent_at,group_id FROM whispers WHERE group_id=? AND sender_id=? "            "AND state IN (?,?,?,?) ORDER BY id DESC LIMIT 1",
@@ -489,10 +553,15 @@ async def whisper_content_input(message: Message):
                 markup = _private_whisper_keyboard(bot_username, whisper_id)
         except TelegramAPIError:
             logger.info("Could not create private whisper link for %s", whisper_id)
-        await message.answer(
-            "🔒 لا ترسل محتوى الهمسة في المجموعة. أرسلها للبوت في الخاص عبر الزر.",
-            reply_markup=markup,
+        warning = await execute(
+            "UPDATE whispers SET group_warning_sent=1 WHERE id=? AND group_warning_sent=0",
+            (whisper_id,),
         )
+        if warning.rowcount:
+            await message.answer(
+                "🔒 لا ترسل محتوى الهمسة في المجموعة. أرسلها للبوت في الخاص عبر الزر.",
+                reply_markup=markup,
+            )
         return
     if not await _whispers_enabled(group_id):
         if message.chat.type != "private":
@@ -506,6 +575,7 @@ async def whisper_content_input(message: Message):
             "UPDATE whispers SET state=?,expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (fallback, whisper_id),
         )
+        await _clear_input_session(message.from_user.id, whisper_id)
         await message.answer("الهمسات معطلة في هذه المجموعة؛ لم يُحفظ المحتوى.")
         return
     content = _extract_message_content(message)
@@ -552,6 +622,8 @@ async def whisper_content_input(message: Message):
             "WHERE id=? AND sender_id=?",
             (content_type, text, media_file_id, caption, entities_json, whisper_id, message.from_user.id),
         )
+    if message.chat.type == "private":
+        await _clear_input_session(message.from_user.id, whisper_id)
     whisper = await _get_whisper(whisper_id)
     if not await _present_whisper(message.bot, whisper):
         await message.answer("تعذر عرض المعاينة. تأكد من بدء محادثة زينا عبر الزر ثم أعد المحاولة من «همسات».")
@@ -606,6 +678,22 @@ async def _send_whisper_notice(bot, whisper):
     )
 
 
+async def _send_group_whisper_card(bot, whisper, bot_username: str):
+    recipient = (
+        f'<a href="tg://user?id={whisper["recipient_id"]}">'
+        f'{html.escape(whisper["recipient_name"])}</a>'
+    )
+    sender = (
+        f'<a href="tg://user?id={whisper["sender_id"]}">'
+        f'{html.escape(whisper["sender_name"])}</a>'
+    )
+    body = f"📩 <b>رسالة غير مقروءة</b>\nإلى: {recipient}\nمن: {sender}"
+    return await bot.send_message(
+        whisper["group_id"], body,
+        reply_markup=_group_recipient_keyboard(bot_username, whisper["id"]),
+    )
+
+
 async def _deliver_whisper(bot, whisper_id: int, sender_id: int) -> bool:
     whisper = await _get_whisper(whisper_id)
     if (
@@ -622,18 +710,36 @@ async def _deliver_whisper(bot, whisper_id: int, sender_id: int) -> bool:
     if claimed.rowcount != 1:
         return False
     try:
-        notice = await _send_whisper_notice(bot, whisper)
-    except TelegramAPIError:
+        bot_username = (await bot.get_me()).username
+        if not bot_username:
+            raise ValueError("Bot username is required for a private whisper link")
+        group_card = await _send_group_whisper_card(bot, whisper, bot_username)
+    except (TelegramAPIError, ValueError):
         await execute(
             "UPDATE whispers SET state='draft_ready',updated_at=CURRENT_TIMESTAMP "
             "WHERE id=? AND state='sending'",
             (whisper_id,),
         )
         return False
+
+    # The group card is the primary notification. A recipient who has never
+    # started the bot can open its deep link from that card; a private notice is
+    # an additional convenience, not a prerequisite for publishing the card.
+    private_notice = None
+    try:
+        private_notice = await _send_whisper_notice(bot, whisper)
+    except TelegramAPIError:
+        logger.info("Recipient %s has not opened ZEENA privately yet", whisper["recipient_id"])
     await execute(
-        "UPDATE whispers SET state='sent',notification_message_id=?,sent_at=?,"
-        "updated_at=CURRENT_TIMESTAMP WHERE id=? AND state='sending'",
-        (notice.message_id, time.time(), whisper_id),
+        "UPDATE whispers SET state='sent',notification_message_id=?,"
+        "group_notification_message_id=?,sent_at=?,updated_at=CURRENT_TIMESTAMP "
+        "WHERE id=? AND state='sending'",
+        (
+            private_notice.message_id if private_notice else None,
+            group_card.message_id,
+            time.time(),
+            whisper_id,
+        ),
     )
     return True
 
@@ -663,6 +769,7 @@ async def whisper_private_start(message: Message):
             "UPDATE whispers SET state=?,expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (fallback, whisper_id),
         )
+        await _clear_input_session(message.from_user.id, whisper_id)
         await message.answer("انتهت مهلة إدخال الهمسة؛ لم يُحفظ أي محتوى. أعد اختيار النوع من المجموعة.")
         return
     if not await _whispers_enabled(whisper["group_id"]):
@@ -671,8 +778,132 @@ async def whisper_private_start(message: Message):
             "UPDATE whispers SET state=?,expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (fallback, whisper_id),
         )
+        await _clear_input_session(message.from_user.id, whisper_id)
         await message.answer("الهمسات معطلة في المجموعة؛ لم يبدأ إدخال المحتوى.")
         return
+    await execute(
+        "UPDATE whispers SET private_started_at=COALESCE(private_started_at,?) WHERE id=?",
+        (time.time(), whisper_id),
+    )
+    await _set_input_session(message.from_user.id, whisper_id)
+    prompt = "أرسل نص الهمسة الآن." if state.endswith("text") else "أرسل صورة أو فيديو أو ملفاً أو صوتاً أو بصمة صوتية/فيديو الآن."
+    await message.answer(prompt, reply_markup=_input_keyboard(whisper_id))
+
+
+async def _reveal_whisper_content(bot, whisper_id: int, recipient_id: int):
+    whisper = await _get_whisper(whisper_id)
+    if not whisper or whisper["recipient_id"] != recipient_id:
+        return "not_owner", whisper, None
+    if whisper["state"] != "sent":
+        return ("already_read" if whisper["read_at"] else "unavailable"), whisper, None
+    claim = await execute(
+        "UPDATE whispers SET state='reading' WHERE id=? AND recipient_id=? "
+        "AND state='sent' AND read_at IS NULL",
+        (whisper_id, recipient_id),
+    )
+    if claim.rowcount != 1:
+        refreshed = await _get_whisper(whisper_id)
+        return ("already_read" if refreshed and refreshed["read_at"] else "unavailable"), refreshed, None
+    try:
+        content_message = await _send_content(
+            bot, recipient_id, whisper["content_type"], whisper["text_content"],
+            whisper["media_file_id"], whisper["caption"], whisper["entities_json"],
+        )
+    except (TelegramAPIError, ValueError):
+        await execute(
+            "UPDATE whispers SET state='sent' WHERE id=? AND state='reading'",
+            (whisper_id,),
+        )
+        return "delivery_failed", whisper, None
+    await execute(
+        "UPDATE whispers SET state='sent',read_at=?,read_message_id=? "
+        "WHERE id=? AND state='reading'",
+        (time.time(), content_message.message_id, whisper_id),
+    )
+    return "read", whisper, content_message
+
+
+async def _mark_group_card_read(bot, whisper) -> None:
+    if not whisper or not whisper["group_notification_message_id"]:
+        return
+    try:
+        await bot.edit_message_text(
+            chat_id=whisper["group_id"],
+            message_id=whisper["group_notification_message_id"],
+            text="✅ تمت قراءة الهمسة الخاصة.",
+            reply_markup=None,
+        )
+    except TelegramAPIError:
+        logger.info("Could not update group whisper card %s", whisper["id"])
+
+
+async def _notify_whisper_read(bot, whisper) -> None:
+    try:
+        await bot.send_message(
+            whisper["sender_id"],
+            f"👁️ قرأ {html.escape(whisper['recipient_name'])} همستك #{whisper['id']}.",
+        )
+    except TelegramAPIError:
+        logger.info("Could not notify sender about whisper read %s", whisper["id"])
+
+
+@router.message(
+    CommandStart(deep_link=True),
+    F.text.regexp(re.compile(r"^/start(?:@[A-Za-z0-9_]+)?\s+whisper_read_\d+$", re.IGNORECASE)),
+)
+async def whisper_read_private_start(message: Message):
+    if message.chat.type != "private" or not message.from_user:
+        return
+    match = re.search(r"\bwhisper_read_(\d+)\s*$", message.text or "", re.IGNORECASE)
+    if not match:
+        return
+    whisper_id = int(match.group(1))
+    status, whisper, _content = await _reveal_whisper_content(
+        message.bot, whisper_id, message.from_user.id
+    )
+    if status == "not_owner":
+        await message.answer("رابط الهمسة غير صالح أو لا يخصك.")
+    elif status == "already_read":
+        await message.answer("قرأت هذه الهمسة من قبل.")
+    elif status == "unavailable":
+        await message.answer("الهمسة غير متاحة حالياً.")
+    elif status == "delivery_failed":
+        await message.answer("تعذر عرض محتوى الهمسة. حاول مرة أخرى.")
+    else:
+        await _mark_group_card_read(message.bot, whisper)
+        if whisper["notification_message_id"]:
+            try:
+                await message.bot.edit_message_text(
+                    chat_id=message.from_user.id,
+                    message_id=whisper["notification_message_id"],
+                    text=f"✅ قرأت همسة {html.escape(whisper['sender_name'])}.",
+                    reply_markup=_after_read_keyboard(whisper),
+                )
+            except TelegramAPIError:
+                logger.info("Could not update private notice for whisper %s", whisper_id)
+        await _notify_whisper_read(message.bot, whisper)
+        await message.answer("👁️ عُرضت الهمسة في هذه المحادثة الخاصة فقط.")
+
+
+class PendingWhisperStartFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if message.chat.type != "private" or not message.from_user:
+            return False
+        if not re.fullmatch(r"/start(?:@[A-Za-z0-9_]+)?\s*", message.text or "", re.IGNORECASE):
+            return False
+        return bool(await _active_input_whisper(message.from_user.id))
+
+
+@router.message(CommandStart(), PendingWhisperStartFilter())
+async def resume_pending_whisper_start(message: Message):
+    active = await _active_input_whisper(message.from_user.id)
+    if not active:
+        return
+    whisper_id, state, _expires_at, _sent_at, _group_id = active
+    await execute(
+        "UPDATE whispers SET private_started_at=COALESCE(private_started_at,?) WHERE id=?",
+        (time.time(), whisper_id),
+    )
     prompt = "أرسل نص الهمسة الآن." if state.endswith("text") else "أرسل صورة أو فيديو أو ملفاً أو صوتاً أو بصمة صوتية/فيديو الآن."
     await message.answer(prompt, reply_markup=_input_keyboard(whisper_id))
 
@@ -741,6 +972,12 @@ async def whisper_callback(query: CallbackQuery):
             "WHERE id=? AND sender_id=?",
             (state, time.time() + 600, whisper_id, query.from_user.id),
         )
+        await _set_input_session(query.from_user.id, whisper_id)
+        if source_is_private:
+            await execute(
+                "UPDATE whispers SET private_started_at=COALESCE(private_started_at,?) WHERE id=?",
+                (time.time(), whisper_id),
+            )
         if source_is_group:
             prompt = (
                 "✅ اخترت نوع الهمسة. محتوى الهمسة يُرسل للبوت في الخاص فقط، ولن يُطلب منك إرساله في المجموعة. "
@@ -775,7 +1012,7 @@ async def whisper_callback(query: CallbackQuery):
                 return
             sent = await _deliver_whisper(query.bot, whisper_id, query.from_user.id)
             if not sent:
-                await query.answer("تعذر الإرسال. تأكد أن المستلم بدأ زينا عبر /start، ثم حاول مجدداً.", show_alert=True)
+                await query.answer("تعذر نشر بطاقة الهمسة. تأكد من صلاحية زينا لإرسال الرسائل في المجموعة ثم أعد المحاولة.", show_alert=True)
                 return
             try:
                 if is_source_group:
@@ -852,6 +1089,16 @@ async def whisper_callback(query: CallbackQuery):
             if whisper["state"] not in _INPUT_STATES:
                 await query.answer("لا يوجد إدخال قيد الانتظار.", show_alert=True)
                 return
+            if is_source_group:
+                await execute(
+                    "DELETE FROM whispers WHERE id=? AND sender_id=? AND state IN (?,?,?,?)",
+                    (whisper_id, query.from_user.id, *_INPUT_STATES),
+                )
+                await _clear_input_session(query.from_user.id, whisper_id)
+                if query.message:
+                    await query.message.edit_text("⏹ أُلغيت عملية الهمسة.", reply_markup=None)
+                await query.answer("أُلغيت العملية وحُذفت مسودتها.")
+                return
             is_editing = whisper["state"].startswith("editing_")
             new_state = ("sent" if whisper["sent_at"] else "draft_ready") if is_editing else "choosing_type"
             await execute(
@@ -859,6 +1106,7 @@ async def whisper_callback(query: CallbackQuery):
                 "WHERE id=? AND sender_id=?",
                 (new_state, whisper_id, query.from_user.id),
             )
+            await _clear_input_session(query.from_user.id, whisper_id)
             await query.answer("تم إيقاف إدخال المحتوى.")
             if is_editing:
                 await _present_whisper(query.bot, await _get_whisper(whisper_id))
@@ -873,6 +1121,7 @@ async def whisper_callback(query: CallbackQuery):
                 await query.answer("تعذر سحب الرسالة من محادثة المستلم. لم أحذف سجل الهمسة.", show_alert=True)
                 return
             await execute("DELETE FROM whispers WHERE id=? AND sender_id=?", (whisper_id, query.from_user.id))
+            await _clear_input_session(query.from_user.id, whisper_id)
             await query.answer("تم حذف الهمسة المحددة.")
             if query.message:
                 await query.message.edit_text(f"🗑 تم حذف الهمسة #{whisper_id}.", reply_markup=None)
@@ -905,8 +1154,9 @@ async def whisper_callback(query: CallbackQuery):
                 "text_content=pending_text,media_file_id=pending_media_file_id,caption=pending_caption,"
                 "entities_json=pending_entities_json,pending_content_type=NULL,pending_text='',"
                 "pending_media_file_id=NULL,pending_caption='',pending_entities_json='[]',"
-                "notification_message_id=NULL,read_message_id=NULL,read_at=NULL,sent_at=NULL,"
-                "expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND sender_id=?",
+                "notification_message_id=NULL,group_notification_message_id=NULL,"
+                "read_message_id=NULL,read_at=NULL,sent_at=NULL,expires_at=NULL,"
+                "updated_at=CURRENT_TIMESTAMP WHERE id=? AND sender_id=?",
                 (whisper_id, query.from_user.id),
             )
             await query.answer("تم تأكيد تعديل الهمسة.")
@@ -927,55 +1177,45 @@ async def whisper_callback(query: CallbackQuery):
             query.message is not None
             and query.message.chat.type == "private"
             and query.message.chat.id == whisper["recipient_id"]
+            and query.message.message_id == whisper["notification_message_id"]
         )
-        if not is_recipient or not in_recipient_private:
+        on_group_card = (
+            query.message is not None
+            and query.message.chat.id == whisper["group_id"]
+            and query.message.message_id == whisper["group_notification_message_id"]
+        )
+        if not is_recipient or not (in_recipient_private or on_group_card):
             await query.answer("الهمسة لا تخصك.", show_alert=True)
             if query.from_user.id != whisper["recipient_id"]:
                 await _notify_unauthorized(query.bot, whisper)
             return
-        if whisper["state"] != "sent":
-            await query.answer("الهمسة غير متاحة حالياً.", show_alert=True)
-            return
-        if whisper["read_at"]:
+        status, updated_whisper, _content = await _reveal_whisper_content(
+            query.bot, whisper_id, query.from_user.id
+        )
+        if status == "already_read":
             await query.answer("قرأت هذه الهمسة من قبل.")
             return
-        claim = await execute(
-            "UPDATE whispers SET state='reading' WHERE id=? AND recipient_id=? "
-            "AND state='sent' AND read_at IS NULL",
-            (whisper_id, query.from_user.id),
-        )
-        if claim.rowcount != 1:
-            await query.answer("الهمسة قيد الفتح أو قُرئت بالفعل.", show_alert=True)
+        if status == "unavailable":
+            await query.answer("الهمسة غير متاحة حالياً.", show_alert=True)
             return
-        try:
-            content_message = await _send_content(
-                query.bot, whisper["recipient_id"], whisper["content_type"],
-                whisper["text_content"], whisper["media_file_id"], whisper["caption"],
-                whisper["entities_json"],
-            )
-        except (TelegramAPIError, ValueError):
-            await execute("UPDATE whispers SET state='sent' WHERE id=? AND state='reading'", (whisper_id,))
+        if status == "delivery_failed":
             await query.answer("تعذر عرض محتوى الهمسة. حاول لاحقاً.", show_alert=True)
             return
-        await execute(
-            "UPDATE whispers SET state='sent',read_at=?,read_message_id=? "
-            "WHERE id=? AND state='reading'",
-            (time.time(), content_message.message_id, whisper_id),
-        )
+        if status != "read":
+            await query.answer("الهمسة لا تخصك.", show_alert=True)
+            return
         try:
-            await query.message.edit_text(
-                f"✅ قرأت همسة {html.escape(whisper['sender_name'])}.",
-                reply_markup=_after_read_keyboard(whisper),
-            )
+            if on_group_card:
+                await query.message.edit_text("✅ تمت قراءة الهمسة الخاصة.", reply_markup=None)
+            else:
+                await query.message.edit_text(
+                    f"✅ قرأت همسة {html.escape(updated_whisper['sender_name'])}.",
+                    reply_markup=_after_read_keyboard(updated_whisper),
+                )
         except TelegramAPIError:
             logger.info("Could not update read notice for whisper %s", whisper_id)
-        try:
-            await query.bot.send_message(
-                whisper["sender_id"],
-                f"👁️ قرأ {html.escape(whisper['recipient_name'])} همستك #{whisper_id}.",
-            )
-        except TelegramAPIError:
-            logger.info("Could not notify sender about whisper read %s", whisper_id)
+        await _mark_group_card_read(query.bot, updated_whisper)
+        await _notify_whisper_read(query.bot, updated_whisper)
         await query.answer("تم عرض الهمسة لك وحدك.")
         return
 

@@ -45,6 +45,7 @@ from zina.handlers import (
     router as core_router,
 )
 from zina.owner_commands import command_menu_callback, command_menu_slash
+from zina.owner_commands import router as owner_router
 from zina.rank_commands import record_added_members
 
 
@@ -199,6 +200,32 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             with patch("zina.owner_commands.show_command_menu", new=AsyncMock()) as show:
                 await command_menu_callback(query)
             show.assert_awaited_once_with(query, expected)
+
+    async def test_group_commands_phrase_reaches_command_menu_not_settings(self):
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        dispatcher = Dispatcher()
+        dispatcher.message.outer_middleware(CommandTextMiddleware())
+        dispatcher.include_router(owner_router)
+        try:
+            for update_id, command_text in enumerate(("الأوامر", "الاوامر", "اوامر"), 1):
+                message = Message(
+                    message_id=update_id,
+                    date=datetime.now(UTC),
+                    chat=Chat(id=-10055, type="supergroup"),
+                    from_user=User(id=55, is_bot=False, first_name="Tester"),
+                    text=command_text,
+                ).as_(bot)
+                with (
+                    patch("zina.command_locks.record_group_message", new=AsyncMock()),
+                    patch("zina.owner_commands.show_command_menu", new=AsyncMock()) as show,
+                ):
+                    await dispatcher.feed_update(
+                        bot, Update(update_id=update_id, message=message)
+                    )
+                show.assert_awaited_once()
+                self.assertEqual(show.await_args.args[0].chat.id, -10055)
+        finally:
+            await bot.session.close()
 
     async def test_command_menu_controls_button_opens_settings_keyboard(self):
         query = SimpleNamespace(
@@ -429,6 +456,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             for text, aliases, expected in (
                 ("مت 25", [], ".المتفاعلين 25"),
                 ("short count", [("short", "المتفاعلين")], ".المتفاعلين count"),
+                ("الأوامر", [("الأوامر", "settings")], ".الأوامر"),
             ):
                 message = Message(
                     message_id=1,
@@ -445,6 +473,29 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
                     await CommandTextMiddleware()(handler, message, {})
                 self.assertEqual(handler.await_args.args[0].text, expected)
                 self.assertEqual(message.text, text)
+        finally:
+            await bot.session.close()
+
+    async def test_middlewares_never_apply_content_deletion_to_bot_authored_group_messages(self):
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        message = Message(
+            message_id=1,
+            date=datetime.now(UTC),
+            chat=Chat(id=-10055, type="supergroup"),
+            from_user=User(id=bot.id, is_bot=True, first_name="ZEENA"),
+            photo=[PhotoSize(file_id="photo-id", file_unique_id="unique", width=20, height=20)],
+        ).as_(bot)
+        handler = AsyncMock()
+        try:
+            with (
+                patch("zina.command_locks.record_group_message", new=AsyncMock()) as record,
+                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos",)])) as rows,
+            ):
+                await CommandTextMiddleware()(handler, message, {})
+                await CommandLockMiddleware()(handler, message, {})
+            record.assert_not_awaited()
+            rows.assert_not_awaited()
+            handler.assert_awaited()
         finally:
             await bot.session.close()
 

@@ -93,6 +93,9 @@ CREATE TABLE IF NOT EXISTS whispers(
  pending_caption TEXT NOT NULL DEFAULT '',
  pending_entities_json TEXT NOT NULL DEFAULT '[]',
  notification_message_id INTEGER,
+ group_notification_message_id INTEGER,
+ group_warning_sent INTEGER NOT NULL DEFAULT 0,
+ private_started_at REAL,
  read_message_id INTEGER,
  sent_at REAL,
  read_at REAL,
@@ -104,6 +107,11 @@ CREATE INDEX IF NOT EXISTS idx_whispers_sender_state
  ON whispers(sender_id,state,id DESC);
 CREATE INDEX IF NOT EXISTS idx_whispers_recipient_state
  ON whispers(recipient_id,state,id DESC);
+CREATE TABLE IF NOT EXISTS whisper_input_sessions(
+ user_id INTEGER PRIMARY KEY,
+ whisper_id INTEGER NOT NULL,
+ created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS giveaways(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id INTEGER NOT NULL,
@@ -283,6 +291,9 @@ async def init_db():
                 "group_name": "TEXT NOT NULL DEFAULT ''",
                 "entities_json": "TEXT NOT NULL DEFAULT '[]'",
                 "pending_entities_json": "TEXT NOT NULL DEFAULT '[]'",
+                "group_notification_message_id": "INTEGER",
+                "group_warning_sent": "INTEGER NOT NULL DEFAULT 0",
+                "private_started_at": "REAL",
             },
             "filters": {
                 "content_type": "TEXT NOT NULL DEFAULT 'text'",
