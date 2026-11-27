@@ -1,5 +1,8 @@
 import os
+from contextlib import asynccontextmanager
+
 import aiosqlite
+
 from zina.config import DB_PATH
 
 SCHEMA = """
@@ -9,13 +12,34 @@ CREATE TABLE IF NOT EXISTS groups_cfg(
 );
 CREATE TABLE IF NOT EXISTS roles(chat_id INTEGER, user_id INTEGER, role TEXT, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS warns(chat_id INTEGER, user_id INTEGER, count INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
-CREATE TABLE IF NOT EXISTS filters(chat_id INTEGER, keyword TEXT, answer TEXT, PRIMARY KEY(chat_id,keyword));
+CREATE TABLE IF NOT EXISTS mute_permission_snapshots(
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ permissions_json TEXT NOT NULL,
+ until_date REAL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS filters(
+ chat_id INTEGER, keyword TEXT, answer TEXT,
+ content_type TEXT NOT NULL DEFAULT 'text', media_file_id TEXT,
+ caption TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(chat_id,keyword)
+);
 CREATE TABLE IF NOT EXISTS points(chat_id INTEGER, user_id INTEGER, points INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
-CREATE TABLE IF NOT EXISTS stats(chat_id INTEGER, user_id INTEGER, messages INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
+CREATE TABLE IF NOT EXISTS stats(chat_id INTEGER, user_id INTEGER, messages INTEGER DEFAULT 0, photos INTEGER NOT NULL DEFAULT 0, comments INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, actor INTEGER, action TEXT, target INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS votes(chat_id INTEGER, poll_id TEXT, user_id INTEGER, option_id INTEGER, PRIMARY KEY(chat_id,poll_id,user_id));
 CREATE TABLE IF NOT EXISTS poll_registry(\n poll_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,\n question TEXT NOT NULL, options_json TEXT NOT NULL, poll_type TEXT NOT NULL,\n correct_option_id INTEGER, created_by INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP\n);
 CREATE TABLE IF NOT EXISTS command_locks(chat_id INTEGER, command TEXT, min_role TEXT NOT NULL, updated_by INTEGER, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(chat_id,command));
+CREATE TABLE IF NOT EXISTS content_locks(
+ chat_id INTEGER NOT NULL,
+ content_type TEXT NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 0,
+ updated_by INTEGER,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,content_type)
+);
 CREATE TABLE IF NOT EXISTS ai_settings(chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS ai_messages(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -37,8 +61,57 @@ CREATE TABLE IF NOT EXISTS member_replies(
  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(chat_id,user_id)
 );
+CREATE TABLE IF NOT EXISTS member_reply_settings(
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 1,
+ with_photo INTEGER NOT NULL DEFAULT 1,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,user_id)
+);
 CREATE INDEX IF NOT EXISTS idx_member_replies_keyword
  ON member_replies(chat_id,keyword);
+CREATE TABLE IF NOT EXISTS whispers(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ group_id INTEGER NOT NULL,
+ group_name TEXT NOT NULL DEFAULT '',
+ sender_id INTEGER NOT NULL,
+ recipient_id INTEGER NOT NULL,
+ sender_name TEXT NOT NULL,
+ sender_username TEXT,
+ recipient_name TEXT NOT NULL,
+ recipient_username TEXT,
+ state TEXT NOT NULL,
+ content_type TEXT,
+ text_content TEXT NOT NULL DEFAULT '',
+ media_file_id TEXT,
+ caption TEXT NOT NULL DEFAULT '',
+ entities_json TEXT NOT NULL DEFAULT '[]',
+ pending_content_type TEXT,
+ pending_text TEXT NOT NULL DEFAULT '',
+ pending_media_file_id TEXT,
+ pending_caption TEXT NOT NULL DEFAULT '',
+ pending_entities_json TEXT NOT NULL DEFAULT '[]',
+ notification_message_id INTEGER,
+ group_notification_message_id INTEGER,
+ group_warning_sent INTEGER NOT NULL DEFAULT 0,
+ private_started_at REAL,
+ read_message_id INTEGER,
+ sent_at REAL,
+ read_at REAL,
+ expires_at REAL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_whispers_sender_state
+ ON whispers(sender_id,state,id DESC);
+CREATE INDEX IF NOT EXISTS idx_whispers_recipient_state
+ ON whispers(recipient_id,state,id DESC);
+CREATE TABLE IF NOT EXISTS whisper_input_sessions(
+ user_id INTEGER PRIMARY KEY,
+ whisper_id INTEGER NOT NULL,
+ created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS giveaways(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id INTEGER NOT NULL,
@@ -77,6 +150,7 @@ CREATE TABLE IF NOT EXISTS special_replies(
  answer TEXT NOT NULL,
  created_by INTEGER NOT NULL,
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ responses_per_trigger INTEGER NOT NULL DEFAULT 1,
  PRIMARY KEY(chat_id,keyword)
 );
 CREATE TABLE IF NOT EXISTS markdown_replies(
@@ -107,6 +181,7 @@ CREATE TABLE IF NOT EXISTS user_group_directory(
  chat_id INTEGER NOT NULL,
  user_id INTEGER NOT NULL,
  username TEXT,
+ display_name TEXT,
  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(chat_id,user_id)
 );
@@ -185,32 +260,117 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_xo_game_per_group
  ON xo_games(chat_id) WHERE status IN ('waiting','active');
 """
 
+_ENSURED_GROUPS: set[tuple[str, int]] = set()
+
+
+@asynccontextmanager
+async def _connect():
+    db = await aiosqlite.connect(DB_PATH, timeout=5)
+    try:
+        await db.execute("PRAGMA busy_timeout=5000")
+        if DB_PATH != ":memory:":
+            await db.execute("PRAGMA synchronous=NORMAL")
+        yield db
+    finally:
+        await db.close()
+
+
 async def init_db():
     # Persistent-volume mount points may not exist until the service starts.
     # Create the parent directory before SQLite attempts to open the database.
     if DB_PATH != ":memory:":
         parent = os.path.dirname(os.path.abspath(DB_PATH))
         os.makedirs(parent, exist_ok=True)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
+        if DB_PATH != ":memory:":
+            await db.execute("PRAGMA journal_mode=WAL")
         await db.executescript(SCHEMA)
+        # Additive migrations keep existing SQLite volumes compatible.
+        migrations = {
+            "whispers": {
+                "group_name": "TEXT NOT NULL DEFAULT ''",
+                "entities_json": "TEXT NOT NULL DEFAULT '[]'",
+                "pending_entities_json": "TEXT NOT NULL DEFAULT '[]'",
+                "group_notification_message_id": "INTEGER",
+                "group_warning_sent": "INTEGER NOT NULL DEFAULT 0",
+                "private_started_at": "REAL",
+            },
+            "filters": {
+                "content_type": "TEXT NOT NULL DEFAULT 'text'",
+                "media_file_id": "TEXT",
+                "caption": "TEXT NOT NULL DEFAULT ''",
+            },
+            "special_replies": {
+                "responses_per_trigger": "INTEGER NOT NULL DEFAULT 1",
+            },
+            "stats": {
+                "photos": "INTEGER NOT NULL DEFAULT 0",
+                "comments": "INTEGER NOT NULL DEFAULT 0",
+            },
+            "user_group_directory": {
+                "display_name": "TEXT",
+            },
+        }
+        for table, columns in migrations.items():
+            cursor = await db.execute(f"PRAGMA table_info({table})")
+            existing = {row[1] for row in await cursor.fetchall()}
+            for column, definition in columns.items():
+                if column not in existing:
+                    await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         await db.execute("DELETE FROM ai_messages WHERE created_at < (strftime('%s','now') - 604800)")
         await db.commit()
 
 async def execute(query, args=()):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         cur = await db.execute(query, args)
         await db.commit()
         return cur
 
 async def one(query, args=()):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         cur = await db.execute(query, args)
         return await cur.fetchone()
 
 async def all_rows(query, args=()):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         cur = await db.execute(query, args)
         return await cur.fetchall()
 
+async def record_group_message(
+    chat_id: int,
+    user_id: int,
+    username: str | None,
+    display_name: str,
+    *,
+    photo: bool = False,
+    comment: bool = False,
+):
+    """Persist member recency and optional media counters with one SQLite transaction."""
+    async with _connect() as db:
+        await db.execute(
+            "INSERT INTO user_group_directory(chat_id,user_id,username,display_name) "
+            "VALUES(?,?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET "
+            "username=excluded.username,display_name=excluded.display_name,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, user_id, username, display_name),
+        )
+        if photo:
+            await db.execute(
+                "INSERT INTO stats(chat_id,user_id,photos) VALUES(?,?,1) "
+                "ON CONFLICT(chat_id,user_id) DO UPDATE SET photos=photos+1",
+                (chat_id, user_id),
+            )
+        if comment:
+            await db.execute(
+                "INSERT INTO stats(chat_id,user_id,comments) VALUES(?,?,1) "
+                "ON CONFLICT(chat_id,user_id) DO UPDATE SET comments=comments+1",
+                (chat_id, user_id),
+            )
+        await db.commit()
+
+
 async def ensure_group(chat_id):
+    key = (DB_PATH, int(chat_id))
+    if key in _ENSURED_GROUPS:
+        return
     await execute("INSERT OR IGNORE INTO groups_cfg(chat_id) VALUES(?)", (chat_id,))
+    _ENSURED_GROUPS.add(key)

@@ -1,8 +1,8 @@
 import sqlite3
 import unittest
 
-from zina.developer_alerts import _link_target
 from zina.db import SCHEMA
+from zina.developer_alerts import _link_target
 
 
 class DeveloperAlertTests(unittest.TestCase):

@@ -1,15 +1,24 @@
+import asyncio
 import html
+import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from aiogram import Router, F
-from aiogram.types import Message
+from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from zina.db import all_rows, one, execute
-from zina.roles import ROLE_NAMES, ROLE_POWER, power, get_role
+from zina.blur_commands import outgoing_photo_upload
+from zina.db import all_rows, execute, one
+from zina.emoji import custom_emoji
+from zina.member_targets import resolve_member_target
+from zina.reply_templates import render_reply_template
+from zina.roles import ROLE_POWER, get_role, power
 
 router = Router()
+logger = logging.getLogger(__name__)
 YEMEN_TZ = ZoneInfo("Asia/Aden")
 
 ROLE_ALIASES = {
@@ -67,7 +76,7 @@ async def my_rank(m: Message):
                 role_label = "مدير (مشرف تيليجرام)"
             else:
                 role_label = "عضو"
-        except Exception:
+        except TelegramAPIError:
             role_label = role or "عضو"
     else:
         role_label = "لا توجد رتبة مجموعة في الخاص"
@@ -135,14 +144,14 @@ async def inspect_member(m: Message):
                     target = await m.bot.get_chat("@" + raw)
                     target_id = target.id
                     target_user = target
-                except Exception:
-                    pass
+                except TelegramAPIError:
+                    logger.debug("Could not resolve inspected member %r", raw, exc_info=True)
     if not target_id:
         await m.reply("الصيغة: كشف بالرد على العضو، أو كشف آيدي/يوزر.")
         return
     try:
         member = await m.bot.get_chat_member(m.chat.id, target_id)
-    except Exception:
+    except TelegramAPIError:
         await m.reply("لم أتمكن من العثور على هذا العضو داخل المجموعة.")
         return
     role = await get_role(m.chat.id, target_id)
@@ -184,8 +193,8 @@ async def member_avatar(m: Message):
                 try:
                     target_user = await m.bot.get_chat("@" + raw)
                     target_id = target_user.id
-                except Exception:
-                    pass
+                except TelegramAPIError:
+                    logger.debug("Could not resolve avatar target %r", raw, exc_info=True)
     if not target_id:
         if m.from_user:
             target_id = m.from_user.id
@@ -200,9 +209,11 @@ async def member_avatar(m: Message):
             return
         file_id = photos.photos[0][-1].file_id
         caption = f"🖼 صورة الملف الشخصي\n🆔 <code>{target_id}</code>"
-        await m.answer_photo(file_id, caption=caption)
-    except Exception:
-        await m.reply("تعذر جلب صورة الملف الشخصي لهذا الحساب.")
+        upload = await outgoing_photo_upload(m, file_id)
+        await m.answer_photo(upload, caption=caption)
+    except (TelegramAPIError, OSError, ValueError):
+        logger.exception("Could not fetch or blur profile photo for %s", target_id)
+        await m.reply("تعذر جلب صورة الملف الشخصي أو تطبيق التشويش عليها.")
 
 
 @router.message(F.text.in_({".جهاتي", "جهاتي"}))
@@ -223,26 +234,119 @@ async def my_contacts(m: Message):
 
 @router.message(F.new_chat_members)
 async def record_added_members(m: Message):
+    # Keep usernames searchable even before newly added members send a message.
+    if m.chat.type != "private":
+        for member in (m.new_chat_members or []):
+            if member.is_bot:
+                continue
+            await execute(
+                "INSERT INTO user_group_directory(chat_id,user_id,username,display_name) "
+                "VALUES(?,?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET "
+                "username=excluded.username,display_name=excluded.display_name,updated_at=CURRENT_TIMESTAMP",
+                (
+                    m.chat.id,
+                    member.id,
+                    getattr(member, "username", None),
+                    getattr(member, "full_name", None) or getattr(member, "first_name", ""),
+                ),
+            )
+
     # Attribute additions only when another member performed the add action.
     # Joining via one's own invite link/self-join is not counted as an addition.
     actor = m.from_user
-    if not actor or actor.is_bot or m.chat.type == "private":
+    if actor and not actor.is_bot and m.chat.type != "private":
+        for member in (m.new_chat_members or []):
+            if member.is_bot or member.id == actor.id:
+                continue
+            await execute(
+                "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
+                (m.chat.id, member.id, actor.id),
+            )
+    # This router precedes the core welcome handler; let both process join events.
+    raise SkipHandler
+
+
+@router.message(F.text.in_({".معرف ايموجي", "معرف ايموجي"}))
+async def custom_emoji_id_command(message: Message):
+    if not message.reply_to_message:
+        await message.reply("رد على رسالة تحتوي إيموجياً مميزاً ثم اكتب: معرف ايموجي")
         return
-    for member in (m.new_chat_members or []):
-        if member.is_bot or member.id == actor.id:
-            continue
-        await execute(
-            "INSERT OR IGNORE INTO contact_additions(chat_id,added_user_id,added_by) VALUES(?,?,?)",
-            (m.chat.id, member.id, actor.id),
-        )
+    source = message.reply_to_message
+    entities = (source.entities or []) + (source.caption_entities or [])
+    emoji_ids = [
+        entity.custom_emoji_id
+        for entity in entities
+        if getattr(getattr(entity, "type", None), "value", getattr(entity, "type", None)) == "custom_emoji"
+        and getattr(entity, "custom_emoji_id", None)
+    ]
+    if not emoji_ids:
+        await message.reply("لم أجد إيموجياً مميزاً في الرسالة التي رددت عليها.")
+        return
+    unique_ids = list(dict.fromkeys(emoji_ids))
+    await message.reply("معرّف الإيموجي المميز:\n" + "\n".join(f"<code>{value}</code>" for value in unique_ids))
 
 
-@router.message(F.text.in_({".ايدي", "ايدي"}))
+@router.message(F.text.in_({".ايدي", "ايدي", ".ا", "ا"}))
 async def text_id_command(m: Message):
-    user = m.reply_to_message.from_user if m.reply_to_message and m.reply_to_message.from_user else m.from_user
+    user = await resolve_member_target(m) or m.from_user
     if not user:
         return
-    await m.reply(f"🆔 آيدي الحساب: <code>{user.id}</code>\n🆔 آيدي المجموعة: <code>{m.chat.id}</code>")
+    card_template = (
+        "𝙽𝙰𝙼𝙴 #الاسم\n"
+        "𝙺𝚂𝙴 #اليوزر\n"
+        "𝚂𝚃𝙰 #الرتبه\n"
+        "𝙼𝚂𝙶 #الرسائل\n"
+        "𝙸𝙳 #الايدي\n"
+        "𝚃𝙸𝚃𝙻𝙴 #اللقب\n"
+        "𝙱𝙸𝙾 #البايو ௸"
+    )
+    card = await render_reply_template(m.bot, m.chat.id, user, card_template)
+    card = f"{custom_emoji('🌟', 0)} {card}"
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text=f"👤 {user.full_name[:45]}",
+            url=f"https://t.me/{user.username}" if user.username else f"tg://user?id={user.id}",
+        )
+    ]])
+    photo_setting = await one(
+        "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='id_with_photo'",
+        (m.chat.id,),
+    ) if m.chat.type != "private" else None
+    if photo_setting and photo_setting[0]:
+        try:
+            photos = await m.bot.get_user_profile_photos(user.id, limit=1)
+            if photos.photos:
+                file_id = photos.photos[0][-1].file_id
+                upload = await outgoing_photo_upload(m, file_id)
+                await m.answer_photo(upload, caption=card[:1024], reply_markup=keyboard)
+                return
+        except (TelegramAPIError, OSError, ValueError):
+            logger.debug("Could not attach or blur profile photo for identity card %s", user.id, exc_info=True)
+    await m.answer(card, reply_markup=keyboard)
+
+
+async def _set_id_photo(message: Message, enabled: bool):
+    if not message.from_user or message.chat.type == "private" or await power(
+        message.bot, message.chat.id, message.from_user.id
+    ) < ROLE_POWER["مدير"]:
+        await message.answer("إعداد صورة رسالة الآيدي متاح للمدير والرتب الأعلى داخل المجموعة.")
+        return
+    await execute(
+        "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,'id_with_photo',?,?) "
+        "ON CONFLICT(chat_id,feature) DO UPDATE SET enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+        (message.chat.id, int(enabled), message.from_user.id),
+    )
+    await message.answer("✅ تم تفعيل صورة الآيدي." if enabled else "⛔ تم تعطيل صورة الآيدي.")
+
+
+@router.message(F.text.in_({".تفعيل الايدي بالصورة", "تفعيل الايدي بالصورة"}))
+async def enable_id_photo(message: Message):
+    await _set_id_photo(message, True)
+
+
+@router.message(F.text.in_({".تعطيل الايدي بالصورة", "تعطيل الايدي بالصورة"}))
+async def disable_id_photo(message: Message):
+    await _set_id_photo(message, False)
 
 
 @router.message(F.text.in_({".المتفاعلين", "المتفاعلين"}))
@@ -256,15 +360,54 @@ async def active_members_list(m: Message):
     )
     limit = max(1, min(100, int(setting[0]))) if setting else 100
     rows = await all_rows(
-        "SELECT user_id,messages FROM stats WHERE chat_id=? ORDER BY messages DESC LIMIT ?",
+        "SELECT s.user_id,s.messages,d.display_name,d.username "
+        "FROM stats AS s LEFT JOIN user_group_directory AS d "
+        "ON d.chat_id=s.chat_id AND d.user_id=s.user_id "
+        "WHERE s.chat_id=? ORDER BY s.messages DESC LIMIT ?",
         (m.chat.id, limit),
     )
     if not rows:
         await m.reply("لا توجد تفاعلات مسجلة بعد.")
         return
+
+    semaphore = asyncio.Semaphore(5)
+
+    async def linked_member_name(user_id, display_name, username):
+        if username:
+            label = f"@{username}"
+        else:
+            async with semaphore:
+                try:
+                    member = await m.bot.get_chat_member(m.chat.id, user_id)
+                    profile = member.user
+                    label = f"@{profile.username}" if profile.username else (display_name or profile.full_name)
+                except TelegramAPIError:
+                    label = display_name
+        return html.escape(label or "عضو")
+
+    names = await asyncio.gather(
+        *(linked_member_name(user_id, display_name, username)
+          for user_id, _count, display_name, username in rows)
+    )
     lines = ["👥 <b>الأعضاء المتفاعلون</b>"]
-    lines.extend(f'<a href="tg://user?id={uid}">{i}. {uid}</a> — {count} رسالة' for i,(uid,count) in enumerate(rows,1))
-    await m.reply("\n".join(lines))
+    lines.extend(
+        f'<a href="tg://user?id={user_id}">{index}. {name}</a> — {count} رسالة'
+        for index, ((user_id, count, _display_name, _username), name) in enumerate(
+            zip(rows, names, strict=True), 1
+        )
+    )
+    current = [lines[0]]
+    chunks = []
+    for line in lines[1:]:
+        if sum(map(len, current)) + len(line) + len(current) > 3500:
+            chunks.append("\n".join(current))
+            current = []
+        current.append(line)
+    if current:
+        chunks.append("\n".join(current))
+    await m.reply(chunks[0])
+    for chunk in chunks[1:]:
+        await m.answer(chunk)
 
 
 @router.message(F.text.in_({".الاختصارات", "الاختصارات"}))

@@ -1,13 +1,24 @@
-import os, html, random, logging, re, time
-from aiogram import Router, F
-from aiogram.types import Message
+import html
+import logging
+import os
+import random
+import re
+import time
+
+from aiogram import F, Router
 from aiogram.filters import BaseFilter
+from aiogram.types import Message
 from groq import AsyncGroq
-from zina.db import execute, one, all_rows
-from zina.ai_memory import WEEK_SECONDS as AI_MEMORY_SECONDS, MAX_HISTORY_MESSAGES as AI_HISTORY_LIMIT, is_followup_question as _is_ai_followup, build_messages as _ai_messages
-from zina.roles import power, BASIC_POWER, GLOBAL_DEVELOPER_POWER
+
+from zina.ai_memory import MAX_HISTORY_MESSAGES as AI_HISTORY_LIMIT
+from zina.ai_memory import WEEK_SECONDS as AI_MEMORY_SECONDS
+from zina.ai_memory import build_messages as _ai_messages
+from zina.ai_memory import is_followup_question as _is_ai_followup
+from zina.db import all_rows, execute, one
+from zina.roles import BASIC_POWER, GLOBAL_DEVELOPER_POWER, power
 
 router = Router()
+logger = logging.getLogger(__name__)
 AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( لل[كک]ل| للجميع)?$")
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
@@ -38,7 +49,7 @@ async def ai_toggle(m: Message):
     await m.reply(f"تم {'تشغيل' if enabled else 'إيقاف'} الذكاء الاصطناعي في {scope}.")
 
 
-AI_QUESTION_PATTERN = re.compile(r"^\.?سؤال(?:\+|\s+)\s*(.+)$", re.S)
+AI_QUESTION_PATTERN = re.compile(r"^\.?سؤال(?:\+|\s+)\s*(.+)$", re.DOTALL)
 async def _ai_is_enabled(chat_id: int) -> bool:
     group_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
     global_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
@@ -98,7 +109,7 @@ async def _answer_with_ai(m: Message, prompt: str):
         await _save_ai_turn(m.chat.id, m.from_user.id, prompt, answer)
         await m.reply(html.escape(answer[:3900]))
     except Exception:
-        logging.exception("AI conversation request failed")
+        logger.exception("AI conversation request failed")
         await m.reply("تعذر الاتصال بخدمة الذكاء حالياً. حاول مرة أخرى بعد قليل.")
 
 
@@ -203,14 +214,17 @@ async def reputation(m: Message):
 
 @router.message(F.text == ".المتصدرين")
 async def leaderboard(m: Message):
-    if m.chat.type=="private": return
+    if m.chat.type == "private":
+        return
     rows=await all_rows("SELECT user_id,points FROM points WHERE chat_id=? ORDER BY points DESC LIMIT 10",(m.chat.id,))
     if not rows:
-        await m.reply("لا توجد نقاط مسجلة بعد."); return
+        await m.reply("لا توجد نقاط مسجلة بعد.")
+        return
     await m.reply("🏆 <b>لوحة المتصدرين</b>\n"+"\n".join(f"{i}. <code>{u}</code> — {p}" for i,(u,p) in enumerate(rows,1)))
 
 @router.message(F.text.startswith(".موسيقى "))
 async def music(m: Message):
     query=m.text[8:].strip()
-    if not query: return
+    if not query:
+        return
     await m.reply("🎵 للبحث عن المقطع: "+html.escape(query)+"\nتشغيل الصوت مباشرة داخل مكالمة المجموعة غير مدعوم عبر Telegram Bot API؛ يحتاج خادماً صوتياً منفصلاً وحساباً/مكتبة MTProto.")

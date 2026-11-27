@@ -1,0 +1,177 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from zina import db, handlers, member_replies, owner_commands, whispers
+
+
+class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_patch = patch.object(db, "DB_PATH", str(Path(self.tmp.name) / "reply.sqlite3"))
+        self.db_patch.start()
+        await db.init_db()
+
+    async def asyncTearDown(self):
+        self.db_patch.stop()
+        self.tmp.cleanup()
+        owner_commands.pending_normal_replies.clear()
+        owner_commands.pending_special_replies.clear()
+        member_replies.pending_replies.clear()
+
+    @staticmethod
+    def message(text, *, user_id=11, chat_id=-100123, **kwargs):
+        base = {
+            "text": text, "caption": None, "photo": None, "video": None, "video_note": None, "animation": None,
+            "document": None, "audio": None, "voice": None, "sticker": None,
+            "chat": SimpleNamespace(id=chat_id, type="supergroup", title="مجموعة الاختبار", username=None),
+            "from_user": SimpleNamespace(id=user_id, is_bot=False, full_name="مستخدم الاختبار", username="tester"),
+            "reply_to_message": None, "bot": SimpleNamespace(), "reply": AsyncMock(), "answer": AsyncMock(),
+        }
+        base.update(kwargs)
+        return SimpleNamespace(**base)
+
+    async def test_additive_migrations_upgrade_existing_reply_and_whisper_tables(self):
+        old_path = Path(self.tmp.name) / "legacy.sqlite3"
+        connection = sqlite3.connect(old_path)
+        connection.executescript("""
+            CREATE TABLE whispers(
+                id INTEGER PRIMARY KEY,group_id INTEGER,sender_id INTEGER,recipient_id INTEGER,
+                sender_name TEXT,sender_username TEXT,recipient_name TEXT,recipient_username TEXT,
+                state TEXT,content_type TEXT,text_content TEXT,media_file_id TEXT,caption TEXT,
+                pending_content_type TEXT,pending_text TEXT,pending_media_file_id TEXT,pending_caption TEXT,
+                notification_message_id INTEGER,read_message_id INTEGER,sent_at REAL,read_at REAL,
+                expires_at REAL,created_at TEXT,updated_at TEXT
+            );
+            CREATE TABLE filters(chat_id INTEGER,keyword TEXT,answer TEXT,PRIMARY KEY(chat_id,keyword));
+            CREATE TABLE special_replies(
+                chat_id INTEGER,keyword TEXT,answer TEXT,created_by INTEGER,
+                created_at TEXT,PRIMARY KEY(chat_id,keyword)
+            );
+            CREATE TABLE stats(chat_id INTEGER,user_id INTEGER,messages INTEGER DEFAULT 0,PRIMARY KEY(chat_id,user_id));
+            INSERT INTO stats(chat_id,user_id,messages) VALUES(-100,11,9);
+            INSERT INTO whispers(id,group_id,sender_id,recipient_id,state) VALUES(1,-100,11,22,'sent');
+        """)
+        connection.commit()
+        connection.close()
+        with patch.object(db, "DB_PATH", str(old_path)):
+            await db.init_db()
+            whisper_columns = {row[1] for row in await db.all_rows("PRAGMA table_info(whispers)")}
+            filter_columns = {row[1] for row in await db.all_rows("PRAGMA table_info(filters)")}
+            special_columns = {row[1] for row in await db.all_rows("PRAGMA table_info(special_replies)")}
+            stats_columns = {row[1] for row in await db.all_rows("PRAGMA table_info(stats)")}
+            self.assertTrue({"group_name", "entities_json", "pending_entities_json"}.issubset(whisper_columns))
+            self.assertTrue({"content_type", "media_file_id", "caption"}.issubset(filter_columns))
+            self.assertIn("responses_per_trigger", special_columns)
+            self.assertTrue({"photos", "comments"}.issubset(stats_columns))
+            self.assertEqual(await db.one("SELECT messages,photos,comments FROM stats WHERE chat_id=-100 AND user_id=11"), (9, 0, 0))
+            self.assertEqual((await db.one("SELECT state FROM whispers WHERE id=1"))[0], "sent")
+
+    async def test_normal_reply_addition_prompts_for_key_then_accepts_media(self):
+        start = self.message(".اضف رد")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)):
+            await owner_commands.add_normal_reply(start)
+            keyword = self.message("تحية")
+            await owner_commands.continue_normal_reply(keyword)
+            media = self.message(
+                None, document=SimpleNamespace(file_id="doc-id", mime_type="application/pdf"),
+                caption="ملف الرد",
+            )
+            await owner_commands.continue_normal_reply(media)
+        record = await db.one(
+            "SELECT answer,content_type,media_file_id,caption FROM filters WHERE chat_id=? AND keyword=?",
+            (-100123, "تحية"),
+        )
+        self.assertEqual(record, ("", "document", "doc-id", "ملف الرد"))
+        start.reply.assert_awaited_once()
+        self.assertIn("اسم الرد", start.reply.await_args.args[0])
+
+    async def test_special_reply_add_command_pattern_matches_dot_command(self):
+        self.assertRegex(".اضف رد مميز تحية", owner_commands.SPECIAL_REPLY_ADD_PATTERN)
+        self.assertRegex(".اضف رد مميز", owner_commands.SPECIAL_REPLY_ADD_PATTERN)
+        self.assertNotRegex("اضف رد مميز تحية", owner_commands.SPECIAL_REPLY_ADD_PATTERN)
+
+    async def test_special_replies_keep_up_to_ten_and_offer_per_message_count(self):
+        command = self.message(".اضف رد مميز تحية")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)):
+            await owner_commands.add_special_reply(command)
+            content = self.message("أهلاً وسهلاً")
+            await owner_commands.continue_special_reply(content)
+        state = owner_commands.pending_special_replies[(-100123, 11)]
+        self.assertEqual(len(state["items"]), 1)
+        self.assertEqual(
+            [b.text for row in content.reply.await_args.kwargs["reply_markup"].inline_keyboard for b in row],
+            ["🟢 إضافة رد", "🔴 تم"],
+        )
+        query = SimpleNamespace(
+            data="sr:done:-100123:11", from_user=SimpleNamespace(id=11),
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=-100123), edit_text=AsyncMock(), answer=AsyncMock(),
+            ),
+            bot=SimpleNamespace(), answer=AsyncMock(),
+        )
+        with patch.object(owner_commands, "power", new=AsyncMock(return_value=1000)):
+            await owner_commands.special_reply_flow_callback(query)
+            query.data = "sr:count:-100123:11:1"
+            await owner_commands.special_reply_flow_callback(query)
+        answer, count = await db.one(
+            "SELECT answer,responses_per_trigger FROM special_replies WHERE chat_id=? AND keyword=?",
+            (-100123, "تحية"),
+        )
+        decoded = json.loads(answer)
+        self.assertEqual(len(decoded["__zeena_special_v1"]), 1)
+        self.assertEqual(count, 1)
+        self.assertNotIn((-100123, 11), owner_commands.pending_special_replies)
+
+    async def test_add_my_reply_without_quoted_message_creates_profile_card_and_key(self):
+        command = self.message("اضف ردي")
+        with patch.object(member_replies, "_member_replies_enabled", new=AsyncMock(return_value=True)):
+            await member_replies.add_member_reply(command)
+        self.assertIn("كلمة الرد", command.reply.await_args.args[0])
+        keyword_message = self.message("من أنا؟")
+        await member_replies.save_member_reply_keyword(keyword_message)
+        row = await db.one(
+            "SELECT keyword,content_type,content,caption FROM member_replies WHERE chat_id=? AND user_id=?",
+            (-100123, 11),
+        )
+        self.assertEqual(row[:2], ("من أنا؟", "profile"))
+        self.assertEqual(row[2], "11")
+        self.assertEqual(json.loads(row[3]), {"name": "مستخدم الاختبار", "username": "tester"})
+
+    async def test_help_text_has_real_line_breaks_between_sections(self):
+        message = SimpleNamespace(answer=AsyncMock())
+        await handlers.help_command(message)
+        text = message.answer.await_args.args[0]
+        self.assertIn("\n", text)
+        self.assertNotIn(r"\n", text)
+        self.assertIn("القناة).\n<b>القوانين والردود:", text)
+        self.assertIn("خصم نقاط\n<b>الألعاب:", text)
+
+    async def test_random_whisper_contains_a_real_line_break(self):
+        target = SimpleNamespace(id=22, is_bot=False, full_name="المستلم")
+        bot = SimpleNamespace(send_message=AsyncMock())
+        message = self.message(
+            ".اهمسلي", bot=bot,
+            reply_to_message=SimpleNamespace(from_user=target),
+        )
+        with (
+            patch.object(whispers, "_whispers_enabled", new=AsyncMock(return_value=True)),
+            patch.object(whispers.random, "choice", return_value="نص الهمسة"),
+        ):
+            await whispers.send_random_whisper(message)
+        sent_text = bot.send_message.await_args.args[1]
+        self.assertIn("\n", sent_text)
+        self.assertNotIn(r"\n", sent_text)
+
+    async def test_settings_keyboard_buttons_are_owner_scoped(self):
+        keyboard = member_replies._personal_reply_keyboard(-100123, 11, enabled=True, with_photo=False)
+        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        self.assertEqual(callbacks, ["mr:-100123:11:enabled:0", "mr:-100123:11:photo:1"])
+
+
+if __name__ == "__main__":
+    unittest.main()

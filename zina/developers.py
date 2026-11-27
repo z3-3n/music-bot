@@ -49,11 +49,9 @@ def developer_power(user_id: int, role: str | None = None) -> int:
 
 
 def can_manage_dev_role(actor_power: int, target_power: int, new_role: str | None = None) -> bool:
-    if actor_power <= target_power:
-        return False
-    if new_role is not None and actor_power <= DEV_ROLE_POWER.get(new_role, 10**9):
-        return False
-    return True
+    return actor_power > target_power and (
+        new_role is None or actor_power > DEV_ROLE_POWER.get(new_role, 10**9)
+    )
 
 
 async def get_developer_role(user_id: int):
@@ -75,9 +73,7 @@ async def _private_only(message: Message) -> bool:
     if message.chat.type != "private":
         await message.reply("🔐 أوامر المطورين تعمل في الخاص مع زينا فقط.")
         return False
-    if not message.from_user:
-        return False
-    return True
+    return bool(message.from_user)
 
 
 async def _require_developer(message: Message) -> bool:
@@ -289,5 +285,5 @@ async def developer_health(message: Message):
     try:
         await one("SELECT 1")
         await message.answer("✅ قاعدة البيانات متصلة.\nℹ️ هذا فحص قاعدة البيانات فقط، ولا يعني أن البوت منشور أو يعمل على الاستضافة.")
-    except Exception as error:
+    except aiosqlite.Error as error:
         await message.answer(f"❌ تعذر الوصول إلى قاعدة البيانات: <code>{html.escape(type(error).__name__)}</code>")

@@ -1,15 +1,55 @@
 import sqlite3
+import tempfile
+import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
 import aiosqlite
+from aiogram.exceptions import TelegramAPIError
+from aiogram.methods import SendMessage
 
-from zina.bank import apply_points_in_transaction, transfer_points_in_transaction
-
+from zina.bank import (
+    apply_points_in_transaction,
+    record_message_activity,
+    transfer_points_in_transaction,
+)
 from zina.db import SCHEMA
-from zina.games import normalize_answer, is_correct_answer, GAME_PACK, GAME_ALIASES, format_game_prompt, SAFE_ENTERTAINMENT
-
+from zina.games import (
+    GAME_ALIASES,
+    GAME_PACK,
+    SAFE_ENTERTAINMENT,
+    format_game_prompt,
+    is_correct_answer,
+    normalize_answer,
+    start_game,
+)
 
 
 class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_message_count_and_points_share_one_idempotent_transaction(self):
+        import zina.db as db_module
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/activity.sqlite3"
+            with patch.object(db_module, "DB_PATH", path):
+                async with aiosqlite.connect(path) as connection:
+                    await connection.executescript(SCHEMA)
+                await record_message_activity(-100, 7, 123)
+                await record_message_activity(-100, 7, 123)
+                self.assertEqual(
+                    await db_module.one("SELECT messages FROM stats WHERE chat_id=-100 AND user_id=7"),
+                    (2,),
+                )
+                self.assertEqual(
+                    await db_module.one("SELECT points FROM points WHERE chat_id=-100 AND user_id=7"),
+                    (1,),
+                )
+                self.assertEqual(
+                    await db_module.one("SELECT COUNT(*) FROM points_ledger WHERE tx_key='message:-100:123'"),
+                    (1,),
+                )
+
     async def test_reward_is_idempotent_and_ledger_matches_balance(self):
         async with aiosqlite.connect(":memory:") as db:
             await db.executescript(SCHEMA)
@@ -46,6 +86,56 @@ class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await apply_points_in_transaction(db, -100, 7, -1, "خصم", "debit:1")
             await db.rollback()
+
+
+class GameExpiryTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def message(answer):
+        return SimpleNamespace(
+            chat=SimpleNamespace(id=-10077, type="supergroup"),
+            from_user=SimpleNamespace(id=77),
+            answer=answer,
+        )
+
+    async def test_starting_a_new_game_expires_an_old_stale_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = f"{directory}/games.sqlite3"
+            async with aiosqlite.connect(db_path) as db:
+                await db.executescript(SCHEMA)
+                await db.execute(
+                    "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at) "
+                    "VALUES(-10077,'لغز','قديم','جواب',1,5,?)",
+                    (time.time() - 1,),
+                )
+                await db.commit()
+            answer = AsyncMock()
+            with patch("zina.games.DB_PATH", db_path):
+                await start_game(self.message(answer), "لغز")
+            answer.assert_awaited_once()
+            async with aiosqlite.connect(db_path) as db:
+                rows = await (await db.execute(
+                    "SELECT status FROM game_sessions WHERE chat_id=-10077 ORDER BY id"
+                )).fetchall()
+            self.assertEqual([row[0] for row in rows], ["expired", "active"])
+
+    async def test_failed_game_announcement_cancels_the_active_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = f"{directory}/games.sqlite3"
+            async with aiosqlite.connect(db_path) as db:
+                await db.executescript(SCHEMA)
+            error = TelegramAPIError(SendMessage(chat_id=-10077, text="game"), "send failed")
+            answer = AsyncMock(side_effect=error)
+            with (
+                patch("zina.games.DB_PATH", db_path),
+                patch("zina.games.logging.exception"),
+            ):
+                await start_game(self.message(answer), "لغز")
+            answer.assert_awaited_once()
+            async with aiosqlite.connect(db_path) as db:
+                rows = await (await db.execute(
+                    "SELECT status FROM game_sessions WHERE chat_id=-10077"
+                )).fetchall()
+            self.assertEqual([row[0] for row in rows], ["cancelled"])
 
 
 class SharedBankAndGamesTests(unittest.TestCase):
@@ -109,7 +199,7 @@ class SharedBankAndGamesTests(unittest.TestCase):
 
 class XOGameTests(unittest.TestCase):
     def test_winner_detection_all_directions(self):
-        from zina.games import xo_winner, XO_COMMAND_PATTERN
+        from zina.games import XO_COMMAND_PATTERN, xo_winner
         self.assertIsNotNone(XO_COMMAND_PATTERN.fullmatch(".اكس او"))
         self.assertIsNotNone(XO_COMMAND_PATTERN.fullmatch("اكس او"))
         self.assertEqual(xo_winner("XXX------"), "X")
@@ -119,6 +209,7 @@ class XOGameTests(unittest.TestCase):
 
     def test_xo_game_table_is_persistent(self):
         import sqlite3
+
         from zina.db import SCHEMA
         db = sqlite3.connect(":memory:")
         try:

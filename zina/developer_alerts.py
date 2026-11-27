@@ -3,16 +3,23 @@ import logging
 import re
 
 from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import BaseFilter
 from aiogram.types import (
-    Message, ChatMemberUpdated, InlineKeyboardMarkup, InlineKeyboardButton,
+    ChatMemberUpdated,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
 )
+
 from zina.config import OWNER_IDS
 from zina.db import execute, one
-from zina.roles import power, BASIC_POWER
+from zina.roles import BASIC_POWER, power
 
 router = Router(name="developer_alerts")
+logger = logging.getLogger(__name__)
 LINK_RE = re.compile(r"^(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{5,})/?$")
 MENTION_RE = re.compile(r"(?<!\w)@([A-Za-z0-9_]{5,})")
 
@@ -70,7 +77,7 @@ async def _send_owner_dm(bot, text: str):
         try:
             await bot.send_message(owner_id, text, disable_web_page_preview=True)
         except TelegramAPIError:
-            logging.info("Could not DM configured ZEENA owner %s; owner may not have started the bot", owner_id)
+            logger.info("Could not DM configured ZEENA owner %s; owner may not have started the bot", owner_id)
 
 
 async def _send_dev_channel(bot, text: str):
@@ -81,7 +88,7 @@ async def _send_dev_channel(bot, text: str):
         try:
             await bot.send_message(row[0], text, disable_web_page_preview=True)
         except TelegramAPIError:
-            logging.exception("Could not deliver ZEENA developer alert channel notification")
+            logger.exception("Could not deliver ZEENA developer alert channel notification")
 
 
 async def notify_group_event(bot, chat, actor, target, action: str, details: str = ""):
@@ -121,13 +128,13 @@ async def _group_alert(bot, chat_id: int, text: str):
         if creator:
             owner_mentions = f"<a href=\"tg://user?id={creator.id}\">مالك المجموعة</a>"
     except TelegramAPIError:
-        logging.info("Could not resolve the source group creator for alert %s", chat_id)
+        logger.info("Could not resolve the source group creator for alert %s", chat_id)
     if not owner_mentions:
         owner_mentions = " ".join(f"<a href=\"tg://user?id={uid}\">مالك زينا</a>" for uid in OWNER_IDS)
     try:
         await bot.send_message(row[0], f"🚨 <b>تنبيه زينا</b>\n{owner_mentions}\n{text}", disable_web_page_preview=True)
     except TelegramAPIError:
-        logging.exception("Could not deliver group alert for %s", chat_id)
+        logger.exception("Could not deliver group alert for %s", chat_id)
 
 
 def _chat_link(chat):
@@ -192,7 +199,7 @@ async def developer_profile(message: Message):
     if not OWNER_IDS:
         await message.reply("لم يتم ضبط حساب المالك في إعدادات التشغيل.")
         return
-    owner_id = sorted(OWNER_IDS)[0]
+    owner_id = min(OWNER_IDS)
     try:
         user = await message.bot.get_chat(owner_id)
         name = html.escape(getattr(user, "full_name", None) or getattr(user, "first_name", None) or "مطور زينا")
@@ -347,35 +354,50 @@ async def group_settings_audit(message: Message):
     await _send_dev_channel(message.bot, "⚙️ <b>تعديل إعدادات مجموعة</b>\n" + text)
 
 
-@router.message()
-async def owner_mention_monitor(message: Message):
-    if not message.from_user or message.chat.type == "private":
-        return
-    text = message.text or message.caption or ""
-    if not text:
-        return
-    mentioned_owner = any(
-        (entity.type == "text_mention" and entity.user and entity.user.id in OWNER_IDS)
-        for entity in (message.entities or []) + (message.caption_entities or [])
-    )
-    if not mentioned_owner and MENTION_RE.search(text):
+class OwnerMentionFilter(BaseFilter):
+    """Match only messages that mention a configured ZEENA owner.
+
+    Keep this condition in a filter: a plain ``@router.message()`` catch-all
+    would consume every update and block later routers; non-mentions must return
+    False so normal command and message handlers can continue.
+    """
+
+    async def __call__(self, message: Message) -> bool:
+        if not message.from_user or message.chat.type == "private":
+            return False
+        text = message.text or message.caption or ""
+        if not text:
+            return False
+        entities = (message.entities or []) + (message.caption_entities or [])
+        if any(
+            entity.type == "text_mention" and entity.user and entity.user.id in OWNER_IDS
+            for entity in entities
+        ):
+            return True
+        if not MENTION_RE.search(text):
+            return False
         for owner_id in OWNER_IDS:
             try:
-                owner_profile = await message.bot.get_chat(owner_id)
-                owner_username = getattr(owner_profile, "username", None)
-                if owner_username and re.search(
-                    rf"(?<!\\w)@{re.escape(owner_username)}(?![A-Za-z0-9_])",
-                    text,
-                    re.IGNORECASE,
-                ):
-                    mentioned_owner = True
-                    break
+                profile = await message.bot.get_chat(owner_id)
             except TelegramAPIError:
                 continue
-    if not mentioned_owner:
-        return
+            username = getattr(profile, "username", None)
+            if username and re.search(
+                rf"(?<!\w)@{re.escape(username)}(?![A-Za-z0-9_])",
+                text,
+                re.IGNORECASE,
+            ):
+                return True
+        return False
+
+
+@router.message(OwnerMentionFilter())
+async def owner_mention_monitor(message: Message):
     details = await _format_person(message.bot, message.from_user)
     group = f'<a href="{_chat_link(message.chat)}">{html.escape(message.chat.title or "المجموعة")}</a>'
     report = f"👑 <b>تمت مناداة المالك</b>\nالمنادي: {details}\nالمجموعة: {group}"
     await _send_owner_dm(message.bot, report)
     await _group_alert(message.bot, message.chat.id, report)
+    # Alerts are an additional side effect; continue normal group routing so
+    # commands, stats, reactions, and other handlers can process this message.
+    raise SkipHandler

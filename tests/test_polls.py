@@ -1,6 +1,11 @@
 import unittest
 
-from zina.polls import parse_poll_payload, parse_quiz_payload, format_poll_results, can_close_poll
+from zina.polls import (
+    can_close_poll,
+    format_poll_results,
+    parse_poll_payload,
+    parse_quiz_payload,
+)
 from zina.roles import ROLE_POWER
 
 
@@ -9,6 +14,18 @@ class PollPayloadTests(unittest.TestCase):
         self.assertEqual(
             parse_poll_payload("أفضل لون؟ | أسود | أزرق"),
             ("أفضل لون؟", ["أسود", "أزرق"]),
+        )
+
+    def test_regular_poll_accepts_numbered_newline_options(self):
+        self.assertEqual(
+            parse_poll_payload("أفضل لون؟\n1. أسود\n2. أزرق"),
+            ("أفضل لون؟", ["أسود", "أزرق"]),
+        )
+
+    def test_quiz_accepts_numbered_newline_options(self):
+        self.assertEqual(
+            parse_quiz_payload("عاصمة اليمن؟\n١- صنعاء\n٢- عدن\n٣- تعز"),
+            ("عاصمة اليمن؟", ["صنعاء", "عدن", "تعز"]),
         )
 
     def test_quiz_accepts_two_options(self):
