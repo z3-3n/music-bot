@@ -30,6 +30,14 @@ async def resolve_member_target(message: Message) -> User | None:
     if getattr(message.chat, "type", "private") == "private":
         return None
     text = (getattr(message, "text", None) or getattr(message, "caption", None) or "")
+    # Accept an explicit numeric Telegram user ID after the command as a target.
+    id_match = re.search(r"(?<!\w)([1-9][0-9]{4,14})(?!\w)", text)
+    if id_match:
+        return User(
+            id=int(id_match.group(1)),
+            is_bot=False,
+            first_name=f"ID {id_match.group(1)}",
+        )
     usernames = _USERNAME_PATTERN.findall(text)
     for username in usernames:
         row = await one(

@@ -157,6 +157,31 @@ def contains_link(text: str, entities=None) -> bool:
 async def target_reply(m):
     return await resolve_member_target(m)
 
+
+async def _is_saved_reply_trigger(chat_id: int, message_text: str) -> bool:
+    """Do not let anti-flood delete messages that are valid saved-reply triggers."""
+    value = (message_text or "").strip()
+    if not value:
+        return False
+    markdown = await one(
+        "SELECT 1 FROM markdown_replies WHERE chat_id=? AND keyword=?",
+        (chat_id, value.casefold()),
+    )
+    if markdown:
+        return True
+    normal = await one(
+        "SELECT 1 FROM filters WHERE chat_id=? AND keyword=?",
+        (chat_id, value.lower()),
+    )
+    if normal:
+        return True
+    special_rows = await all_rows(
+        "SELECT keyword FROM special_replies WHERE chat_id=?",
+        (chat_id,),
+    )
+    lowered = value.casefold()
+    return any(keyword and str(keyword).casefold() in lowered for (keyword,) in special_rows)
+
 def _default_member_permissions(group_permissions=None):
     return group_permissions or ChatPermissions(
         can_send_messages=True,
@@ -1359,7 +1384,8 @@ async def text_handler(m: Message):
     if m.chat.type != "private":
         await ensure_group(chat_id)
         cfg = await one("SELECT antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
-        if cfg and cfg[0] and not await has_bot_role(chat_id, uid):
+        saved_reply_trigger = await _is_saved_reply_trigger(chat_id, text)
+        if cfg and cfg[0] and not saved_reply_trigger and not await has_bot_role(chat_id, uid):
             q = flood[(chat_id,uid)]
             q.append(time.monotonic())
             if len(q) >= 6 and q[-1]-q[0] < 5:
