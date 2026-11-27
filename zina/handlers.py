@@ -1484,8 +1484,8 @@ async def text_handler(m: Message):
         target = await target_reply(m)
         if not target:
             await m.reply(
-                "رد على رسالة العضو أو اكتب @username أو الآيدي الرقمي بعد الأمر. "
-                "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل الاسم أو الآيدي."
+                "رد على رسالة العضو أو اكتب @username معروفاً للبوت أو الآيدي الرقمي بعد الأمر. "
+                "يجب أن يكون البوت قد شاهد العضو كي يحل @username؛ ويمكن إدخال الآيدي مباشرة."
             )
             return
         raising = text.startswith(".رفع ")
@@ -1584,8 +1584,8 @@ async def text_handler(m: Message):
                 return
             if not target:
                 await m.reply(
-                    "رد على رسالة العضو أو اكتب @username أو الآيدي الرقمي بعد الأمر. "
-                    "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل الاسم أو الآيدي."
+                    "رد على رسالة العضو أو اكتب @username معروفاً للبوت أو الآيدي الرقمي بعد الأمر. "
+                    "يجب أن يكون البوت قد شاهد العضو كي يحل @username؛ ويمكن إدخال الآيدي مباشرة."
                 )
                 return
             target_role = await get_role(chat_id, target.id)
