@@ -44,7 +44,15 @@ async def apply_protection_punishment(bot, chat_id: int, user_id: int) -> None:
                 permissions={"can_send_messages": False},
                 until_date=int(time.time() + 60 * 60),
             )
-    except TelegramAPIError:
+    except TelegramAPIError as error:
+        if "user is an administrator of the chat" in str(error).lower():
+            logger.debug(
+                "Skipped %s protection punishment for chat administrator %s in %s",
+                punishment,
+                user_id,
+                chat_id,
+            )
+            return
         logger.info(
             "Could not apply %s protection punishment to %s in %s",
             punishment, user_id, chat_id, exc_info=True,
