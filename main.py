@@ -86,6 +86,31 @@ async def _set_bot_commands(bot):
         )
 
 
+POLLING_RETRY_DELAY_SECONDS = 2
+POLLING_RETRY_MAX_DELAY_SECONDS = 30
+
+
+async def _run_polling_with_retry(dp, bot):
+    """Retry Telegram polling after transient DNS or network failures."""
+    delay = POLLING_RETRY_DELAY_SECONDS
+    while True:
+        try:
+            await dp.start_polling(
+                bot,
+                allowed_updates=dp.resolve_used_update_types(),
+                close_bot_session=False,
+            )
+            return
+        except TelegramNetworkError as error:
+            logger.warning(
+                "Telegram polling could not connect; retrying in %s seconds: %s",
+                delay,
+                error,
+            )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, POLLING_RETRY_MAX_DELAY_SECONDS)
+
+
 async def main():
     if not BOT_TOKEN:
         raise RuntimeError(
@@ -125,9 +150,16 @@ async def main():
     asyncio.create_task(giveaway_worker(bot))
     asyncio.create_task(competition_worker(bot))
     asyncio.create_task(ai_memory_cleanup_worker())
-    await _set_bot_commands(bot)
+    command_sync_task = asyncio.create_task(
+        _set_bot_commands(bot), name="telegram-command-sync"
+    )
     logger.info("ZEENA is starting")
-    await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+    try:
+        await _run_polling_with_retry(dp, bot)
+    finally:
+        command_sync_task.cancel()
+        await asyncio.gather(command_sync_task, return_exceptions=True)
+        await bot.session.close()
 
 
 if __name__ == "__main__":
