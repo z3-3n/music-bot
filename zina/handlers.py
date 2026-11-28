@@ -61,6 +61,10 @@ logger = logging.getLogger(__name__)
 flood = defaultdict(lambda: deque(maxlen=8))
 _word_reaction_cache = {}
 _WORD_REACTION_CACHE_TTL = 5.0
+_available_reaction_cache = {}
+_invalid_reaction_cache = {}
+_REACTION_AVAILABILITY_TTL = 300.0
+_INVALID_REACTION_TTL = 300.0
 _GENERAL_REACTION_KEYWORDS = {"عام", "للجميع", "كل الرسائل"}
 BOT_CHANNEL_URL = "https://t.me/P3_3g"
 BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.IGNORECASE)
@@ -147,23 +151,79 @@ def _select_word_reaction(text: str, reaction_rows) -> str:
     return "❤️" if "بوت" in normalized_text else "🖤"
 
 
-async def _apply_message_reaction(bot, chat_id: int, message_id: int, emoji: str):
+async def _available_reaction_emojis(bot, chat_id: int):
+    """Return Telegram's allowed standard emoji reactions, cached per group."""
+    now = time.monotonic()
+    cached = _available_reaction_cache.get(chat_id)
+    if cached and now < cached[0]:
+        return cached[1]
     try:
-        await bot.set_message_reaction(
-            chat_id=chat_id,
-            message_id=message_id,
-            reaction=[{"type": "emoji", "emoji": emoji}],
-        )
-    except TelegramAPIError as exc:
-        logger.warning(
-            "Telegram rejected reaction %s in chat %s (message %s): %s",
-            emoji,
-            chat_id,
-            message_id,
-            exc,
-        )
+        chat = await bot.get_chat(chat_id)
     except Exception:
-        logger.exception("Could not set a reaction in chat %s", chat_id)
+        logger.debug("Could not read allowed reactions for chat %s", chat_id, exc_info=True)
+        allowed = None
+    else:
+        raw_allowed = getattr(chat, "available_reactions", None)
+        allowed = None if raw_allowed is None else tuple(
+            item.emoji for item in raw_allowed if getattr(item, "emoji", None)
+        )
+    if len(_available_reaction_cache) > 2048:
+        _available_reaction_cache.clear()
+    _available_reaction_cache[chat_id] = (now + _REACTION_AVAILABILITY_TTL, allowed)
+    return allowed
+
+
+async def _apply_message_reaction(bot, chat_id: int, message_id: int, emoji: str):
+    allowed = await _available_reaction_emojis(bot, chat_id)
+    if allowed is not None and not allowed:
+        return
+
+    candidates = []
+    if allowed is None:
+        candidates.append(emoji)
+        if emoji != "❤️":
+            candidates.append("❤️")
+    else:
+        if emoji in allowed:
+            candidates.append(emoji)
+        fallback = "❤️" if "❤️" in allowed else allowed[0]
+        if fallback not in candidates:
+            candidates.append(fallback)
+
+    now = time.monotonic()
+    for candidate in candidates:
+        rejected_until = _invalid_reaction_cache.get((chat_id, candidate), 0)
+        if rejected_until > now:
+            continue
+        try:
+            await bot.set_message_reaction(
+                chat_id=chat_id,
+                message_id=message_id,
+                reaction=[{"type": "emoji", "emoji": candidate}],
+            )
+            return
+        except TelegramAPIError as exc:
+            if "REACTION_INVALID" in str(exc).upper():
+                _invalid_reaction_cache[(chat_id, candidate)] = now + _INVALID_REACTION_TTL
+                if len(_invalid_reaction_cache) > 4096:
+                    _invalid_reaction_cache.clear()
+                logger.info(
+                    "Reaction %s is not enabled in chat %s; suppressing it temporarily",
+                    candidate,
+                    chat_id,
+                )
+                continue
+            logger.warning(
+                "Telegram rejected reaction %s in chat %s (message %s): %s",
+                candidate,
+                chat_id,
+                message_id,
+                exc,
+            )
+            return
+        except Exception:
+            logger.exception("Could not set a reaction in chat %s", chat_id)
+            return
 
 
 def contains_link(text: str, entities=None) -> bool:
@@ -1704,6 +1764,7 @@ async def text_handler(m: Message):
             q.append(time.monotonic())
             if (
                 len(q) >= 6 and q[-1]-q[0] < 5
+                and not await can_manage_group(m.bot, chat_id, uid)
                 and not await _is_saved_reply_trigger(chat_id, text)
             ):
                 try:

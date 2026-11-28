@@ -19,6 +19,7 @@ load_runtime_environment(Path(__file__).resolve().parent / ".env")
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import BotCommand
 
 from zina.ai_memory import cleanup_expired_messages
@@ -63,6 +64,28 @@ async def ai_memory_cleanup_worker():
         await asyncio.sleep(6 * 60 * 60)
 
 
+async def _set_bot_commands(bot):
+    """Best-effort command-menu sync; temporary Telegram DNS outages must not stop polling."""
+    try:
+        await bot.set_my_commands([
+            BotCommand(command="start", description="تشغيل زينا"),
+            BotCommand(command="help", description="قائمة أوامر زينا"),
+            BotCommand(command="commands", description="دليل أوامر زينا"),
+            BotCommand(command="panel", description="لوحة التحكم"),
+            BotCommand(command="stats", description="إحصائيات المجموعة"),
+            BotCommand(command="id", description="معرفة الآيدي"),
+            BotCommand(command="shortcuts", description="الاختصارات"),
+            BotCommand(command="dev", description="لوحة المطورين (للفريق فقط)"),
+            BotCommand(command="contests", description="المسابقات"),
+        ])
+    except TelegramNetworkError as error:
+        logger.warning(
+            "Could not sync Telegram's command menu because the network is unavailable; "
+            "continuing startup and letting polling retry: %s",
+            error,
+        )
+
+
 async def main():
     if not BOT_TOKEN:
         raise RuntimeError(
@@ -102,17 +125,7 @@ async def main():
     asyncio.create_task(giveaway_worker(bot))
     asyncio.create_task(competition_worker(bot))
     asyncio.create_task(ai_memory_cleanup_worker())
-    await bot.set_my_commands([
-        BotCommand(command="start", description="تشغيل زينا"),
-        BotCommand(command="help", description="قائمة أوامر زينا"),
-        BotCommand(command="commands", description="دليل أوامر زينا"),
-        BotCommand(command="panel", description="لوحة التحكم"),
-        BotCommand(command="stats", description="إحصائيات المجموعة"),
-        BotCommand(command="id", description="معرفة الآيدي"),
-        BotCommand(command="shortcuts", description="الاختصارات"),
-        BotCommand(command="dev", description="لوحة المطورين (للفريق فقط)"),
-        BotCommand(command="contests", description="المسابقات"),
-    ])
+    await _set_bot_commands(bot)
     logger.info("ZEENA is starting")
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 

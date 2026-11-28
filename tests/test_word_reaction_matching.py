@@ -2,6 +2,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import SetMessageReaction
+
 from zina import handlers
 
 
@@ -36,6 +39,57 @@ class WordReactionMatchingTests(unittest.TestCase):
         self.assertEqual(handlers._select_word_reaction("اسود", rows), "🖤")
 
 
+class WordReactionApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reaction_uses_first_allowed_group_emoji_when_preference_is_unavailable(self):
+        bot = SimpleNamespace(
+            get_chat=AsyncMock(return_value=SimpleNamespace(available_reactions=[
+                SimpleNamespace(emoji="❤️"), SimpleNamespace(emoji="🔥"),
+            ])),
+            set_message_reaction=AsyncMock(),
+        )
+        with (
+            patch.dict(handlers._available_reaction_cache, {}, clear=True),
+            patch.dict(handlers._invalid_reaction_cache, {}, clear=True),
+        ):
+            await handlers._apply_message_reaction(bot, -100789, 51, "🖤")
+        bot.set_message_reaction.assert_awaited_once_with(
+            chat_id=-100789,
+            message_id=51,
+            reaction=[{"type": "emoji", "emoji": "❤️"}],
+        )
+
+    async def test_reaction_invalid_is_cached_and_fallback_is_attempted_once(self):
+        invalid = TelegramBadRequest(
+            method=SetMessageReaction(chat_id=-100789, message_id=51),
+            message="REACTION_INVALID",
+        )
+        bot = SimpleNamespace(
+            get_chat=AsyncMock(return_value=SimpleNamespace(available_reactions=None)),
+            set_message_reaction=AsyncMock(side_effect=[invalid, None, None]),
+        )
+        with (
+            patch.dict(handlers._available_reaction_cache, {}, clear=True),
+            patch.dict(handlers._invalid_reaction_cache, {}, clear=True),
+        ):
+            await handlers._apply_message_reaction(bot, -100789, 51, "🖤")
+            await handlers._apply_message_reaction(bot, -100789, 52, "🖤")
+        self.assertEqual(bot.set_message_reaction.await_count, 3)
+        calls = bot.set_message_reaction.await_args_list
+        self.assertEqual(calls[0].kwargs["reaction"][0]["emoji"], "🖤")
+        self.assertEqual(calls[1].kwargs["reaction"][0]["emoji"], "❤️")
+        self.assertEqual(calls[2].kwargs["reaction"][0]["emoji"], "❤️")
+        bot.get_chat.assert_awaited_once_with(-100789)
+
+    async def test_reaction_is_skipped_when_group_disables_all_reactions(self):
+        bot = SimpleNamespace(
+            get_chat=AsyncMock(return_value=SimpleNamespace(available_reactions=[])),
+            set_message_reaction=AsyncMock(),
+        )
+        with patch.dict(handlers._available_reaction_cache, {}, clear=True):
+            await handlers._apply_message_reaction(bot, -100789, 51, "🖤")
+        bot.set_message_reaction.assert_not_awaited()
+
+
 class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def message(text, chat_id=-100789):
@@ -68,6 +122,7 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
                 ]),
             ),
             patch.object(handlers, "has_bot_role", new=AsyncMock(return_value=False)),
+            patch.object(handlers, "can_manage_group", new=AsyncMock(return_value=False)),
             patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[])),
             patch.object(handlers, "_apply_message_reaction", new=AsyncMock()),
             patch.object(handlers, "record_message_activity", new=AsyncMock()),
@@ -78,6 +133,33 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
         message.delete.assert_not_awaited()
         send_reply.assert_awaited_once()
         notify.assert_not_awaited()
+
+    async def test_antiflood_does_not_punish_telegram_administrators(self):
+        message = self.message("ordinary message")
+        now = handlers.time.monotonic()
+        flood_state = {(message.chat.id, message.from_user.id): handlers.deque([now - 1] * 5, maxlen=8)}
+        with (
+            patch.object(handlers, "flood", flood_state),
+            patch.object(handlers, "ensure_group", new=AsyncMock()),
+            patch.object(handlers, "one", new=AsyncMock(side_effect=[(1, 0), None, None, None])),
+            patch.object(handlers, "protection_is_enabled", new=AsyncMock(return_value=True)),
+            patch.object(handlers, "has_bot_role", new=AsyncMock(return_value=False)),
+            patch.object(handlers, "can_manage_group", new=AsyncMock(return_value=True)),
+            patch.object(handlers, "_is_saved_reply_trigger", new=AsyncMock()) as saved_reply_check,
+            patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[])),
+            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()),
+            patch.object(handlers, "record_message_activity", new=AsyncMock()),
+            patch.object(handlers, "is_feature_enabled", new=AsyncMock(return_value=True)),
+            patch.object(handlers, "all_rows", new=AsyncMock(return_value=[])),
+            patch.object(handlers, "apply_protection_punishment", new=AsyncMock()) as punish,
+            patch.object(handlers, "notify_group_event", new=AsyncMock()) as notify,
+            patch("zina.extra.answer_general_ai", new=AsyncMock()),
+        ):
+            await handlers.text_handler(message)
+        message.delete.assert_not_awaited()
+        punish.assert_not_awaited()
+        notify.assert_not_awaited()
+        saved_reply_check.assert_not_awaited()
 
     async def test_saved_reply_probe_uses_exact_markdown_matching_first(self):
         with (

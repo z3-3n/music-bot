@@ -3,12 +3,13 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 
 
-class StartupSmokeTests(unittest.TestCase):
+class StartupSmokeTests(unittest.IsolatedAsyncioTestCase):
     def test_dotenv_fills_blank_host_token_without_exposing_it(self):
         from main import load_runtime_environment
 
@@ -32,6 +33,21 @@ class StartupSmokeTests(unittest.TestCase):
     def test_main_and_all_registered_routers_import(self):
         module = importlib.import_module("main")
         self.assertTrue(callable(module.main))
+
+    async def test_temporary_telegram_dns_failure_does_not_abort_startup_command_sync(self):
+        from aiogram.exceptions import TelegramNetworkError
+        from aiogram.methods import GetMe
+
+        module = importlib.import_module("main")
+        bot = SimpleNamespace(
+            set_my_commands=AsyncMock(
+                side_effect=TelegramNetworkError(method=GetMe(), message="temporary DNS failure")
+            )
+        )
+        with self.assertLogs("main", level="WARNING") as logs:
+            await module._set_bot_commands(bot)
+        bot.set_my_commands.assert_awaited_once()
+        self.assertIn("continuing startup", logs.output[0])
 
 
 class DatabaseMigrationTests(unittest.IsolatedAsyncioTestCase):
