@@ -2,7 +2,7 @@
 import html
 import json
 import logging
-import random
+import os
 import re
 import time
 from collections import defaultdict, deque
@@ -17,6 +17,7 @@ from aiogram.types import (
     Message,
     MessageEntity,
 )
+from groq import AsyncGroq
 
 from zina.db import all_rows, execute, one
 from zina.member_targets import resolve_member_target
@@ -24,6 +25,10 @@ from zina.roles import ROLE_POWER, power
 
 router = Router(name="whispers")
 logger = logging.getLogger(__name__)
+_AI_KEY = os.getenv("GROQ_API_KEY", "").strip()
+_AI = AsyncGroq(api_key=_AI_KEY, timeout=20.0, max_retries=0) if _AI_KEY else None
+_AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
+_RANDOM_WHISPER_TTL = 5 * 60
 _whisper_rate = defaultdict(lambda: deque(maxlen=4))
 _INPUT_STATES = ("awaiting_text", "awaiting_media", "editing_text", "editing_media")
 _WHISPER_FIELDS = (
@@ -349,37 +354,86 @@ async def disable_whispers(message: Message):
     await message.answer("⛔ تم تعطيل الهمسات في هذه المجموعة.")
 
 
-AUTO_WHISPER_TEXTS = (
-    "تذكير صغير: وجودك مهم، وخطوتك الهادئة اليوم إنجاز يستحق التقدير.",
-    "ابتسم، يمكن يومك يحتاج نكتة: ليش الكمبيوتر بردان؟ لأنه فاتح الويندوز!",
-    "معلومة لطيفة: الأخطبوط لديه ثلاثة قلوب، ومع ذلك لا ينسى أن يترك لك هذه الهمسة.",
-    "مهما كان يومك ثقيلاً، خذ نفساً عميقاً؛ أنت قادر تكمل خطوة خطوة.",
-    "نكتة سريعة: واحد اشترى ساعة ضد الماء، عطاها إجازة وقت المطر!",
-    "معلومة: النحل يتواصل بحركات تشبه الرقص ليدل بقية النحل على مكان الطعام.",
-)
+async def _ai_enabled_for_whispers(chat_id: int) -> bool:
+    group_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
+    global_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
+    return bool(group_row[0] if group_row else (global_row[0] if global_row else 1))
 
 
-@router.message(F.text.in_({".اهمسلي", "اهمسلي"}))
+async def _generate_sanaani_whisper(chat_id: int) -> str | None:
+    if not _AI:
+        return None
+    if not await _ai_enabled_for_whispers(chat_id):
+        return "__AI_DISABLED__"
+    response = await _AI.chat.completions.create(
+        model=_AI_MODEL,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "اكتب همسة عربية قصيرة جداً باللهجة الصنعانية اليمنية، أصلية وعفوية. "
+                    "اجعلها إما غزلاً لطيفاً غير صريح أو مزحة/زبجاً خفيفاً بين أصحاب، "
+                    "من دون شتائم جارحة أو تنمر أو محتوى جنسي أو إساءة لفئة. "
+                    "اكتب جملة أو جملتين فقط، بلا مقدمة أو عنوان أو علامات Markdown، "
+                    "وبحد أقصى 150 حرفاً."
+                ),
+            },
+            {
+                "role": "user",
+                "content": "اكتب همسة جديدة مختلفة. استخدم تعابير صنعانية طبيعية ولا تذكر اسماً أو معلومات شخصية.",
+            },
+        ],
+        max_tokens=100,
+        temperature=0.9,
+    )
+    text = (response.choices[0].message.content or "").strip().strip("`\"'«»")
+    text = " ".join(text.split())
+    if not text:
+        return None
+    return text[:160]
+
+
+@router.message(F.text.regexp(re.compile(r"^\.?اهمسلي(?:\s+.*)?$", re.IGNORECASE)))
 async def send_random_whisper(message: Message):
-    target = await resolve_member_target(message)
-    if message.chat.type == "private" or not message.from_user or not target:
-        await message.answer(
-            "استخدم «اهمسلي» بالرد على العضو أو اكتب «اهمسلي @username». "
-            "لازم يكون البوت قد شاهد العضو يكتب في هذه المجموعة كي يحل اسم المستخدم."
-        )
+    if message.chat.type == "private" or not message.from_user:
+        await message.answer("اكتب «اهمسلي» داخل المجموعة لتحصل على همسة سرية لك وحدك.")
         return
     if not await _whispers_enabled(message.chat.id):
         await message.answer("الهمسات معطلة في هذه المجموعة حالياً.")
         return
-    if target.is_bot or target.id == message.from_user.id:
-        await message.answer("اختر عضواً آخر بالرد على رسالته.")
+    if not await _rate_allowed(message.chat.id, message.from_user.id):
+        await message.answer("تمهل شوي، تقدر تطلب همسة ثانية بعد دقيقة.")
         return
     try:
-        await message.bot.send_message(target.id, f"💌 همسة لطيفة من زينا:\n{random.choice(AUTO_WHISPER_TEXTS)}")
-    except TelegramAPIError:
-        await message.answer("لم أستطع إرسال الهمسة؛ على العضو بدء محادثة مع البوت عبر /start أولاً.")
+        content = await _generate_sanaani_whisper(message.chat.id)
+    except Exception:
+        logger.exception("Could not generate Sanaani random whisper")
+        content = None
+    if content == "__AI_DISABLED__":
+        await message.answer("الذكاء الاصطناعي متوقف في هذه المجموعة حالياً.")
         return
-    await message.answer(f"💌 وصلت همسة خاصة إلى {html.escape(target.full_name)}.")
+    if not content:
+        await message.answer(
+            "ما قدرت أجهز الهمسة الآن. تأكد من إعداد GROQ_API_KEY وتشغيل الذكاء للمجموعة، ثم حاول مرة ثانية."
+        )
+        return
+
+    now = time.time()
+    await execute("DELETE FROM random_whisper_cards WHERE expires_at<=?", (now,))
+    cursor = await execute(
+        "INSERT INTO random_whisper_cards(chat_id,requester_id,text_content,expires_at) VALUES(?,?,?,?)",
+        (message.chat.id, message.from_user.id, content, now + _RANDOM_WHISPER_TTL),
+    )
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="📩 اقرأ همستك السرية",
+            callback_data=f"wh:random:{cursor.lastrowid}",
+        )
+    ]])
+    await message.reply(
+        "🔒 جهزت لك همسة ما يقدر يقرأها غيرك. اضغط الزر لتظهر لك في صندوق خاص داخل تيليجرام.",
+        reply_markup=keyboard,
+    )
 
 
 async def _rate_allowed(chat_id: int, sender_id: int) -> bool:
@@ -923,6 +977,25 @@ async def whisper_callback(query: CallbackQuery):
     except ValueError:
         await query.answer("هذه الهمسة غير صالحة.", show_alert=True)
         return
+    if action == "random":
+        row = await one(
+            "SELECT chat_id,requester_id,text_content,expires_at FROM random_whisper_cards WHERE id=?",
+            (whisper_id,),
+        )
+        if not row or not query.message or query.message.chat.type == "private":
+            await query.answer("انتهت صلاحية الهمسة أو لم تعد موجودة.", show_alert=True)
+            return
+        chat_id, requester_id, content, expires_at = row
+        if query.message.chat.id != chat_id or query.from_user.id != requester_id:
+            await query.answer("هذه الهمسة لصاحب الطلب فقط 🤫", show_alert=True)
+            return
+        if expires_at <= time.time():
+            await execute("DELETE FROM random_whisper_cards WHERE id=?", (whisper_id,))
+            await query.answer("انتهت صلاحية الهمسة. اكتب «اهمسلي» لتحصل على واحدة جديدة.", show_alert=True)
+            return
+        await query.answer(f"💌 همستك:\n{content}"[:200], show_alert=True)
+        return
+
     whisper = await _get_whisper(whisper_id)
     if not whisper:
         await query.answer("الهمسة غير موجودة أو حُذفت.", show_alert=True)

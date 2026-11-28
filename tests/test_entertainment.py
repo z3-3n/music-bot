@@ -9,6 +9,9 @@ from aiogram.types import Chat, Message, User
 from zina.command_locks import (
     BUILTIN_ALIASES,
     KNOWN_COMMANDS,
+    CommandLockMiddleware,
+    CommandTextMiddleware,
+    invalidate_command_lock_cache,
     normalize_command,
     strip_zeena_command_prefix,
 )
@@ -274,6 +277,82 @@ class CommandAliasDispatchTests(unittest.IsolatedAsyncioTestCase):
             result = await CommandTextMiddleware()(handler, message, {})
         self.assertEqual(result, ".الاوامر")
         handler.assert_awaited_once()
+
+
+class CommandLockAliasCoverageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_lock_invalidates_per_group_cache_immediately(self):
+        from aiogram.types import Chat, Message, User
+
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        message = Message(
+            message_id=1,
+            date=datetime.now(UTC),
+            chat=Chat(id=-100124, type="supergroup"),
+            from_user=User(id=56, is_bot=False, first_name="Member"),
+            text="sample command",
+        ).as_(bot)
+        handler = AsyncMock()
+        middleware = CommandLockMiddleware()
+        invalidate_command_lock_cache(message.chat.id)
+        rows = AsyncMock(side_effect=[[], [("sample command", "مدير")]])
+        try:
+            with (
+                patch("zina.command_locks.all_rows", new=rows),
+                patch("zina.command_locks.power", new=AsyncMock(return_value=0)),
+                patch("zina.command_locks.protection_is_enabled", new=AsyncMock(return_value=False)),
+                patch.object(Message, "reply", new=AsyncMock()) as reply,
+            ):
+                await middleware(handler, message, {})
+                self.assertEqual(handler.await_count, 1)
+                invalidate_command_lock_cache(message.chat.id)
+                await middleware(handler, message, {})
+            self.assertEqual(rows.await_count, 2)
+            self.assertEqual(handler.await_count, 1)
+            reply.assert_awaited_once()
+        finally:
+            await bot.session.close()
+
+    async def test_lock_matches_builtin_and_custom_aliases_after_text_rewrite(self):
+        from aiogram.types import Chat, Message, User
+
+        scenarios = (
+            ("مت", [], ("مت", "مدير")),
+            ("short alias", [("short alias", "المتفاعلين")], ("short alias", "مدير")),
+        )
+        for text, aliases, lock_row in scenarios:
+            bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+            message = Message(
+                message_id=1,
+                date=datetime.now(UTC),
+                chat=Chat(id=-100123, type="supergroup"),
+                from_user=User(id=55, is_bot=False, first_name="Member"),
+                text=text,
+            ).as_(bot)
+            dispatched = AsyncMock(return_value="ran")
+
+            async def run_lock(event, data, final=dispatched):
+                return await CommandLockMiddleware()(final, event, data)
+
+            async def query_rows(query, _args=(), command_aliases=aliases, saved_lock=lock_row):
+                if "SELECT alias,command FROM command_aliases" in query:
+                    return command_aliases
+                if "SELECT command,min_role FROM command_locks" in query:
+                    return [saved_lock]
+                return []
+
+            try:
+                with (
+                    patch("zina.command_locks.record_group_message", new=AsyncMock()),
+                    patch("zina.command_locks.all_rows", new=AsyncMock(side_effect=query_rows)),
+                    patch("zina.command_locks.power", new=AsyncMock(return_value=0)),
+                    patch.object(Message, "reply", new=AsyncMock()) as reply,
+                ):
+                    await CommandTextMiddleware()(run_lock, message, {})
+                dispatched.assert_not_awaited()
+                reply.assert_awaited_once()
+                self.assertIn("يخص رتبة", reply.await_args.args[0])
+            finally:
+                await bot.session.close()
 
 
 if __name__ == "__main__":

@@ -151,21 +151,58 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("القناة).\n<b>القوانين والردود:", text)
         self.assertIn("خصم نقاط\n<b>الألعاب:", text)
 
-    async def test_random_whisper_contains_a_real_line_break(self):
-        target = SimpleNamespace(id=22, is_bot=False, full_name="المستلم")
-        bot = SimpleNamespace(send_message=AsyncMock())
-        message = self.message(
-            ".اهمسلي", bot=bot,
-            reply_to_message=SimpleNamespace(from_user=target),
+    async def test_random_whisper_is_ai_generated_and_hidden_in_a_requester_only_alert(self):
+        ai = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(return_value=SimpleNamespace(
+                        choices=[SimpleNamespace(message=SimpleNamespace(content="يا زين ضحكتك، عاد قلبي من شافها قال ذلحين بنسكن صنعاء!"))]
+                    ))
+                )
+            )
         )
+        message = self.message("اهمسلي", bot=SimpleNamespace(send_message=AsyncMock()))
         with (
+            patch.object(whispers, "_AI", ai),
+            patch.object(whispers, "_ai_enabled_for_whispers", new=AsyncMock(return_value=True)),
             patch.object(whispers, "_whispers_enabled", new=AsyncMock(return_value=True)),
-            patch.object(whispers.random, "choice", return_value="نص الهمسة"),
+            patch.object(whispers, "_rate_allowed", new=AsyncMock(return_value=True)),
         ):
             await whispers.send_random_whisper(message)
-        sent_text = bot.send_message.await_args.args[1]
-        self.assertIn("\n", sent_text)
-        self.assertNotIn(r"\n", sent_text)
+
+        ai.chat.completions.create.assert_awaited_once()
+        message.bot.send_message.assert_not_awaited()
+        reply = message.reply.await_args
+        self.assertIn("همسة ما يقدر يقرأها غيرك", reply.args[0])
+        button = reply.kwargs["reply_markup"].inline_keyboard[0][0]
+        self.assertEqual(button.text, "📩 اقرأ همستك السرية")
+        card_id = int(button.callback_data.split(":")[-1])
+        row = await db.one(
+            "SELECT chat_id,requester_id,text_content FROM random_whisper_cards WHERE id=?",
+            (card_id,),
+        )
+        self.assertEqual(row, (-100123, 11, "يا زين ضحكتك، عاد قلبي من شافها قال ذلحين بنسكن صنعاء!"))
+
+        owner_query = SimpleNamespace(
+            data=button.callback_data,
+            message=SimpleNamespace(chat=SimpleNamespace(id=-100123, type="supergroup")),
+            from_user=SimpleNamespace(id=11),
+            answer=AsyncMock(),
+        )
+        await whispers.whisper_callback(owner_query)
+        owner_query.answer.assert_awaited_once_with(
+            "💌 همستك:\nيا زين ضحكتك، عاد قلبي من شافها قال ذلحين بنسكن صنعاء!",
+            show_alert=True,
+        )
+
+        other_query = SimpleNamespace(
+            data=button.callback_data,
+            message=SimpleNamespace(chat=SimpleNamespace(id=-100123, type="supergroup")),
+            from_user=SimpleNamespace(id=22),
+            answer=AsyncMock(),
+        )
+        await whispers.whisper_callback(other_query)
+        other_query.answer.assert_awaited_once_with("هذه الهمسة لصاحب الطلب فقط 🤫", show_alert=True)
 
     async def test_settings_keyboard_buttons_are_owner_scoped(self):
         keyboard = member_replies._personal_reply_keyboard(-100123, 11, enabled=True, with_photo=False)

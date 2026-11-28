@@ -2,17 +2,31 @@ import html
 import logging
 import re
 import time
+import unicodedata
 
 from aiogram import BaseMiddleware
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 
 from zina.db import all_rows, execute, record_group_message
+from zina.protection import apply_protection_punishment, protection_is_enabled
 from zina.roles import ROLE_POWER, can_manage_group, has_bot_role, power
 
 logger = logging.getLogger(__name__)
+COMMAND_SOURCE_TEXT_KEY = "zeena_command_source_text"
 QUERY_CACHE_TTL = 2.0
 QUERY_CACHE_MAX_GROUPS = 512
+_command_lock_cache_epochs = {}
+_content_lock_cache_epochs = {}
+
+
+def invalidate_content_lock_cache(chat_id: int) -> None:
+    _content_lock_cache_epochs[chat_id] = _content_lock_cache_epochs.get(chat_id, 0) + 1
+
+
+def invalidate_command_lock_cache(chat_id: int) -> None:
+    """Force every middleware instance to reload this group's lock definitions."""
+    _command_lock_cache_epochs[chat_id] = _command_lock_cache_epochs.get(chat_id, 0) + 1
 
 
 async def _cached_rows(cache, key, query, args):
@@ -28,32 +42,118 @@ async def _cached_rows(cache, key, query, args):
 
 
 CONTENT_LOCK_TYPES = (
-    ("forwards", "التوجيه"), ("photos", "الصور"), ("videos", "الفيديو"),
-    ("audios", "الصوتيات"), ("voice", "البصمات"), ("video_notes", "رسائل الفيديو الدائرية"),
-    ("stickers", "الملصقات"), ("animations", "المتحركة"), ("documents", "الملفات"),
-    ("contacts", "جهات الاتصال"), ("mentions", "المنشن"), ("locations", "المواقع"),
-    ("games", "الألعاب"), ("polls", "التصويتات"),
+    ("links", "الروابط"), ("identifiers", "المعرفات"), ("mentions", "التاك"),
+    ("explanations", "الشارحة"), ("edited", "التعديل"), ("animations", "المتحركة"),
+    ("documents", "الملفات"), ("photos", "الصور"),
+    ("videos", "الفيديو"), ("markdown", "الماركداون"), ("bots", "البوتات"),
+    ("repetition", "التكرار"), ("copy_paste", "الكلايش"), ("selfies", "السيلفي"),
+    ("stickers", "الملصقات"), ("inline", "الإنلاين"), ("chat", "الدردشة"),
+    ("quotes", "الاقتباس"), ("forwards", "التوجيه"), ("songs", "الأغاني"),
+    ("audios", "الصوت"), ("contacts", "الجهات"), ("notifications", "الإشعارات"),
+    ("pin", "التثبيت"), ("media", "الوسائط"),
+    ("insults", "السب"), ("persian", "الفارسية"), ("english", "الإنجليزية"),
+    ("blasphemy", "الكفر"), ("adult", "المحتوى الإباحي"), ("join", "الدخول"),
+    ("all", "الكل"), ("spoiler", "التشويش"), ("custom_stickers", "الملصقات المميزة"),
+    ("voice", "البصمات"), ("video_notes", "الفيديو الدائري"), ("polls", "التصويتات"),
+    ("games", "الألعاب"), ("locations", "المواقع"),
 )
+
+_TEXT_LOCK_PATTERNS = {
+    "insults": re.compile(r"(?:يا\s*)?(?:كلب|حمار|غبي|احمق|أحمق|تافه|حقير|لعين)", re.IGNORECASE),
+    "adult": re.compile(r"(?:إباحي|اباحي|سكس|porn|xxx|nudes?)", re.IGNORECASE),
+    "blasphemy": re.compile(r"(?:كفر|كافر|ملحد)", re.IGNORECASE),
+}
+_LINK_RE = re.compile(r"(?:https?://|www\.|t\.me/|telegram\.me/)", re.IGNORECASE)
+_USERNAME_RE = re.compile(r"(?<![\w])@[A-Za-z0-9_]{3,32}")
+_PERSIAN_RE = re.compile(r"[پچژگکی]")
+_ENGLISH_RE = re.compile(r"[A-Za-z]")
+_EXPLANATION_RE = re.compile(r"(?:^|\s)(?:شرح|اشرح|توضيح|وضح)[:：]", re.IGNORECASE)
+_RECENT_TEXT: dict[tuple[int, int], tuple[str, float]] = {}
 
 
 def message_content_types(message: Message) -> set[str]:
-    """Return lockable content types present in a Telegram message."""
-    found = set()
-    if getattr(message, "forward_origin", None) or getattr(message, "forward_date", None):
-        found.add("forwards")
-    fields = {
+    """Classify Telegram content into configurable group protection locks."""
+    found: set[str] = set()
+    text = (getattr(message, "text", None) or getattr(message, "caption", None) or "")
+    entities = (getattr(message, "entities", None) or []) + (getattr(message, "caption_entities", None) or [])
+    if text:
+        found.update(("chat",))
+        if len(text.strip()) >= 4:
+            key = (message.chat.id, message.from_user.id if message.from_user else 0)
+            normalized = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+            old = _RECENT_TEXT.get(key)
+            current = time.monotonic()
+            if old and old[0] == normalized and current - old[1] <= 60:
+                found.add("repetition")
+            _RECENT_TEXT[key] = (normalized, current)
+            if len(_RECENT_TEXT) > 4096:
+                cutoff = current - 60
+                for recent_key, recent_value in list(_RECENT_TEXT.items()):
+                    if recent_value[1] < cutoff:
+                        _RECENT_TEXT.pop(recent_key, None)
+                if len(_RECENT_TEXT) > 4096:
+                    _RECENT_TEXT.clear()
+    entity_types = {getattr(entity.type, "value", entity.type) for entity in entities}
+    media_fields = {
         "photos": "photo", "videos": "video", "audios": "audio", "voice": "voice",
         "video_notes": "video_note", "stickers": "sticker", "animations": "animation",
         "documents": "document", "contacts": "contact", "games": "game", "polls": "poll",
     }
-    for content_type, field in fields.items():
+    for kind, field in media_fields.items():
         if getattr(message, field, None):
-            found.add(content_type)
+            found.add(kind)
+    if getattr(message, "forward_origin", None) or getattr(message, "forward_date", None):
+        found.add("forwards")
     if getattr(message, "location", None) or getattr(message, "venue", None):
         found.add("locations")
-    entities = (getattr(message, "entities", None) or []) + (getattr(message, "caption_entities", None) or [])
-    if any(getattr(entity.type, "value", entity.type) in ("mention", "text_mention") for entity in entities):
+    if getattr(message, "pinned_message", None):
+        found.update(("pin", "notifications"))
+    if getattr(message, "new_chat_members", None):
+        found.add("join")
+        if any(getattr(member, "is_bot", False) for member in message.new_chat_members):
+            found.add("bots")
+    if getattr(message, "via_bot", None):
+        found.add("inline")
+    if getattr(message, "reply_to_message", None):
+        found.add("quotes")
+    if "text_mention" in entity_types or _USERNAME_RE.search(text):
+        found.add("identifiers")
+    if entity_types.intersection({"mention", "text_mention"}):
         found.add("mentions")
+    if "url" in entity_types or "text_link" in entity_types or _LINK_RE.search(text):
+        found.add("links")
+    if entity_types.intersection({"bold", "italic", "underline", "strikethrough", "spoiler", "code", "pre", "text_link"}):
+        found.add("markdown")
+    if "spoiler" in entity_types:
+        found.add("spoiler")
+    if text and _PERSIAN_RE.search(text):
+        found.add("persian")
+    if text and _ENGLISH_RE.search(text):
+        found.add("english")
+    for lock_type, pattern in _TEXT_LOCK_PATTERNS.items():
+        if text and pattern.search(text):
+            found.add(lock_type)
+    if text and _EXPLANATION_RE.search(text):
+        found.add("explanations")
+    if getattr(message, "edit_date", None):
+        found.add("edited")
+    if any(getattr(getattr(entity, "type", None), "value", None) == "custom_emoji" for entity in entities):
+        found.add("custom_stickers")
+    sticker = getattr(message, "sticker", None)
+    if sticker and getattr(sticker, "custom_emoji_id", None):
+        found.add("custom_stickers")
+    if getattr(message, "photo", None):
+        found.add("selfies")
+    if getattr(message, "audio", None) or getattr(message, "voice", None):
+        found.add("songs")
+    if text and re.search(r"(?:^|\s)(?:id|آيدي|ايدي)[:= ]+\d+", text, re.IGNORECASE):
+        found.add("identifiers")
+    if text and len(text) > 250 and len(set(text)) < 8:
+        found.add("copy_paste")
+    if getattr(message, "message_id", None):
+        found.add("all")
+    if any(getattr(message, field, None) for field in ("photo", "video", "audio", "voice", "video_note", "sticker", "animation", "document")):
+        found.add("media")
     return found
 
 # Commands are written without a dot by users. The dot remains an internal
@@ -61,7 +161,19 @@ def message_content_types(message: Message) -> set[str]:
 KNOWN_COMMANDS = (
     "تشغيل الذكاء للجميع", "ايقاف الذكاء للجميع",
     "تشغيل الذكاء للكل", "ايقاف الذكاء للكل",
-    "تشغيل الذكاء", "ايقاف الذكاء", "سؤال+", "اكس او", "البايو", "بايو", "نبذتي", "نبذته بالرد", "بايو بالرد", "اضف ردي", "ردي", "حذف ردي", "تفعيل ردود الاعضاء", "تعطيل ردود الاعضاء", "تفعيل التشويش", "تاك للكل", "@all", "نداء", "تاك للمشرفين", "تاك للمالكين", "تاك للاساسيين", "تاك للمنشئين", "تاك للمدراء", "تاك للادمنية", "تاك للمميزين", "تاك للمستثنين", "تاك للمالكين الأساسيين", "تاك للمالكين الاساسيين", "تاك للمطورين", "تاك للمطورين الثانويين", "منع التكرار", "منع الروابط",
+    "تشغيل الذكاء الاصطناعي", "إيقاف الذكاء الاصطناعي", "ايقاف الذكاء الاصطناعي",
+    "تشغيل الذكاء", "ايقاف الذكاء",
+    "تفعيل الحماية", "تعطيل الحماية", "تفعيل الرابط", "تعطيل الرابط",
+    "تفعيل الايدي", "تعطيل الايدي", "تفعيل الردود", "تعطيل الردود",
+    "تفعيل الردود العامة", "تعطيل الردود العامة", "تفعيل الهمس", "تعطيل الهمس",
+    "تفعيل الرفع", "تعطيل الرفع", "تفعيل الطرد", "تعطيل الطرد",
+    "تفعيل من ضافني", "تعطيل من ضافني", "من ضافني",
+    "تفعيل اطردني", "تعطيل اطردني", "اطردني",
+    "تفعيل الألعاب", "تعطيل الألعاب", "تفعيل الالعاب", "تعطيل الالعاب",
+    "تشغيل الألعاب", "إيقاف الألعاب", "ايقاف الألعاب",
+    "تشغيل الموسيقى", "إيقاف الموسيقى", "ايقاف الموسيقى",
+    "تشغيل المراقب", "إيقاف المراقب", "ايقاف المراقب",
+    "سؤال+",  "اكس او", "البايو", "بايو", "نبذتي", "نبذته بالرد", "بايو بالرد", "اضف ردي", "ردي", "حذف ردي", "تفعيل ردود الاعضاء", "تعطيل ردود الاعضاء", "تفعيل التشويش", "تاك للكل", "@all", "نداء", "تاك للمشرفين", "تاك للمالكين", "تاك للاساسيين", "تاك للمنشئين", "تاك للمدراء", "تاك للادمنية", "تاك للمميزين", "تاك للمستثنين", "تاك للمالكين الأساسيين", "تاك للمالكين الاساسيين", "تاك للمطورين", "تاك للمطورين الثانويين", "منع التكرار", "منع الروابط",
     "ضع عدد المسح", "ضع عدد المتفاعلين", "اضف قوانين", "حذف رد ماركداون", "مسح رد ماركداون", "اضف رد ماركداون", "ردود الماركداون", "حذف رد", "مسح رد", "اضف رد", "الردود", "رفع", "تنزيل",
     "قفل امر", "فتح امر", "اضف امر", "ضع تفاعل", "مسح الميديا", "امسح", "مسح", "مسح عدد المتفاعلين",
     "فك حظر", "فك كتم", "حظر", "طرد", "كتم", "فك",
@@ -76,6 +188,12 @@ KNOWN_COMMANDS = (
     "المنشئين", "المنشئ", "المطورين", "المطورين الثانويين",
     "اغلاق التصويت", "إنهاء التصويت", "انهاء التصويت", "نتائج التصويت",
     "رتبتي", "صلاحياتي", "تعديلاتي", "افتار", "الساعة", "الوقت", "التاريخ", "اسمي", "لقبي", "كشف",
+)
+KNOWN_COMMANDS += tuple(
+    command
+    for _action in ("قفل", "فتح")
+    for _key, label in CONTENT_LOCK_TYPES
+    for command in (f"{_action} {label}",)
 )
 
 
@@ -146,6 +264,8 @@ class CommandTextMiddleware(BaseMiddleware):
                 ),
             )
         text = (event.text or "").strip()
+        if event.chat.type != "private" and event.from_user and text and isinstance(data, dict):
+            data[COMMAND_SOURCE_TEXT_KEY] = text
         if text.lstrip(".").strip().casefold() in {"الغاء", "إلغاء"} and event.from_user:
             # Cancel only user-level interactive input. Active contests, command
             # protection setup, and features with their own stop controls remain untouched.
@@ -289,12 +409,12 @@ class CommandLockMiddleware(BaseMiddleware):
         ):
             return await handler(event, data)
 
-        if event.from_user:
+        if event.from_user and await protection_is_enabled(event.chat.id):
             content_types = message_content_types(event)
             if content_types:
                 rows = await _cached_rows(
                     self._query_cache,
-                    ("content_locks", event.chat.id),
+                    ("content_locks", event.chat.id, _content_lock_cache_epochs.get(event.chat.id, 0)),
                     "SELECT content_type FROM content_locks WHERE chat_id=? AND enabled=1",
                     (event.chat.id,),
                 )
@@ -311,6 +431,14 @@ class CommandLockMiddleware(BaseMiddleware):
                             "Could not delete locked content (%s) in chat %s",
                             ",".join(sorted(locked_types)), event.chat.id,
                         )
+                    if event.new_chat_members and locked_types.intersection({"join", "bots", "all"}):
+                        entrants = event.new_chat_members or []
+                        if "join" not in locked_types and "all" not in locked_types:
+                            entrants = [entrant for entrant in entrants if getattr(entrant, "is_bot", False)]
+                        for entrant in entrants:
+                            await apply_protection_punishment(event.bot, event.chat.id, entrant.id)
+                    else:
+                        await apply_protection_punishment(event.bot, event.chat.id, event.from_user.id)
                     # Never pass locked content to downstream feature handlers,
                     # even if Telegram permissions prevented deletion.
                     return
@@ -318,19 +446,32 @@ class CommandLockMiddleware(BaseMiddleware):
         if not event.text:
             return await handler(event, data)
         text = event.text.strip()
-        incoming = normalize_command(text)
-        if not incoming or incoming.startswith(("قفل امر", "فتح امر")):
+        incoming_candidates = {normalize_command(text)}
+        source_text = data.get(COMMAND_SOURCE_TEXT_KEY) if isinstance(data, dict) else None
+        if source_text:
+            incoming_candidates.add(normalize_command(source_text))
+        incoming_candidates.discard("")
+        if not incoming_candidates or any(
+            candidate.startswith(("قفل امر", "فتح امر")) for candidate in incoming_candidates
+        ):
             return await handler(event, data)
         rows = await _cached_rows(
             self._query_cache,
-            ("command_locks", event.chat.id),
+            (
+                "command_locks",
+                event.chat.id,
+                _command_lock_cache_epochs.get(event.chat.id, 0),
+            ),
             "SELECT command,min_role FROM command_locks WHERE chat_id=?",
             (event.chat.id,),
         )
         matches = [
             (command, role) for command, role in rows
-            if incoming == normalize_command(command)
-            or incoming.startswith(normalize_command(command) + " ")
+            if any(
+                candidate == normalize_command(command)
+                or candidate.startswith(normalize_command(command) + " ")
+                for candidate in incoming_candidates
+            )
         ]
         if matches:
             _, role = max(matches, key=lambda item: len(normalize_command(item[0])))

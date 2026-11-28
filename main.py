@@ -22,6 +22,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import BotCommand
 
 from zina.ai_memory import cleanup_expired_messages
+from zina.ai_quiz import router as ai_quiz_router
 from zina.bank import router as bank_router
 from zina.blur_commands import OutgoingPhotoBlurMiddleware
 from zina.blur_commands import router as blur_router
@@ -38,6 +39,7 @@ from zina.developer_alerts import router as developer_alerts_router
 from zina.developers import router as developers_router
 from zina.extra import router as extra_router
 from zina.games import router as games_router
+from zina.group_controls import router as group_controls_router
 from zina.handlers import router as core_router
 from zina.handlers import welcome_router
 from zina.media_commands import router as media_router
@@ -80,6 +82,7 @@ async def main():
     dp.include_router(competition_hub_router)
     # Private whisper input must be evaluated before the contest text wizard.
     dp.include_router(whispers_router)
+    dp.include_router(group_controls_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
     dp.include_router(developers_router)
@@ -89,6 +92,7 @@ async def main():
     dp.include_router(owner_router)
     dp.include_router(bank_router)
     dp.include_router(games_router)
+    dp.include_router(ai_quiz_router)
     dp.include_router(polls_router)
     dp.include_router(community_router)
     dp.include_router(extra_router)

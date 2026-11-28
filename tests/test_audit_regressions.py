@@ -1,4 +1,3 @@
-import io
 import os
 import tempfile
 import unittest
@@ -7,7 +6,6 @@ from unittest.mock import AsyncMock, patch
 
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.types import BufferedInputFile, FSInputFile, InputFile
-from PIL import Image
 
 from zina.blur_commands import blur_replied_photo
 from zina.db import execute, one
@@ -78,34 +76,25 @@ class RouterPropagationRegressionTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_blur_upload_uses_aiogram_input_file(self):
-        image_buffer = io.BytesIO()
-        Image.new("RGB", (24, 24), color="red").save(image_buffer, format="JPEG")
-        image_bytes = image_buffer.getvalue()
-
-        async def download(_file_id, destination):
-            destination.write(image_bytes)
-            return destination
-
+    async def test_blur_reply_uses_tap_to_reveal_spoiler_on_original_photo(self):
         message = SimpleNamespace(
             reply_to_message=None,
             photo=[SimpleNamespace(file_id="photo-id", width=24, height=24)],
-            bot=SimpleNamespace(download=download),
             answer_photo=AsyncMock(),
-            reply=AsyncMock(),
+            answer=AsyncMock(),
         )
         await blur_replied_photo(message)
-        message.answer_photo.assert_awaited_once()
-        uploaded = message.answer_photo.await_args.args[0]
-        self.assertIsInstance(uploaded, BufferedInputFile)
-        self.assertEqual(uploaded.filename, "zeena-blurred.jpg")
-        self.assertTrue(uploaded.data)
+        message.answer_photo.assert_awaited_once_with(
+            "photo-id",
+            caption="🌀 اضغط على الصورة لإظهارها.",
+            has_spoiler=True,
+        )
 
 
 class ContentRegressionTests(unittest.TestCase):
     def test_aiogram_322_file_types_use_supported_public_names(self):
         # aiogram 3.22 exports FSInputFile (not FSInput) and
-        # BufferedInputFile for in-memory uploads used by the blur command.
+        # BufferedInputFile for in-memory photo uploads such as image documents.
         self.assertTrue(issubclass(FSInputFile, InputFile))
         self.assertTrue(issubclass(BufferedInputFile, InputFile))
 

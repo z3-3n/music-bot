@@ -24,12 +24,22 @@ from aiogram.types import (
 )
 
 from zina.bank import record_message_activity
-from zina.command_locks import CONTENT_LOCK_TYPES, message_content_types
+from zina.command_locks import (
+    BUILTIN_ALIASES,
+    CONTENT_LOCK_TYPES,
+    KNOWN_COMMANDS,
+    invalidate_command_lock_cache,
+    invalidate_content_lock_cache,
+    message_content_types,
+    normalize_command,
+)
 from zina.config import OWNER_IDS
 from zina.db import all_rows, ensure_group, execute, one
 from zina.developer_alerts import notify_group_event
 from zina.developers import is_developer
+from zina.group_controls import is_feature_enabled, set_feature_enabled
 from zina.member_targets import resolve_member_target, strip_target_reference
+from zina.protection import apply_protection_punishment, protection_is_enabled
 from zina.reply_templates import render_reply_template
 from zina.roles import (
     BASIC_POWER,
@@ -56,7 +66,18 @@ BOT_CHANNEL_URL = "https://t.me/P3_3g"
 BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.IGNORECASE)
 ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*زينا[.!؟،\s]*$", re.IGNORECASE)
 FEATURE_PANEL_SETTINGS = (
-    ("whispers", "الهمسات", True),
+    ("protection_master", "الحماية الرئيسية", True),
+    ("id_enabled", "بطاقة الآيدي", True),
+    ("responses_enabled", "الردود", True),
+    ("group_replies", "الردود العامة", True),
+    ("whispers", "الهمس", True),
+    ("role_promotion", "رفع الرتب", True),
+    ("kick_commands", "أوامر الطرد", True),
+    ("who_added_me", "من أضافني", True),
+    ("self_kick", "اطردني", False),
+    ("games_enabled", "الألعاب", True),
+    ("music_enabled", "الموسيقى (تشغيل Bot API غير متاح)", True),
+    ("owner_mention_monitor", "المراقب", True),
     ("member_replies", "ردود الأعضاء", False),
     ("auto_blur", "التشويش التلقائي", False),
     ("fun_ranks", "رتب التسلية", True),
@@ -360,7 +381,7 @@ async def help_command(m: Message):
         "<b>الترفيه:</b> نكتة ، حقيقة ، تحدي ، لغز ، تصويت السؤال ثم الخيارات في أسطر منفصلة، ومسابقات الأسئلة\n"
         "<b>النقاط والبنك:</b> نقاطي ، سمعتي ، رصيدي ، كشف حساب ، سجل البنك ، متصدرين البنك ، تحويل (بالرد) ، مكافأتي ، اضف نقاط ، خصم نقاط\n"
         "<b>الألعاب:</b> الألعاب ، لغز ، رياضيات ، عواصم ، أعلام ، إنجليزي ، إيموجي ، دين ، عامة ، كلمات ، حروف ، المختلف ، العكس ، أمثلة ، الأسرع ، ترتيب ، تفكيك ، كتابة ، اسألني\n"
-        "<b>المجتمع:</b> بالرد: اهمس/همسه/همس/ه لواجهة الهمس، اهمسلي لهمسة عشوائية، صيح لتنبيه العضو؛ تفعيل/تعطيل اهمس للمدير وما فوق. المسابقات والسحوبات مستمرة.\n"
+        "<b>المجتمع:</b> بالرد: اهمس/همسه/همس/ه لإرسال همسة لعضو؛ اهمسلي وحدها لهمسة ذكاء سرية يقرأها صاحبها من زر في المجموعة؛ صيح لتنبيه العضو. تفعيل/تعطيل اهمس للمدير وما فوق. المسابقات والسحوبات مستمرة.\n"
         "<b>الردود:</b> اضف رد ثم الاسم ثم النص/الوسائط، الردود؛ اضف ردي ثم كلمة النداء، إعدادات ردي، ردود الاعضاء. للمميز: اضف رد مميز ثم الكلمة والردود واضغط أزرار إضافة/تم، الردود المميزة.\n"
         "<b>الصوتيات:</b> الصوتيات ، اضف صوت الاسم ثم أرسل الملف، مسح صوت الاسم، مسح الصوتيات (للمالك الأساسي وما فوق)\n"
         "<b>التسلية:</b> رتب التسلية ، تفعيل رتب التسلية ، تعطيل رتب التسلية\n"
@@ -394,6 +415,9 @@ async def start_settings_callback(q: CallbackQuery):
 
 @router.message(Command("id"))
 async def id_cmd(m: Message):
+    if m.chat.type != "private" and not await is_feature_enabled(m.chat.id, "id_enabled"):
+        await m.answer("ميزة الآيدي معطلة في هذه المجموعة.")
+        return
     u = m.reply_to_message.from_user if m.reply_to_message else m.from_user
     if not u:
         await m.answer("تعذر تحديد آيدي الحساب من هذه الرسالة.")
@@ -405,6 +429,15 @@ pending_panel_input = {}
 pending_lock_role = {}
 pending_custom_command = {}
 pending_word_reaction = {}
+command_menu_sessions = {}
+command_role_sessions = {}
+COMMAND_LOCK_ROLES = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء"]
+DEVELOPER_ONLY_COMMANDS = {
+    "لوحة المطورين", "فريق زينا", "فريق المطورين", "رتبتي المطور", "صلاحياتي كمطور",
+    "تعيين مطور", "سحب رتبة مطور", "سجل المطورين", "إحصائيات زينا",
+    "احصائيات زينا", "فحص زينا", "/dev",
+}
+
 
 def _command_lock_keyboard(user_id, session_token):
     roles = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء"]
@@ -418,6 +451,219 @@ def _command_lock_keyboard(user_id, session_token):
         ]
         for row in range(0, len(roles), 2)
     ])
+
+
+async def _command_catalog(chat_id: int, user_id: int, mode: str):
+    developer = user_id in OWNER_IDS or await is_developer(user_id)
+    locked_rows = await all_rows(
+        "SELECT command,min_role FROM command_locks WHERE chat_id=? ORDER BY command",
+        (chat_id,),
+    )
+    locks = {normalize_command(command): role for command, role in locked_rows}
+    if mode == "unlock":
+        candidates = [command for command, _role in locked_rows]
+    else:
+        aliases = await all_rows("SELECT alias FROM command_aliases WHERE chat_id=?", (chat_id,))
+        candidates = [*KNOWN_COMMANDS, *BUILTIN_ALIASES.keys(), *(row[0] for row in aliases)]
+        candidates.extend(("start", "help", "commands", "panel", "stats", "id"))
+    unique = {}
+    for command in candidates:
+        normalized = normalize_command(command)
+        if not normalized or (not developer and normalized in DEVELOPER_ONLY_COMMANDS):
+            continue
+        unique.setdefault(normalized, command)
+    return [unique[key] for key in sorted(unique)], locks
+
+
+def _command_menu_markup(token: str, page: int, commands: list[str], locks: dict[str, str], mode: str):
+    page_size = 12
+    start = page * page_size
+    chunk = commands[start:start + page_size]
+    rows = []
+    for index in range(start, start + len(chunk), 2):
+        row = []
+        for local_index in range(index, min(index + 2, start + len(chunk))):
+            command = commands[local_index]
+            role = locks.get(normalize_command(command))
+            prefix = f"🔒 {role}: " if role else "🔓 "
+            label = (prefix + command)[:60]
+            row.append(InlineKeyboardButton(
+                text=label,
+                callback_data=f"cmdctl:pick:{token}:{local_index}",
+            ))
+        rows.append(row)
+    navigation = []
+    if page > 0:
+        navigation.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"cmdctl:page:{token}:{page - 1}"))
+    if start + page_size < len(commands):
+        navigation.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"cmdctl:page:{token}:{page + 1}"))
+    if navigation:
+        rows.append(navigation)
+    rows.append([InlineKeyboardButton(text="إلغاء", callback_data=f"cmdctl:cancel:{token}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _send_command_menu(message, user_id: int, mode: str):
+    commands, locks = await _command_catalog(message.chat.id, user_id, mode)
+    if mode == "unlock" and not commands:
+        if message.from_user and message.from_user.is_bot:
+            await message.edit_text("لا توجد أوامر مقفلة في هذه المجموعة.")
+        else:
+            await message.answer("لا توجد أوامر مقفلة في هذه المجموعة.")
+        return
+    token = str(time.monotonic_ns())
+    command_menu_sessions[(message.chat.id, user_id)] = {
+        "token": token, "mode": mode, "commands": commands, "locks": locks,
+        "expires": time.monotonic() + 300,
+    }
+    heading = "اختر أمراً لقفله؛ الرتبة المختارة وما فوقها ستتمكن من استخدامه." if mode == "lock" else "اختر أمراً لفتحه. تظهر الرتبة الحالية بجانب الأمر المقفول."
+    text = f"🔐 <b>{'قفل' if mode == 'lock' else 'فتح'} الأوامر</b>\n{heading}\nالحالة 🔒 مقفول / 🔓 مفتوح — الصفحة 1 من {max(1, (len(commands) + 11) // 12)}"
+    markup = _command_menu_markup(token, 0, commands, locks, mode)
+    if message.from_user and message.from_user.is_bot and getattr(message, "message_id", None):
+        await message.edit_text(text, reply_markup=markup)
+    else:
+        await message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(F.data.startswith("cmdctl:"))
+async def command_lock_menu_callback(query: CallbackQuery):
+    if not query.message or query.message.chat.type == "private" or not query.from_user:
+        await query.answer("افتح إدارة الأوامر داخل المجموعة.", show_alert=True)
+        return
+    chat_id, user_id = query.message.chat.id, query.from_user.id
+    if await power(query.bot, chat_id, user_id) < BASIC_POWER:
+        await query.answer("إدارة قفل الأوامر لمالك المجموعة والأساسي وما فوق.", show_alert=True)
+        return
+    parts = (query.data or "").split(":")
+    if len(parts) < 3:
+        await query.answer("زر غير صالح.", show_alert=True)
+        return
+    action, token = parts[1], parts[2]
+    state = command_menu_sessions.get((chat_id, user_id))
+    if action in {"role", "back"}:
+        state = command_role_sessions.get((chat_id, user_id))
+    if not state or state.get("token") != token or time.monotonic() > state.get("expires", 0):
+        await query.answer("انتهت صلاحية هذه القائمة. ابدأ الأمر من جديد.", show_alert=True)
+        return
+    if action == "cancel":
+        command_menu_sessions.pop((chat_id, user_id), None)
+        command_role_sessions.pop((chat_id, user_id), None)
+        await query.message.edit_text("تم إلغاء إدارة الأوامر.")
+        await query.answer()
+        return
+    if action == "page":
+        try:
+            page = int(parts[3])
+        except (ValueError, IndexError):
+            await query.answer("رقم صفحة غير صالح.", show_alert=True)
+            return
+        commands, locks = state["commands"], state["locks"]
+        if not 0 <= page < max(1, (len(commands) + 11) // 12):
+            await query.answer("هذه الصفحة غير موجودة.", show_alert=True)
+            return
+        mode = state["mode"]
+        heading = "اختر أمراً لقفله؛ الرتبة المختارة وما فوقها ستتمكن من استخدامه." if mode == "lock" else "اختر أمراً لفتحه. تظهر الرتبة الحالية بجانب الأمر المقفول."
+        text = f"🔐 <b>{'قفل' if mode == 'lock' else 'فتح'} الأوامر</b>\n{heading}\nالحالة 🔒 مقفول / 🔓 مفتوح — الصفحة {page + 1} من {max(1, (len(commands) + 11) // 12)}"
+        await query.message.edit_text(text, reply_markup=_command_menu_markup(token, page, commands, locks, mode))
+        await query.answer()
+        return
+    if action == "pick":
+        try:
+            index = int(parts[3])
+        except (ValueError, IndexError):
+            await query.answer("اختيار غير صالح.", show_alert=True)
+            return
+        commands = state["commands"]
+        if not 0 <= index < len(commands):
+            await query.answer("الأمر غير موجود في هذه القائمة.", show_alert=True)
+            return
+        command = commands[index]
+        if state["mode"] == "unlock":
+            role_row = await one(
+                "SELECT min_role FROM command_locks WHERE chat_id=? AND command=?",
+                (chat_id, command),
+            )
+            if not role_row:
+                await query.answer("هذا الأمر لم يعد مقفولاً.", show_alert=True)
+                return
+            actor_power = await power(query.bot, chat_id, user_id)
+            if not can_unlock_command(actor_power, role_row[0]):
+                await query.answer(f"فتح هذا الأمر يتطلب رتبة {role_row[0]} أو أعلى.", show_alert=True)
+                return
+            await execute("DELETE FROM command_locks WHERE chat_id=? AND command=?", (chat_id, command))
+            invalidate_command_lock_cache(chat_id)
+            command_menu_sessions.pop((chat_id, user_id), None)
+            await query.message.edit_text(f"🔓 تم فتح الأمر <b>{html.escape(command)}</b> وإعادته لصلاحياته الطبيعية.")
+            await query.answer("تم فتح الأمر.")
+            return
+        existing = await one(
+            "SELECT min_role FROM command_locks WHERE chat_id=? AND command=?",
+            (chat_id, command),
+        )
+        current_role = existing[0] if existing else None
+        token = str(time.monotonic_ns())
+        command_role_sessions[(chat_id, user_id)] = {
+            "token": token, "command": command, "expires": time.monotonic() + 300,
+        }
+        roles = []
+        actor_power = await power(query.bot, chat_id, user_id)
+        for index, role in enumerate(COMMAND_LOCK_ROLES):
+            if actor_power < ROLE_POWER[role]:
+                continue
+            label = f"{'✅ ' if role == current_role else ''}{role} وما فوق"
+            roles.append(InlineKeyboardButton(text=label, callback_data=f"cmdctl:role:{token}:{index}"))
+        markup = InlineKeyboardMarkup(inline_keyboard=[roles[row:row + 2] for row in range(0, len(roles), 2)] + [[InlineKeyboardButton(text="⬅️ رجوع", callback_data=f"cmdctl:back:{token}")]])
+        # The handler validates rank again at selection time; this status is explanatory only.
+        await query.message.edit_text(
+            f"🔒 الأمر: <b>{html.escape(command)}</b>\n"
+            + (f"مقفل حالياً عند: <b>{html.escape(current_role)}</b> وما فوق.\n" if current_role else "مفتوح حالياً.\n")
+            + "اختر أدنى رتبة مسموح لها؛ الرتب الأعلى منها مسموح لها أيضاً.",
+            reply_markup=markup,
+        )
+        await query.answer()
+        return
+    if action == "back":
+        menu = command_menu_sessions.get((chat_id, user_id))
+        if not menu:
+            await query.answer("أعد فتح لوحة الأوامر.", show_alert=True)
+            return
+        command_role_sessions.pop((chat_id, user_id), None)
+        page = 0
+        await query.message.edit_text(
+            f"🔐 <b>{'قفل' if menu['mode'] == 'lock' else 'فتح'} الأوامر</b>\nاختر أمراً من القائمة.",
+            reply_markup=_command_menu_markup(menu["token"], page, menu["commands"], menu["locks"], menu["mode"]),
+        )
+        await query.answer()
+        return
+    if action == "role":
+        try:
+            role_index = int(parts[3])
+        except (ValueError, IndexError):
+            await query.answer("اختيار رتبة غير صالح.", show_alert=True)
+            return
+        if not 0 <= role_index < len(COMMAND_LOCK_ROLES):
+            await query.answer("الرتبة غير معروفة.", show_alert=True)
+            return
+        role = COMMAND_LOCK_ROLES[role_index]
+        actor_power = await power(query.bot, chat_id, user_id)
+        if actor_power < ROLE_POWER[role]:
+            await query.answer("لا يمكنك منح صلاحية لأعلى من رتبتك.", show_alert=True)
+            return
+        command = state["command"]
+        await execute(
+            "INSERT INTO command_locks(chat_id,command,min_role,updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,command) DO UPDATE SET min_role=excluded.min_role,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, command, role, user_id),
+        )
+        invalidate_command_lock_cache(chat_id)
+        command_role_sessions.pop((chat_id, user_id), None)
+        command_menu_sessions.pop((chat_id, user_id), None)
+        await query.message.edit_text(
+            f"🔒 تم قفل <b>{html.escape(command)}</b> للرتبة <b>{html.escape(role)}</b> وما فوق."
+        )
+        await query.answer("تم حفظ قفل الأمر.")
+        return
+    await query.answer("إجراء غير معروف.", show_alert=True)
 
 
 def settings_keyboard(cfg):
@@ -480,9 +726,19 @@ def submenu_keyboard(
 ):
     rows = []
     if section == "security":
+        punishment = (feature_state or {}).get("protection_punishment", "restrict")
         rows = [
-            [InlineKeyboardButton(text=f"{'🟠 إيقاف' if cfg[1] else '🩵 تشغيل'} منع التكرار", callback_data="zina:toggle:antiflood")],
-            [InlineKeyboardButton(text=f"{'🟠 إيقاف' if cfg[2] else '🩵 تشغيل'} منع الروابط", callback_data="zina:toggle:anti_links")],
+            [
+                InlineKeyboardButton(text="✅ تفعيل الحماية", callback_data="zina:protection_set:1"),
+                InlineKeyboardButton(text="⛔ تعطيل الحماية", callback_data="zina:protection_set:0"),
+            ],
+            [InlineKeyboardButton(text=f"{'⛔ إيقاف' if cfg[1] else '✅ تشغيل'} منع التكرار", callback_data="zina:toggle:antiflood")],
+            [InlineKeyboardButton(text=f"{'⛔ إيقاف' if cfg[2] else '✅ تشغيل'} منع الروابط", callback_data="zina:toggle:anti_links")],
+            [InlineKeyboardButton(text="🔐 أقفال أنواع المحتوى", callback_data="zina:content_locks")],
+            [
+                InlineKeyboardButton(text=f"{'✅ بالتقييد' if punishment == 'restrict' else 'بالتقييد'}", callback_data="zina:punishment:restrict"),
+                InlineKeyboardButton(text=f"{'✅ بالطرد' if punishment == 'kick' else 'بالطرد'}", callback_data="zina:punishment:kick"),
+            ],
         ]
     elif section == "welcome":
         rows = [[InlineKeyboardButton(text=f"{'🟠 إيقاف' if cfg[0] else '🩵 تشغيل'} الترحيب", callback_data="zina:toggle:welcome")]]
@@ -512,10 +768,16 @@ def submenu_keyboard(
     elif section == "content_locks":
         content_lock_state = content_lock_state or {}
         rows = [
-            [InlineKeyboardButton(
-                text=f"{'🟠 إيقاف' if content_lock_state.get(lock_type, False) else '🩵 تشغيل'} قفل {label}",
-                callback_data=f"zina:content_toggle:{lock_type}",
-            )]
+            [
+                InlineKeyboardButton(
+                    text=f"{'✅ مقفول' if content_lock_state.get(lock_type, False) else '🔒 قفل'} {label}",
+                    callback_data=f"zina:content_set:{lock_type}:1",
+                ),
+                InlineKeyboardButton(
+                    text=f"{'🔓 فتح' if content_lock_state.get(lock_type, False) else '✅ مفتوح'} {label}",
+                    callback_data=f"zina:content_set:{lock_type}:0",
+                ),
+            ]
             for lock_type, label in CONTENT_LOCK_TYPES
         ]
     elif section == "features":
@@ -523,10 +785,16 @@ def submenu_keyboard(
             key: default for key, _label, default in FEATURE_PANEL_SETTINGS
         }
         rows = [
-            [InlineKeyboardButton(
-                text=f"{'🟠 إيقاف' if feature_state.get(key, default) else '🩵 تشغيل'} {label}",
-                callback_data=f"zina:feature_toggle:{key}",
-            )]
+            [
+                InlineKeyboardButton(
+                    text=f"{'✅ مفعّل' if feature_state.get(key, default) else '🟢 تفعيل'} {label}",
+                    callback_data=f"zina:feature_set:{key}:1",
+                ),
+                InlineKeyboardButton(
+                    text=f"{'⛔ تعطيل' if feature_state.get(key, default) else '✅ معطّل'} {label}",
+                    callback_data=f"zina:feature_set:{key}:0",
+                ),
+            ]
             for key, label, default in FEATURE_PANEL_SETTINGS
         ]
     elif section == "alerts":
@@ -536,7 +804,16 @@ def submenu_keyboard(
         )]]
     elif section == "ai":
         rows = [
-            [InlineKeyboardButton(text=f"{'🟠 إيقاف' if ai_enabled else '🩵 تشغيل'} الذكاء الاصطناعي", callback_data="zina:ai_toggle")],
+            [
+                InlineKeyboardButton(
+                    text="✅ الذكاء يعمل" if ai_enabled else "▶️ تشغيل الذكاء",
+                    callback_data="zina:ai_set:1",
+                ),
+                InlineKeyboardButton(
+                    text="⛔ إيقاف الذكاء" if ai_enabled else "✅ الذكاء متوقف",
+                    callback_data="zina:ai_set:0",
+                ),
+            ],
             [InlineKeyboardButton(text="ℹ️ أوامر الذكاء الاصطناعي", callback_data="zina:ai_info")],
         ]
     elif section == "moderation":
@@ -624,6 +901,7 @@ async def command_lock_role_callback(q: CallbackQuery):
         "ON CONFLICT(chat_id,command) DO UPDATE SET min_role=excluded.min_role,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
         (q.message.chat.id, command_name, role_name, owner_id),
     )
+    invalidate_command_lock_cache(q.message.chat.id)
     pending_lock_role.pop(key, None)
     await q.message.edit_text(
         f"🔒 تم قفل الأمر <b>{html.escape(command_name)}</b> للرتبة "
@@ -660,35 +938,31 @@ async def settings_callback(q: CallbackQuery):
         "alerts": "🔔 تنبيهات المالك",
     }
     if action in ("lock_command", "unlock_command"):
-        pending_panel_input[(chat_id, q.from_user.id)] = (action, time.monotonic() + 300)
-        instruction = (
-            "أرسل اسم الأمر الذي تريد قفله. سأعرض لك بعدها أزرار اختيار الرتبة."
-            if action == "lock_command"
-            else "أرسل اسم الأمر الذي تريد فتحه."
-        )
-        await q.message.edit_text(
-            f"🔒 <b>إدارة قفل الأوامر</b>\n{instruction}\nاكتب «الغاء» لإلغاء العملية."
-        )
+        if await power(q.bot, chat_id, q.from_user.id) < BASIC_POWER:
+            await q.answer("إدارة قفل الأوامر لمالك المجموعة والأساسي وما فوق.", show_alert=True)
+            return
+        await _send_command_menu(q.message, q.from_user.id, "lock" if action == "lock_command" else "unlock")
         await q.answer()
         return
-    if action.startswith("feature_toggle:"):
-        feature = action.split(":", 1)[1]
+    if action.startswith(("feature_toggle:", "feature_set:")):
+        if action.startswith("feature_set:"):
+            _, feature, enabled_text = action.split(":", 2)
+            if enabled_text not in {"0", "1"}:
+                await q.answer("حالة إعداد غير صالحة.", show_alert=True)
+                return
+            enabled = bool(int(enabled_text))
+        else:
+            feature = action.split(":", 1)[1]
+            current = await is_feature_enabled(
+                chat_id, feature,
+                {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}.get(feature, True),
+            )
+            enabled = not current
         defaults = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
         if feature not in defaults:
             await q.answer("الميزة غير معروفة.", show_alert=True)
             return
-        row = await one(
-            "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature=?",
-            (chat_id, feature),
-        )
-        current = bool(row[0]) if row else defaults[feature]
-        enabled = int(not current)
-        await execute(
-            "INSERT INTO feature_settings(chat_id,feature,enabled,updated_by) VALUES(?,?,?,?) "
-            "ON CONFLICT(chat_id,feature) DO UPDATE SET enabled=excluded.enabled, "
-            "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
-            (chat_id, feature, enabled, q.from_user.id),
-        )
+        await set_feature_enabled(chat_id, feature, enabled, q.from_user.id)
         await q.message.edit_text(
             "🧩 <b>ميزات المجموعة</b>\nتم حفظ الإعدادات:",
             reply_markup=submenu_keyboard(
@@ -696,6 +970,42 @@ async def settings_callback(q: CallbackQuery):
             ),
         )
         await q.answer("تم حفظ الإعداد.")
+        return
+    if action.startswith("protection_set:"):
+        enabled_text = action.split(":", 1)[1]
+        if enabled_text not in {"0", "1"}:
+            await q.answer("حالة الحماية غير صالحة.", show_alert=True)
+            return
+        enabled = bool(int(enabled_text))
+        await set_feature_enabled(chat_id, "protection_master", enabled, q.from_user.id)
+        punishment_row = await one("SELECT punishment FROM protection_prefs WHERE chat_id=?", (chat_id,))
+        feature_state = {"protection_punishment": punishment_row[0] if punishment_row else "restrict"}
+        await q.message.edit_text(
+            "🛡️ <b>إعدادات الحماية</b>\n"
+            + ("الحماية الرئيسية مفعّلة؛ الأقفال التفصيلية محفوظة." if enabled else "الحماية الرئيسية معطّلة؛ الأقفال التفصيلية محفوظة دون حذف.")
+            + "\nاختر الإعداد:",
+            reply_markup=submenu_keyboard("security", cfg, feature_state=feature_state),
+        )
+        await q.answer("تم حفظ الحالة مع إبقاء الأقفال التفصيلية كما هي.")
+        return
+    if action.startswith("punishment:"):
+        punishment = action.split(":", 1)[1]
+        if punishment not in {"restrict", "kick"}:
+            await q.answer("العقوبة غير صالحة.", show_alert=True)
+            return
+        await execute(
+            "INSERT INTO protection_prefs(chat_id,punishment,updated_by) VALUES(?,?,?) "
+            "ON CONFLICT(chat_id) DO UPDATE SET punishment=excluded.punishment,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, punishment, q.from_user.id),
+        )
+        master = await is_feature_enabled(chat_id, "protection_master", True)
+        await q.message.edit_text(
+            "🛡️ <b>إعدادات الحماية</b>\n"
+            + ("الحماية الرئيسية مفعّلة." if master else "الحماية الرئيسية معطّلة؛ الأقفال محفوظة.")
+            + "\nاختر الإعداد:",
+            reply_markup=submenu_keyboard("security", cfg, feature_state={"protection_punishment": punishment}),
+        )
+        await q.answer("تم حفظ عقوبة المخالفة.")
         return
     if action == "owner_alerts_toggle":
         authorized = await power(q.bot, chat_id, q.from_user.id) >= BASIC_POWER
@@ -729,28 +1039,36 @@ async def settings_callback(q: CallbackQuery):
         )
         state = {content_type: bool(enabled) for content_type, enabled in rows}
         await q.message.edit_text(
-            "🔐 <b>أقفال أنواع المحتوى</b>\nاختر النوع لتفعيله أو إيقافه لهذه المجموعة:",
+            "🔐 <b>أقفال أنواع المحتوى</b>\nاختر قفل أو فتح كل نوع مستقلاً. القصص والتفليش البصري لا يتيحهما Telegram Bot API كنوع قابل للفحص؛ السيلفي يندرج تحت الصور.",
             reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state),
         )
         await q.answer()
         return
-    if action.startswith("content_toggle:"):
-        content_type = action.split(":", 1)[1]
+    if action.startswith(("content_toggle:", "content_set:")):
+        if action.startswith("content_set:"):
+            _, content_type, enabled_text = action.split(":", 2)
+            if enabled_text not in {"0", "1"}:
+                await q.answer("حالة القفل غير صالحة.", show_alert=True)
+                return
+            enabled = int(enabled_text)
+        else:
+            content_type = action.split(":", 1)[1]
+            row = await one(
+                "SELECT enabled FROM content_locks WHERE chat_id=? AND content_type=?",
+                (chat_id, content_type),
+            )
+            enabled = 0 if row and row[0] else 1
         allowed_types = {key for key, _label in CONTENT_LOCK_TYPES}
         if content_type not in allowed_types:
             await q.answer("نوع القفل غير معروف.", show_alert=True)
             return
-        row = await one(
-            "SELECT enabled FROM content_locks WHERE chat_id=? AND content_type=?",
-            (chat_id, content_type),
-        )
-        enabled = 0 if row and row[0] else 1
         await execute(
             "INSERT INTO content_locks(chat_id,content_type,enabled,updated_by) VALUES(?,?,?,?) "
             "ON CONFLICT(chat_id,content_type) DO UPDATE SET enabled=excluded.enabled, "
             "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
             (chat_id, content_type, enabled, q.from_user.id),
         )
+        invalidate_content_lock_cache(chat_id)
         rows = await all_rows(
             "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
             (chat_id,),
@@ -847,14 +1165,21 @@ async def settings_callback(q: CallbackQuery):
         )
         await q.answer()
         return
-    if action == "ai_toggle":
+    if action == "ai_toggle" or action.startswith("ai_set:"):
         if await power(q.bot, chat_id, q.from_user.id) < BASIC_POWER:
             await q.answer("إعداد الذكاء لهذه المجموعة لمالك المجموعة والأساسي وما فوق.", show_alert=True)
             return
         group_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
         global_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
         current_enabled = group_row[0] if group_row else (global_row[0] if global_row else 1)
-        enabled = 0 if current_enabled else 1
+        if action.startswith("ai_set:"):
+            enabled_text = action.split(":", 1)[1]
+            if enabled_text not in {"0", "1"}:
+                await q.answer("حالة الذكاء غير صالحة.", show_alert=True)
+                return
+            enabled = int(enabled_text)
+        else:
+            enabled = 0 if current_enabled else 1
         await execute(
             "INSERT INTO ai_settings(chat_id,enabled) VALUES(?,?) "
             "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled",
@@ -910,6 +1235,11 @@ async def settings_callback(q: CallbackQuery):
             ai_enabled = bool(group_row[0] if group_row else (global_row[0] if global_row else 1))
         elif action == "features":
             feature_state = await _feature_panel_state(chat_id)
+        elif action == "security":
+            master = await is_feature_enabled(chat_id, "protection_master", True)
+            punishment_row = await one("SELECT punishment FROM protection_prefs WHERE chat_id=?", (chat_id,))
+            feature_state = {"protection_punishment": punishment_row[0] if punishment_row else "restrict"}
+            titles[action] += "\nالحماية الرئيسية: " + ("مفعّلة" if master else "معطّلة (الأقفال محفوظة)")
         elif action == "alerts":
             alert_row = await one("SELECT enabled FROM group_alert_settings WHERE chat_id=?", (chat_id,))
             alert_enabled = bool(alert_row[0]) if alert_row else True
@@ -967,6 +1297,8 @@ async def edited_message_protection(m: Message):
     """Reapply enabled link and content locks when a group message is edited."""
     if not m.from_user or getattr(m.from_user, "is_bot", False) or m.chat.type == "private":
         return
+    if not await protection_is_enabled(m.chat.id):
+        return
     cfg = await one("SELECT anti_links FROM groups_cfg WHERE chat_id=?", (m.chat.id,))
     blocked_types = message_content_types(m)
     if cfg and cfg[0] and contains_link(m.text or m.caption or "", m.entities or m.caption_entities):
@@ -986,6 +1318,7 @@ async def edited_message_protection(m: Message):
         await m.delete()
     except TelegramAPIError:
         logger.info("Could not delete edited message with locked content in chat %s", m.chat.id)
+    await apply_protection_punishment(m.bot, m.chat.id, m.from_user.id)
     await notify_group_event(
         m.bot, m.chat, m.from_user, None, "مخالفة قفل المحتوى بعد تعديل رسالة",
         "تم رصد محتوى محظور في تعديل رسالة.",
@@ -1222,6 +1555,7 @@ async def text_handler(m: Message):
             "ON CONFLICT(chat_id,command) DO UPDATE SET min_role=excluded.min_role,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
             (chat_id, command_name, role_name, uid),
         )
+        invalidate_command_lock_cache(chat_id)
         pending_lock_role.pop((chat_id, uid), None)
         await m.reply(f"• تم وضع امر ↤︎ ({html.escape(command_name)})\n• للرتبه ↤︎ {html.escape(role_name)} فقط وما فوق")
         return
@@ -1383,7 +1717,8 @@ async def text_handler(m: Message):
     if m.chat.type != "private":
         await ensure_group(chat_id)
         cfg = await one("SELECT antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
-        if cfg and cfg[0] and not await has_bot_role(chat_id, uid):
+        protection_enabled = await protection_is_enabled(chat_id)
+        if protection_enabled and cfg and cfg[0] and not await has_bot_role(chat_id, uid):
             q = flood[(chat_id,uid)]
             q.append(time.monotonic())
             if (
@@ -1394,10 +1729,11 @@ async def text_handler(m: Message):
                     await m.delete()
                 except TelegramAPIError:
                     logger.debug("Could not delete flood message %s", m.message_id, exc_info=True)
+                await apply_protection_punishment(m.bot, chat_id, uid)
                 await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة منع التكرار", "تم حذف رسالة بسبب الإرسال المتكرر.")
                 return
         if (
-            cfg and cfg[1] and contains_link(text, m.entities or m.caption_entities)
+            protection_enabled and cfg and cfg[1] and contains_link(text, m.entities or m.caption_entities)
             and not await has_bot_role(chat_id, uid)
             and not await can_manage_group(m.bot, chat_id, uid)
         ):
@@ -1405,6 +1741,7 @@ async def text_handler(m: Message):
                     await m.delete()
                 except TelegramAPIError:
                     logger.debug("Could not delete link message %s", m.message_id, exc_info=True)
+                await apply_protection_punishment(m.bot, chat_id, uid)
                 await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة نشر روابط", "تم حذف رسالة تحتوي رابطاً ممنوعاً.")
                 return
         reaction_rows = await _word_reactions_for_chat(chat_id)
@@ -1417,6 +1754,9 @@ async def text_handler(m: Message):
     if text == ".قفل امر" or text.startswith(".قفل امر "):
         if not m.from_user or await power(m.bot, chat_id, uid) < BASIC_POWER:
             await m.reply("قفل الأوامر متاح لمالك المجموعة والأساسي وما فوق.")
+            return
+        if text == ".قفل امر":
+            await _send_command_menu(m, uid, "lock")
             return
         command_name = after(text, ".قفل امر").strip().lstrip(".").strip()
         if not command_name or len(command_name) > 80:
@@ -1434,6 +1774,9 @@ async def text_handler(m: Message):
     if text == ".فتح امر" or text.startswith(".فتح امر "):
         if not m.from_user or await power(m.bot, chat_id, uid) < BASIC_POWER:
             await m.reply("فتح الأوامر متاح لمالك المجموعة والأساسي وما فوق.")
+            return
+        if text == ".فتح امر":
+            await _send_command_menu(m, uid, "unlock")
             return
         command_name = after(text, ".فتح امر").strip().lstrip(".").strip()
         if not command_name:
@@ -1479,6 +1822,9 @@ async def text_handler(m: Message):
         return
 
     if text.startswith((".رفع ", ".تنزيل ")):
+        if not await is_feature_enabled(chat_id, "role_promotion"):
+            await m.reply("ميزة رفع/تنزيل الرتب متوقفة لهذه المجموعة.")
+            return
         if not await require_admin(m):
             return
         target = await target_reply(m)
@@ -1562,6 +1908,9 @@ async def text_handler(m: Message):
                ".مسح":"delete", ".تثبيت":"pin"}
     for prefix, action in actions.items():
         if text == prefix or text.startswith(prefix+" "):
+            if action == "kick" and not await is_feature_enabled(chat_id, "kick_commands"):
+                await m.reply("أوامر الطرد متوقفة لهذه المجموعة.")
+                return
             if not await require_moderator(m):
                 return
             target = await target_reply(m)
@@ -1733,6 +2082,10 @@ async def text_handler(m: Message):
         await m.reply("تم حذف الرد إن كان موجوداً.")
         return
     if not text.startswith("."):
+        if not await is_feature_enabled(chat_id, "responses_enabled"):
+            return
+        if not await is_feature_enabled(chat_id, "group_replies"):
+            return
         markdown_row = await one(
             "SELECT answer FROM markdown_replies WHERE chat_id=? AND keyword=?",
             (chat_id, text.casefold()),
