@@ -386,7 +386,7 @@ async def help_command(m: Message):
         "<b>الصوتيات:</b> الصوتيات ، اضف صوت الاسم ثم أرسل الملف، مسح صوت الاسم، مسح الصوتيات (للمالك الأساسي وما فوق)\n"
         "<b>التسلية:</b> رتب التسلية ، تفعيل رتب التسلية ، تعطيل رتب التسلية\n"
         "<b>الرسائل الخاصة:</b> أرسل خاص @username أو الآيدي ثم نص الرسالة (للمدير وما فوق)\n"
-        "<b>الذكاء:</b> سؤال+ اكتب سؤالك وواصل الاستفسار في نفس المحادثة لمدة 7 أيام ، تشغيل الذكاء ، ايقاف الذكاء (للمالك وما فوق)\n"
+        "<b>الذكاء:</b> سؤال+ اكتب سؤالك وواصل الاستفسار في نفس المحادثة لمدة 7 أيام (منفصل عن الردود العامة). الردود العامة الذكية: تفعيل/تعطيل الردود العامة؛ عند تشغيلها يرد زينا على الكلام العادي في المجموعة بحد أقصى سطرين. تشغيل الذكاء / ايقاف الذكاء يتحكم بميزات الذكاء (للمالك وما فوق).\n"
         "<b>أوامر إضافية:</b> قفل امر ثم اختر الرتبة من الأزرار، ضع تفاعل الكلمة (لصاحب المجموعة والمطورين)، تفعيل/تعطيل الايدي بالصورة، تفعيل/تعطيل التشويش، والاختصارات. كل رسالة فيها بوت تتفاعل ❤️.\n\n"
         "ملاحظة: الموسيقى داخل المكالمات تحتاج مكوّناً صوتياً منفصلاً، وليست مفعّلة في نسخة Bot API الحالية.",
         reply_markup=command_menu_keyboard(),
@@ -2082,57 +2082,63 @@ async def text_handler(m: Message):
         await m.reply("تم حذف الرد إن كان موجوداً.")
         return
     if not text.startswith("."):
-        if not await is_feature_enabled(chat_id, "responses_enabled"):
-            return
         if not await is_feature_enabled(chat_id, "group_replies"):
             return
-        markdown_row = await one(
-            "SELECT answer FROM markdown_replies WHERE chat_id=? AND keyword=?",
-            (chat_id, text.casefold()),
-        )
-        if markdown_row:
-            rendered = await render_reply_template(m.bot, chat_id, m.from_user, markdown_row[0], markdown=True)
-            await m.reply(rendered)
-            return
-        row = await one(
-            "SELECT answer,content_type,media_file_id,caption FROM filters WHERE chat_id=? AND keyword=?",
-            (chat_id, text.lower()),
-        )
-        if row:
-            await _send_filter_response(m, row)
-            return
-        special_rows = await all_rows(
-            "SELECT keyword,answer,responses_per_trigger FROM special_replies "
-            "WHERE chat_id=? ORDER BY LENGTH(keyword) DESC",
-            (chat_id,),
-        )
-        lowered = text.casefold()
-        for keyword, answer, response_count in special_rows:
-            if keyword and keyword.casefold() in lowered:
-                try:
-                    payload = json.loads(answer)
-                except (TypeError, ValueError):
-                    payload = None
-                if isinstance(payload, dict) and isinstance(payload.get("__zeena_special_v1"), list):
-                    items = payload["__zeena_special_v1"]
-                else:
-                    items = [{"content_type": "text", "answer": answer, "media_file_id": None, "caption": ""}]
-                if not items:
-                    return
-                count = max(1, min(int(response_count or 1), len(items)))
-                selected = random.sample(items, count)
-                for item in selected:
-                    if item.get("content_type") == "text":
-                        rendered = await render_reply_template(
-                            m.bot, chat_id, m.from_user, item.get("answer", "")
-                        )
-                        await m.reply(rendered)
-                    else:
-                        await _send_filter_response(m, (
-                            item.get("answer", ""), item.get("content_type"),
-                            item.get("media_file_id"), item.get("caption", ""),
-                        ))
+        if await is_feature_enabled(chat_id, "responses_enabled"):
+            markdown_row = await one(
+                "SELECT answer FROM markdown_replies WHERE chat_id=? AND keyword=?",
+                (chat_id, text.casefold()),
+            )
+            if markdown_row:
+                rendered = await render_reply_template(
+                    m.bot, chat_id, m.from_user, markdown_row[0], markdown=True
+                )
+                await m.reply(rendered)
                 return
+            row = await one(
+                "SELECT answer,content_type,media_file_id,caption FROM filters WHERE chat_id=? AND keyword=?",
+                (chat_id, text.lower()),
+            )
+            if row:
+                await _send_filter_response(m, row)
+                return
+            special_rows = await all_rows(
+                "SELECT keyword,answer,responses_per_trigger FROM special_replies "
+                "WHERE chat_id=? ORDER BY LENGTH(keyword) DESC",
+                (chat_id,),
+            )
+            lowered = text.casefold()
+            for keyword, answer, response_count in special_rows:
+                if keyword and keyword.casefold() in lowered:
+                    try:
+                        payload = json.loads(answer)
+                    except (TypeError, ValueError):
+                        payload = None
+                    if isinstance(payload, dict) and isinstance(payload.get("__zeena_special_v1"), list):
+                        items = payload["__zeena_special_v1"]
+                    else:
+                        items = [{"content_type": "text", "answer": answer, "media_file_id": None, "caption": ""}]
+                    if not items:
+                        return
+                    count = max(1, min(int(response_count or 1), len(items)))
+                    selected = random.sample(items, count)
+                    for item in selected:
+                        if item.get("content_type") == "text":
+                            rendered = await render_reply_template(
+                                m.bot, chat_id, m.from_user, item.get("answer", "")
+                            )
+                            await m.reply(rendered)
+                        else:
+                            await _send_filter_response(m, (
+                                item.get("answer", ""), item.get("content_type"),
+                                item.get("media_file_id"), item.get("caption", ""),
+                            ))
+                    return
+
+        if m.chat.type in {"group", "supergroup"}:
+            from zina.extra import answer_general_ai
+
+            await answer_general_ai(m, text)
 
 @router.my_chat_member()
 async def bot_added(event: ChatMemberUpdated, bot: Bot):

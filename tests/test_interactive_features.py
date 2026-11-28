@@ -158,6 +158,35 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("القناة).\n<b>القوانين والردود:", text)
         self.assertIn("خصم نقاط\n<b>الألعاب:", text)
 
+    async def test_whisper_uses_same_configured_groq_client_as_general_ai(self):
+        from zina import extra
+
+        self.assertIs(whispers._AI, extra._ai)
+        self.assertEqual(whispers._AI_MODEL, extra._ai_model)
+
+    async def test_random_whisper_reports_missing_ai_configuration_instead_of_silently_failing(self):
+        message = self.message("اهمسلي")
+        with (
+            patch.object(whispers, "_AI", None),
+            patch.object(whispers, "_whispers_enabled", new=AsyncMock(return_value=True)),
+        ):
+            await whispers.send_random_whisper(message)
+        message.answer.assert_awaited_once()
+        self.assertIn("GROQ_API_KEY", message.answer.await_args.args[0])
+        message.reply.assert_not_awaited()
+
+    async def test_random_whisper_respects_ai_toggle_before_using_rate_limit(self):
+        message = self.message("اهمسلي")
+        with (
+            patch.object(whispers, "_AI", object()),
+            patch.object(whispers, "_whispers_enabled", new=AsyncMock(return_value=True)),
+            patch.object(whispers, "_ai_enabled_for_whispers", new=AsyncMock(return_value=False)),
+            patch.object(whispers, "_rate_allowed", new=AsyncMock()) as rate_allowed,
+        ):
+            await whispers.send_random_whisper(message)
+        self.assertIn("متوقف", message.answer.await_args.args[0])
+        rate_allowed.assert_not_awaited()
+
     async def test_random_whisper_is_ai_generated_and_hidden_in_a_requester_only_alert(self):
         ai = SimpleNamespace(
             chat=SimpleNamespace(

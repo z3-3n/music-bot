@@ -206,6 +206,122 @@ class AICompanionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual({(row[0], row[1]) for row in rows}, {(-100500, 11), (-100500, 22)})
 
+    async def test_general_group_replies_use_two_line_limit_and_separate_memory(self):
+        from zina.extra import answer_general_ai
+
+        long_answer = "هذا رد طويل باللهجة الصنعانية. " * 18
+        create = AsyncMock(return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=long_answer))]
+        ))
+        fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        message = self.message("كيف سويت الشغل؟", 31)
+        with (
+            patch("zina.extra._ai", fake_ai),
+            patch("zina.extra._ai_is_enabled", new=AsyncMock(return_value=True)),
+            patch("zina.extra.is_feature_enabled", new=AsyncMock(return_value=True)),
+        ):
+            await answer_general_ai(message, message.text)
+
+        create.assert_awaited_once()
+        self.assertIn("سطرين كحد أقصى", create.await_args.kwargs["messages"][0]["content"])
+        reply = message.reply.await_args.args[0]
+        self.assertLessEqual(len(reply.splitlines()), 2)
+        self.assertIn("كيف سويت الشغل؟", create.await_args.kwargs["messages"][-1]["content"])
+        self.assertEqual(
+            await db_module.one("SELECT COUNT(*) FROM ai_chat_messages WHERE chat_id=-100500 AND user_id=31"),
+            (2,),
+        )
+        self.assertEqual(await db_module.one("SELECT COUNT(*) FROM ai_messages"), (0,))
+
+    async def test_disabling_group_replies_suppresses_ai_but_does_not_touch_question_memory(self):
+        from zina.extra import ai_companion_reply, answer_general_ai
+
+        create = AsyncMock()
+        fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        message = self.message("كيف حالك؟", 32)
+        with (
+            patch("zina.extra._ai", fake_ai),
+            patch("zina.extra._ai_is_enabled", new=AsyncMock(return_value=True)),
+            patch("zina.extra.is_feature_enabled", new=AsyncMock(return_value=False)),
+        ):
+            await answer_general_ai(message, message.text)
+            self.assertFalse(message.reply.await_count)
+            companion = self.message("يا زينا كيفك؟", 32)
+            await ai_companion_reply(companion)
+
+        create.assert_not_awaited()
+        companion.reply.assert_not_awaited()
+
+    async def test_text_handler_routes_unmatched_group_text_to_general_ai(self):
+        from zina import handlers
+
+        message = SimpleNamespace(
+            text="كيف حالك؟",
+            caption=None,
+            entities=[],
+            caption_entities=[],
+            chat=SimpleNamespace(id=-100500, type="supergroup", title="اختبار"),
+            from_user=SimpleNamespace(id=40, is_bot=False, full_name="عضو"),
+            bot=SimpleNamespace(),
+            message_id=123,
+            reply=AsyncMock(),
+            delete=AsyncMock(),
+        )
+        with (
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(return_value=None)),
+            patch("zina.handlers.protection_is_enabled", new=AsyncMock(return_value=False)),
+            patch("zina.handlers._word_reactions_for_chat", new=AsyncMock(return_value=[])),
+            patch("zina.handlers._apply_message_reaction", new=AsyncMock()),
+            patch("zina.handlers.record_message_activity", new=AsyncMock()),
+            patch("zina.handlers.is_feature_enabled", new=AsyncMock(return_value=True)),
+            patch("zina.extra.answer_general_ai", new=AsyncMock()) as general_ai,
+        ):
+            await handlers.text_handler(message)
+        general_ai.assert_awaited_once_with(message, "كيف حالك؟")
+
+    async def test_text_handler_stops_general_ai_when_general_replies_are_disabled(self):
+        from zina import handlers
+
+        message = SimpleNamespace(
+            text="كلام عادي",
+            caption=None,
+            entities=[],
+            caption_entities=[],
+            chat=SimpleNamespace(id=-100500, type="supergroup", title="اختبار"),
+            from_user=SimpleNamespace(id=41, is_bot=False, full_name="عضو"),
+            bot=SimpleNamespace(),
+            message_id=124,
+            reply=AsyncMock(),
+            delete=AsyncMock(),
+        )
+        async def feature_enabled(_chat_id, feature):
+            return feature != "group_replies"
+
+        with (
+            patch("zina.handlers.ensure_group", new=AsyncMock()),
+            patch("zina.handlers.one", new=AsyncMock(return_value=None)),
+            patch("zina.handlers.protection_is_enabled", new=AsyncMock(return_value=False)),
+            patch("zina.handlers._word_reactions_for_chat", new=AsyncMock(return_value=[])),
+            patch("zina.handlers._apply_message_reaction", new=AsyncMock()),
+            patch("zina.handlers.record_message_activity", new=AsyncMock()),
+            patch("zina.handlers.is_feature_enabled", new=AsyncMock(side_effect=feature_enabled)),
+            patch("zina.extra.answer_general_ai", new=AsyncMock()) as general_ai,
+        ):
+            await handlers.text_handler(message)
+        general_ai.assert_not_awaited()
+
+    async def test_sual_plus_remains_independent_when_general_replies_are_off(self):
+        from zina.extra import ai_question
+
+        message = self.message("سؤال+كيف أطور موضوعي؟", 42)
+        with (
+            patch("zina.extra.is_feature_enabled", new=AsyncMock(return_value=False)),
+            patch("zina.extra._answer_with_ai", new=AsyncMock()) as answer,
+        ):
+            await ai_question(message)
+        answer.assert_awaited_once_with(message, "كيف أطور موضوعي؟")
+
     async def test_companion_discards_history_older_than_one_day(self):
         from zina.db import execute
         from zina.extra import _companion_history

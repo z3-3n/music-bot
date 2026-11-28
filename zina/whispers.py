@@ -17,8 +17,9 @@ from aiogram.types import (
     MessageEntity,
 )
 
-from zina.ai_quiz import _AI, _AI_MODEL
 from zina.db import all_rows, execute, one
+from zina.extra import _ai as _AI
+from zina.extra import _ai_model as _AI_MODEL
 from zina.member_targets import resolve_member_target
 from zina.roles import ROLE_POWER, power
 
@@ -396,6 +397,12 @@ async def send_random_whisper(message: Message):
         return
     if not await _whispers_enabled(message.chat.id):
         await message.answer("الهمسات معطلة في هذه المجموعة حالياً.")
+        return
+    if not _AI:
+        await message.answer("همسة الذكاء تحتاج ضبط GROQ_API_KEY في إعدادات الاستضافة.")
+        return
+    if not await _ai_enabled_for_whispers(message.chat.id):
+        await message.answer("الذكاء الاصطناعي متوقف في هذه المجموعة؛ شغّله ثم جرّب «اهمسلي».")
         return
     if not await _rate_allowed(message.chat.id, message.from_user.id):
         await message.answer("تمهل شوي، تقدر تطلب همسة ثانية بعد دقيقة.")
