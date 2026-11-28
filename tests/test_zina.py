@@ -1,28 +1,50 @@
 import sqlite3
 import unittest
+from itertools import pairwise
 from types import SimpleNamespace
 
 from zina.command_locks import normalize_command
-from zina.owner_commands import CLEARABLE_LISTS, NORMAL_REPLY_ADD_PATTERN, NORMAL_REPLY_DELETE_PATTERN, PURGE_PATTERN, parse_active_members_limit, parse_purge_default_count
 from zina.community import parse_giveaway_payload
-from zina.polls import parse_quiz_payload, parse_poll_payload
 from zina.db import SCHEMA
 from zina.extra import AI_TOGGLE_PATTERN
-from zina.handlers import contains_link, settings_keyboard, submenu_keyboard
+from zina.handlers import (
+    FEATURE_PANEL_SETTINGS,
+    contains_link,
+    settings_keyboard,
+    submenu_keyboard,
+)
+from zina.owner_commands import (
+    CLEARABLE_LISTS,
+    NORMAL_REPLY_ADD_PATTERN,
+    NORMAL_REPLY_DELETE_PATTERN,
+    PURGE_PATTERN,
+    parse_active_members_limit,
+    parse_purge_default_count,
+)
+from zina.polls import parse_poll_payload, parse_quiz_payload
 from zina.reply_templates import markdown_to_html
-from zina.roles import ROLE_POWER, can_unlock_command, can_change_group_role
+from zina.roles import (
+    ROLE_POWER,
+    can_change_group_role,
+    can_unlock_command,
+    effective_power,
+)
 
 
 class ZinaCoreTests(unittest.TestCase):
     def test_rank_hierarchy(self):
         ranks = ["مطور ثانوي", "مطور", "مالك المجموعة", "اساسي", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
-        for higher, lower in zip(ranks, ranks[1:]):
+        for higher, lower in pairwise(ranks):
             with self.subTest(higher=higher, lower=lower):
                 if (higher, lower) == ("مالك المجموعة", "اساسي"):
                     # Project rule: Basic has the same owner-level power as group owner.
                     self.assertEqual(ROLE_POWER[higher], ROLE_POWER[lower])
                 else:
                     self.assertGreater(ROLE_POWER[higher], ROLE_POWER[lower])
+
+    def test_group_exception_bypasses_group_rank_locks(self):
+        self.assertGreater(effective_power(0, "استثناء"), ROLE_POWER["مطور ثانوي"])
+        self.assertEqual(effective_power(300, "مدير"), ROLE_POWER["مدير"])
 
     def test_original_group_creator_can_assign_and_manage_basic_rank(self):
         self.assertTrue(can_change_group_role(800, 0, "اساسي", True, False))
@@ -59,9 +81,8 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(parse_active_members_limit(".ضع عدد المتفاعلين 1"), 1)
         self.assertEqual(parse_active_members_limit(".ضع عدد المتفاعلين 100"), 100)
         for value in (0, 101, -1):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    parse_active_members_limit(f".ضع عدد المتفاعلين {value}")
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_active_members_limit(f".ضع عدد المتفاعلين {value}")
         with self.assertRaises(ValueError):
             parse_active_members_limit(".ضع عدد المتفاعلين كثير")
 
@@ -70,9 +91,8 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(parse_purge_default_count(".ضع عدد المسح 1"), 1)
         self.assertEqual(parse_purge_default_count(".ضع عدد المسح 100"), 100)
         for value in (0, 101, -1):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    parse_purge_default_count(f".ضع عدد المسح {value}")
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_purge_default_count(f".ضع عدد المسح {value}")
         with self.assertRaises(ValueError):
             parse_purge_default_count(".ضع عدد المسح كثير")
     def test_owner_reply_and_purge_command_patterns(self):
@@ -87,13 +107,15 @@ class ZinaCoreTests(unittest.TestCase):
     def test_command_lock_normalizes_telegram_mentions(self):
         self.assertEqual(normalize_command("/stats@ZeenaBot"), "stats")
         self.assertEqual(normalize_command(".نكتة"), "نكتة")
-        self.assertEqual(normalize_command("  /settings@my_bot extra"), "settings")
+        self.assertEqual(normalize_command("  /settings@my_bot extra words"), "settings extra words")
+        self.assertEqual(normalize_command(".run   --safe"), "run --safe")
         self.assertEqual(normalize_command(""), "")
 
     def test_link_detection_in_text_and_hidden_entities(self):
         self.assertTrue(contains_link("visit https://example.com"))
         self.assertTrue(contains_link("open this", [SimpleNamespace(type="text_link")]))
         self.assertTrue(contains_link("t.me/example"))
+        self.assertTrue(contains_link("telegram.me/example"))
         self.assertFalse(contains_link("رسالة عادية بدون رابط"))
 
     def test_supported_owner_clear_lists_are_scoped(self):
@@ -113,6 +135,9 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertIn("<i>italic</i>", rendered)
         self.assertIn("<code>code</code>", rendered)
         self.assertIn('<a href="https://example.com">site</a>', rendered)
+        linked_query = markdown_to_html("[site](https://example.com?a=1&b=2)")
+        self.assertIn('<a href="https://example.com?a=1&amp;b=2">site</a>', linked_query)
+        self.assertNotIn("&amp;amp;", linked_query)
         self.assertNotIn("<script>", markdown_to_html("<script>alert(1)</script>"))
         self.assertIn("&lt;script&gt;", markdown_to_html("<script>alert(1)</script>"))
 
@@ -139,25 +164,65 @@ class ZinaCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_quiz_payload("سؤال | صحيح")
 
-    def test_settings_toggles_use_single_cyan_orange_action_buttons(self):
+    def test_settings_categories_are_grouped_and_route_to_real_submenus(self):
         keyboard = settings_keyboard((1, 0, 1))
-        labels = [button.text for row in keyboard.inline_keyboard for button in row]
-        self.assertIn("🟠 إيقاف الترحيب", labels)
-        self.assertIn("🩵 تشغيل منع التكرار", labels)
-        self.assertIn("🟠 إيقاف منع الروابط", labels)
-        self.assertFalse(any("🟢" in label or "🔴" in label for label in labels))
-        toggle_rows = [row for row in keyboard.inline_keyboard if any(button.callback_data and button.callback_data.startswith("zina:toggle:") for button in row)]
-        self.assertEqual(len(toggle_rows), 3)
-        self.assertTrue(all(len(row) == 1 for row in toggle_rows))
-        self.assertEqual({row[0].callback_data for row in toggle_rows}, {"zina:toggle:welcome", "zina:toggle:antiflood", "zina:toggle:anti_links"})
+        category_rows = keyboard.inline_keyboard[:7]
+        self.assertTrue(all(len(row) == 2 for row in category_rows))
+        self.assertEqual(
+            {button.callback_data for row in category_rows for button in row},
+            {
+                "zina:0:security", "zina:0:moderation", "zina:0:roles", "zina:0:rules",
+                "zina:0:responses", "zina:0:welcome", "zina:0:links", "zina:0:ai",
+                "zina:0:fun", "zina:0:points", "zina:0:locks", "zina:0:stats",
+                "zina:0:features", "zina:0:alerts",
+            },
+        )
 
-        enabled_ai = submenu_keyboard("ai", (1, 1, 0), ai_enabled=True)
-        disabled_ai = submenu_keyboard("ai", (1, 1, 0), ai_enabled=False)
-        enabled_labels = [button.text for row in enabled_ai.inline_keyboard for button in row]
-        disabled_labels = [button.text for row in disabled_ai.inline_keyboard for button in row]
-        self.assertIn("🟠 إيقاف الذكاء الاصطناعي", enabled_labels)
-        self.assertIn("🩵 تشغيل الذكاء الاصطناعي", disabled_labels)
-        self.assertEqual(sum(label.startswith(("🟠 إيقاف", "🩵 تشغيل")) and "الذكاء الاصطناعي" in label for label in enabled_labels), 1)
+    def test_root_settings_remove_duplicate_quick_switch_rows(self):
+        keyboard = settings_keyboard((1, 0, 1), owner_id=55)
+        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        self.assertFalse(any(":toggle:" in callback for callback in callbacks))
+        self.assertEqual(len(keyboard.inline_keyboard), 8)
+
+        enabled = submenu_keyboard("welcome", (1, 1, 0), owner_id=55)
+        disabled = submenu_keyboard("welcome", (0, 1, 0), owner_id=55)
+        self.assertIn("🟢 الترحيب مفعّل", enabled.inline_keyboard[0][0].text)
+        self.assertIn("🔴 الترحيب متوقف", disabled.inline_keyboard[0][0].text)
+
+    def test_ai_submenu_shows_state_with_clear_green_and_red_labels(self):
+        enabled = submenu_keyboard("ai", (1, 1, 0), ai_enabled=True, owner_id=55)
+        disabled = submenu_keyboard("ai", (1, 1, 0), ai_enabled=False, owner_id=55)
+        enabled_labels = [button.text for row in enabled.inline_keyboard for button in row]
+        disabled_labels = [button.text for row in disabled.inline_keyboard for button in row]
+        self.assertIn("✅ الذكاء يعمل", enabled_labels)
+        self.assertIn("⛔ إيقاف الذكاء", enabled_labels)
+        self.assertIn("▶️ تشغيل الذكاء", disabled_labels)
+        self.assertIn("✅ الذكاء متوقف", disabled_labels)
+
+    def test_feature_settings_submenu_lists_every_group_toggle_with_correct_state(self):
+        feature_state = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
+        feature_state["member_replies"] = True
+        keyboard = submenu_keyboard("features", (1, 0, 0), feature_state=feature_state, owner_id=55)
+        buttons = [button for row in keyboard.inline_keyboard for button in row]
+        callbacks = {button.callback_data for button in buttons if button.callback_data}
+        self.assertTrue({
+            callback
+            for key, _label, _default in FEATURE_PANEL_SETTINGS
+            for callback in (f"zina:55:feature_set:{key}:0", f"zina:55:feature_set:{key}:1")
+        }.issubset(callbacks))
+        labels = [button.text for button in buttons]
+        self.assertIn("🟢 مفعّل ردود الأعضاء", labels)
+        self.assertIn("✅ تفعيل التشويش التلقائي", labels)
+        self.assertIn("⛔ تعطيل الهمس", labels)
+
+    def test_owner_alerts_submenu_shows_current_state(self):
+        enabled = submenu_keyboard("alerts", (1, 1, 0), alert_enabled=True)
+        disabled = submenu_keyboard("alerts", (1, 1, 0), alert_enabled=False)
+        enabled_labels = [button.text for row in enabled.inline_keyboard for button in row]
+        disabled_labels = [button.text for row in disabled.inline_keyboard for button in row]
+        self.assertIn("🟢 تنبيهات المالك مفعّلة · تبديل", enabled_labels)
+        self.assertIn("🔴 تنبيهات المالك متوقفة · تبديل", disabled_labels)
+
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")
         try:
@@ -170,10 +235,11 @@ class ZinaCoreTests(unittest.TestCase):
             }
             for table in (
                 "groups_cfg", "roles", "warns", "filters", "points", "stats",
-                "audit", "votes", "poll_registry", "command_locks", "ai_settings",
+                "audit", "votes", "poll_registry", "command_locks", "content_locks", "mute_permission_snapshots", "ai_settings",
                 "giveaways", "giveaway_entries", "command_aliases", "word_reactions",
                 "special_replies", "markdown_replies", "audios", "feature_settings",
-                "points_ledger", "game_sessions", "ai_messages", "member_replies", "xo_games",
+                "points_ledger", "game_sessions", "ai_messages", "member_replies",
+                "member_reply_settings", "user_group_directory", "whispers", "xo_games",
             ):
                 self.assertIn(table, tables)
             poll_columns = {
@@ -183,6 +249,10 @@ class ZinaCoreTests(unittest.TestCase):
                 "poll_id", "chat_id", "message_id", "question", "options_json",
                 "poll_type", "correct_option_id", "created_by",
             }.issubset(poll_columns))
+            directory_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(user_group_directory)")
+            }
+            self.assertTrue({"chat_id", "user_id", "username", "display_name"}.issubset(directory_columns))
             vote_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(votes)")
             }

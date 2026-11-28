@@ -7,6 +7,7 @@ from aiogram.types import Message
 
 from zina.config import DB_PATH, OWNER_IDS
 from zina.db import all_rows, one
+from zina.member_names import linked_member_names
 
 router = Router(name="developers")
 
@@ -49,11 +50,9 @@ def developer_power(user_id: int, role: str | None = None) -> int:
 
 
 def can_manage_dev_role(actor_power: int, target_power: int, new_role: str | None = None) -> bool:
-    if actor_power <= target_power:
-        return False
-    if new_role is not None and actor_power <= DEV_ROLE_POWER.get(new_role, 10**9):
-        return False
-    return True
+    return actor_power > target_power and (
+        new_role is None or actor_power > DEV_ROLE_POWER.get(new_role, 10**9)
+    )
 
 
 async def get_developer_role(user_id: int):
@@ -75,9 +74,7 @@ async def _private_only(message: Message) -> bool:
     if message.chat.type != "private":
         await message.reply("🔐 أوامر المطورين تعمل في الخاص مع زينا فقط.")
         return False
-    if not message.from_user:
-        return False
-    return True
+    return bool(message.from_user)
 
 
 async def _require_developer(message: Message) -> bool:
@@ -130,16 +127,19 @@ async def developer_list(message: Message):
         return
     lines = ["👥 <b>فريق تطوير ZEENA</b>"]
     root_ids = sorted(OWNER_IDS)
-    for user_id in root_ids:
-        lines.append(f"• <code>{user_id}</code> — منشئ أساسي (من إعدادات التشغيل)")
     rows = await all_rows(
         "SELECT user_id,role,assigned_at FROM developer_team"
     )
     rows.sort(key=lambda row: (DEV_ROLE_POWER.get(row[1], 0), row[0]), reverse=True)
+    names = await linked_member_names(
+        root_ids + [user_id for user_id, _role, _assigned_at in rows]
+    )
+    for user_id in root_ids:
+        lines.append(f"• {names[user_id]} — منشئ أساسي (من إعدادات التشغيل)")
     for user_id, role, _assigned_at in rows:
         if user_id in OWNER_IDS:
             continue
-        lines.append(f"• <code>{user_id}</code> — {html.escape(role)}")
+        lines.append(f"• {names[user_id]} — {html.escape(role)}")
     if not root_ids and not rows:
         lines.append("لا يوجد أعضاء مسجلون في فريق المطورين.")
     await message.answer("\n".join(lines[:100]))
@@ -289,5 +289,5 @@ async def developer_health(message: Message):
     try:
         await one("SELECT 1")
         await message.answer("✅ قاعدة البيانات متصلة.\nℹ️ هذا فحص قاعدة البيانات فقط، ولا يعني أن البوت منشور أو يعمل على الاستضافة.")
-    except Exception as error:
+    except aiosqlite.Error as error:
         await message.answer(f"❌ تعذر الوصول إلى قاعدة البيانات: <code>{html.escape(type(error).__name__)}</code>")

@@ -1,8 +1,24 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
-from zina.contests import (map_numeric_answer, normalize_question,
-                           can_start_contest_power, can_stop_contest,
-                           _session_keyboard, can_transition_contest, CONTEST_START_PATTERN)
+from zina import contests, db
+from zina.contests import (
+    CONTEST_START_PATTERN,
+    _parse_option_lines,
+    _session_keyboard,
+    answer_option_labels,
+    can_create_contest_power,
+    can_start_contest_power,
+    can_stop_contest,
+    can_transition_contest,
+    map_numeric_answer,
+    normalize_question,
+    randomized_option_order,
+)
 from zina.roles import ROLE_POWER
 
 
@@ -14,6 +30,20 @@ class ContestAnswerMappingTests(unittest.TestCase):
         self.assertEqual(map_numeric_answer(3, order), 3)
         self.assertEqual(map_numeric_answer(4, order), 1)
 
+    def test_correct_answer_position_changes_on_adjacent_questions(self):
+        for correct_index in range(4):
+            for previous_position in range(4):
+                with self.subTest(correct_index=correct_index, previous_position=previous_position):
+                    for _ in range(25):
+                        order = randomized_option_order(correct_index, previous_position)
+                        self.assertEqual(set(order), set(range(4)))
+                        self.assertNotEqual(order.index(correct_index), previous_position)
+
+    def test_numeric_answer_modes_render_numbers_not_letters(self):
+        self.assertEqual(answer_option_labels("number"), ("١", "٢", "٣", "٤"))
+        self.assertEqual(answer_option_labels("number_en"), ("1", "2", "3", "4"))
+        self.assertEqual(answer_option_labels("buttons"), ("أ", "ب", "ج", "د"))
+
     def test_invalid_number_is_rejected(self):
         order = [2, 0, 3, 1]
         self.assertIsNone(map_numeric_answer(0, order))
@@ -22,6 +52,12 @@ class ContestAnswerMappingTests(unittest.TestCase):
     def test_invalid_order_is_rejected(self):
         self.assertIsNone(map_numeric_answer(1, [0, 1, 2]))
         self.assertIsNone(map_numeric_answer(1, [0, 1, 2, 4]))
+
+    def test_manual_options_accept_numbered_newlines_without_pipe(self):
+        self.assertEqual(
+            _parse_option_lines("1. صنعاء\n2. عدن\n3. تعز\n4. إب"),
+            ["صنعاء", "عدن", "تعز", "إب"],
+        )
 
     def test_question_normalization_ignores_case_and_spacing(self):
         self.assertEqual(normalize_question("  كم   عدد الكواكب؟ "), normalize_question("كم عدد الكواكب؟"))
@@ -60,12 +96,18 @@ class ContestStateTransitionTests(unittest.TestCase):
         self.assertFalse(can_transition_contest("finished", "finish"))
 
     def test_private_contest_deep_link_pattern_matches_start_payload(self):
-        self.assertRegex("/start contest_manual_-100123", CONTEST_START_PATTERN)
-        self.assertRegex("/start contest_ai_-100123", CONTEST_START_PATTERN)
+        self.assertRegex("/start contest_manual_-100123_55", CONTEST_START_PATTERN)
+        self.assertRegex("/start contest_ai_-100123_55", CONTEST_START_PATTERN)
         self.assertNotRegex("/start help", CONTEST_START_PATTERN)
 
 
 class ContestPermissionTests(unittest.TestCase):
+    def test_manual_and_ai_creation_use_distinct_minimum_ranks(self):
+        self.assertFalse(can_create_contest_power(ROLE_POWER["مميز"], "manual"))
+        self.assertTrue(can_create_contest_power(ROLE_POWER["مالك اساسي"], "manual"))
+        self.assertFalse(can_create_contest_power(ROLE_POWER["مميز"], "ai"))
+        self.assertTrue(can_create_contest_power(ROLE_POWER["مالك اساسي"], "ai"))
+
     def test_start_requires_basic_owner_or_higher(self):
         self.assertFalse(can_start_contest_power(ROLE_POWER["مالك"]))
         self.assertTrue(can_start_contest_power(ROLE_POWER["مالك اساسي"]))
@@ -76,6 +118,273 @@ class ContestPermissionTests(unittest.TestCase):
         self.assertTrue(can_stop_contest(True, False, False))
         self.assertTrue(can_stop_contest(False, True, False))
         self.assertTrue(can_stop_contest(False, False, True))
+
+
+class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_patch = patch.object(db, "DB_PATH", str(Path(self.tmp.name) / "contest.sqlite3"))
+        self.db_patch.start()
+        await contests.init_contests_db()
+        await db.execute(
+            "CREATE TABLE roles(chat_id INTEGER,user_id INTEGER,role TEXT,PRIMARY KEY(chat_id,user_id))"
+        )
+
+    async def asyncTearDown(self):
+        self.db_patch.stop()
+        self.tmp.cleanup()
+
+    async def test_contest_final_standings_link_each_player_name(self):
+        from zina.contests import _finish_contest_locked
+
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode) VALUES(-100123,55,'manual')"
+        )
+        session = await db.execute(
+            "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status,current_no,question_message_id) "
+            "VALUES(?,?,?,'active',1,777)",
+            (draft.lastrowid, -100123, 55),
+        )
+        await db.execute(
+            "INSERT INTO contest_scores(session_id,user_id,display_name,rank_label,points) "
+            "VALUES(?,77,'Winner Name','عضو',5)",
+            (session.lastrowid,),
+        )
+        bot = SimpleNamespace(edit_message_text=AsyncMock())
+
+        self.assertTrue(await _finish_contest_locked(bot, session.lastrowid))
+        text = bot.edit_message_text.await_args.args[2]
+        self.assertIn('<a href="tg://user?id=77">Winner Name</a>', text)
+
+    async def test_live_contest_management_buttons_are_restricted_to_creator(self):
+        from zina.contests import _is_contest_starter
+
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode) VALUES(-100123,55,'manual')"
+        )
+        session = await db.execute(
+            "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status) "
+            "VALUES(?,?,?,'active')",
+            (draft.lastrowid, -100123, 55),
+        )
+        self.assertTrue(await _is_contest_starter(session.lastrowid, 55))
+        self.assertFalse(await _is_contest_starter(session.lastrowid, 99))
+
+    async def test_insert_ids_come_from_the_insert_connection(self):
+        inserted = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode) VALUES(?,?,?)",
+            (-100123, 55, "manual"),
+        )
+        self.assertGreater(inserted.lastrowid, 0)
+        self.assertEqual(
+            (await db.one("SELECT id FROM contest_drafts WHERE chat_id=?", (-100123,)))[0],
+            inserted.lastrowid,
+        )
+
+    async def test_attempts_are_unique_per_user_question_and_scores_keep_rank(self):
+        await db.execute("INSERT INTO contest_scores(session_id,user_id,rank_label,points) VALUES(1,2,'مالك',3)")
+        await db.execute("INSERT INTO contest_attempts VALUES(1,1,2,0,10)")
+        duplicate = await db.execute("INSERT OR IGNORE INTO contest_attempts VALUES(1,1,2,1,11)")
+        self.assertEqual(duplicate.rowcount, 0)
+        self.assertEqual(
+            await db.one("SELECT selected_index FROM contest_attempts WHERE session_id=1 AND question_no=1 AND user_id=2"),
+            (0,),
+        )
+        self.assertEqual(await db.one("SELECT rank_label,points FROM contest_scores WHERE session_id=1 AND user_id=2"),
+                         ("مالك", 3))
+
+    async def test_manual_wizard_saves_four_questions_in_order(self):
+        inserted = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,answer_mode,state) "
+            "VALUES(-100123,55,'manual','buttons','question')"
+        )
+        draft_id = inserted.lastrowid
+        bot = SimpleNamespace()
+
+        def wizard_message(text):
+            return SimpleNamespace(
+                chat=SimpleNamespace(type="private"),
+                from_user=SimpleNamespace(id=55, is_bot=False),
+                text=text, bot=bot, answer=AsyncMock(),
+            )
+
+        callback_index = 0
+
+        def query(data):
+            nonlocal callback_index
+            callback_index += 1
+            return SimpleNamespace(
+                id=f"manual-callback-{callback_index}", data=data, from_user=SimpleNamespace(id=55), bot=bot,
+                answer=AsyncMock(),
+                message=SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock()),
+            )
+
+        for number in range(1, 5):
+            if number > 1:
+                await contests.contest_callbacks(query(f"ct:add:{draft_id}"))
+            await contests.private_contest_wizard(wizard_message(f"سؤال يدوي رقم {number}"))
+            options = "1. صنعاء\n2. عدن\n3. تعز\n4. إب" if number == 1 else (
+                f"1. خيار {number} أ\n2. خيار {number} ب\n3. خيار {number} ج\n4. خيار {number} د"
+            )
+            await contests.private_contest_wizard(wizard_message(options))
+            await contests.contest_callbacks(query(f"ct:correct:{(number - 1) % 4}:{draft_id}"))
+
+        rows = await db.all_rows(
+            "SELECT question_no,question FROM contest_questions WHERE draft_id=? ORDER BY question_no",
+            (draft_id,),
+        )
+        self.assertEqual(rows, [(n, f"سؤال يدوي رقم {n}") for n in range(1, 5)])
+
+    async def test_manual_duplicate_is_blocked_across_recent_group_contests(self):
+        old = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,state) VALUES(-100123,7,'manual','ready')"
+        )
+        await db.execute(
+            "INSERT INTO contest_questions(draft_id,question_no,question,options_json,correct_index) "
+            "VALUES(?,1,?,'[]',0)",
+            (old.lastrowid, "ما عاصمة اليمن؟"),
+        )
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,answer_mode,state) "
+            "VALUES(-100123,55,'manual','buttons','question')"
+        )
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=55, is_bot=False),
+            text="ما عاصمة اليمن؟", bot=SimpleNamespace(), answer=AsyncMock(),
+        )
+        await contests.private_contest_wizard(message)
+        self.assertEqual(await db.one("SELECT state FROM contest_drafts WHERE id=?", (draft.lastrowid,)), ("question",))
+        message.answer.assert_awaited_once()
+        self.assertIn("آخر 1500 سؤال يدوي", message.answer.await_args.args[0])
+
+    async def test_manual_question_can_repeat_only_after_1500_newer_questions(self):
+        history = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,state) VALUES(-100123,7,'manual','ready')"
+        )
+        await db.execute(
+            "INSERT INTO contest_questions(draft_id,question_no,question,options_json,correct_index) "
+            "VALUES(?,1,'سؤال قديم؟','[]',0)", (history.lastrowid,),
+        )
+        import sqlite3
+        connection = sqlite3.connect(db.DB_PATH)
+        connection.executemany(
+            "INSERT INTO contest_questions(draft_id,question_no,question,options_json,correct_index) VALUES(?,? ,?,'[]',0)",
+            [(history.lastrowid, n, f"سؤال مختلف رقم {n}") for n in range(2, 1502)],
+        )
+        connection.commit()
+        connection.close()
+
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,answer_mode,state) "
+            "VALUES(-100123,55,'manual','buttons','question')"
+        )
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=55, is_bot=False),
+            text="سؤال قديم", bot=SimpleNamespace(), answer=AsyncMock(),
+        )
+        await contests.private_contest_wizard(message)
+        self.assertEqual(await db.one("SELECT state FROM contest_drafts WHERE id=?", (draft.lastrowid,)), ("options",))
+        message.answer.assert_awaited_once()
+
+    async def test_four_saved_questions_publish_in_order_and_remove_previous_message(self):
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,answer_mode,state) "
+            "VALUES(-100123,55,'manual','number','launched')"
+        )
+        draft_id = draft.lastrowid
+        for number in range(1, 5):
+            await db.execute(
+                "INSERT INTO contest_questions(draft_id,question_no,question,options_json,correct_index) "
+                "VALUES(?,?,?,?,0)",
+                (draft_id, number, f"سؤال {number}", json.dumps([f"إجابة {number}-{i}" for i in range(4)], ensure_ascii=False)),
+            )
+        session = await db.execute(
+            "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status,intro_message_id) "
+            "VALUES(?,-100123,55,'active',999)", (draft_id,)
+        )
+        sent_ids = iter((1001, 1002, 1003, 1004))
+        bot = SimpleNamespace(
+            send_message=AsyncMock(side_effect=lambda *args, **kwargs: SimpleNamespace(message_id=next(sent_ids))),
+            delete_message=AsyncMock(),
+            unpin_chat_message=AsyncMock(),
+        )
+        published = []
+        for expected in range(1, 5):
+            self.assertTrue(await contests._publish_next(bot, session.lastrowid))
+            state = await db.one("SELECT current_no,question_message_id FROM contest_sessions WHERE id=?", (session.lastrowid,))
+            self.assertEqual(state, (expected, 1000 + expected))
+            published.append(bot.send_message.await_args.args[1])
+            await db.execute(
+                "UPDATE contest_questions SET sent=2 WHERE draft_id=? AND question_no=?",
+                (draft_id, expected),
+            )
+        self.assertEqual([f"السؤال {n}" in text for n, text in enumerate(published, 1)], [True] * 4)
+        deleted_ids = [call.args[1] for call in bot.delete_message.await_args_list]
+        self.assertEqual(deleted_ids, [999, 1001, 1002, 1003])
+
+    async def test_callback_is_acknowledged_once_and_later_alert_is_visible(self):
+        callback = SimpleNamespace(
+            id="test-callback-fast-ack",
+            answer=AsyncMock(),
+            message=SimpleNamespace(answer=AsyncMock()),
+        )
+        await contests._safe_callback_answer(callback)
+        await contests._safe_callback_answer(callback, "غير مسموح", show_alert=True)
+        callback.answer.assert_awaited_once()
+        callback.message.answer.assert_awaited_once_with("غير مسموح")
+
+    async def test_button_answer_is_acknowledged_before_answer_processing(self):
+        query = SimpleNamespace(
+            id="answer-callback",
+            data="ct:answer:12:3:1",
+            from_user=SimpleNamespace(id=55),
+            answer=AsyncMock(),
+            message=SimpleNamespace(answer=AsyncMock()),
+        )
+
+        async def record_answer(*args):
+            self.assertEqual(args[0], query)
+            query.answer.assert_awaited_once_with(None, show_alert=False)
+
+        with patch.object(contests, "_record_answer", new=AsyncMock(side_effect=record_answer)):
+            await contests.contest_callbacks(query)
+        query.answer.assert_awaited_once()
+
+    async def test_correct_and_incorrect_answers_are_recorded_and_correct_answer_scores(self):
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,answer_mode,state) "
+            "VALUES(-100123,55,'manual','buttons','launched')"
+        )
+        await db.execute(
+            "INSERT INTO contest_questions(draft_id,question_no,question,options_json,correct_index,sent) "
+            "VALUES(?,1,'سؤال',?,2,1)",
+            (draft.lastrowid, json.dumps(["أ", "ب", "ج", "د"], ensure_ascii=False)),
+        )
+        session = await db.execute(
+            "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status,current_no,question_message_id) "
+            "VALUES(?,-100123,55,'active',1,900)", (draft.lastrowid,)
+        )
+        bot = SimpleNamespace(edit_message_text=AsyncMock(), send_message=AsyncMock())
+        wrong_event = SimpleNamespace(
+            from_user=SimpleNamespace(id=66, is_bot=False, full_name="Wrong"), bot=bot,
+        )
+        correct_event = SimpleNamespace(
+            from_user=SimpleNamespace(id=77, is_bot=False, full_name="Winner"), bot=bot,
+        )
+
+        self.assertFalse(await contests._record_answer(wrong_event, session.lastrowid, 1, 0))
+        self.assertTrue(await contests._record_answer(correct_event, session.lastrowid, 1, 2))
+        self.assertEqual(
+            await db.one("SELECT selected_index FROM contest_attempts WHERE user_id=66"), (0,)
+        )
+        self.assertEqual(
+            await db.one("SELECT user_id FROM contest_winners WHERE session_id=?", (session.lastrowid,)),
+            (77,),
+        )
+        self.assertEqual(
+            await db.one("SELECT points FROM contest_scores WHERE session_id=? AND user_id=77", (session.lastrowid,)),
+            (1,),
+        )
 
 
 if __name__ == "__main__":

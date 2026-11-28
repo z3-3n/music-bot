@@ -1,7 +1,8 @@
 import html
 import re
 
-from aiogram import Router, F
+from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 
 router = Router()
@@ -12,7 +13,7 @@ async def _send_bio(message: Message, user):
     try:
         profile = await message.bot.get_chat(user.id)
         bio = getattr(profile, "bio", None)
-    except Exception:
+    except TelegramAPIError:
         bio = None
     name = html.escape(user.full_name)
     if bio:

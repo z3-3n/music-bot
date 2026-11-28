@@ -2,12 +2,13 @@ import html
 import time
 from collections import defaultdict, deque
 
-from aiogram import Router, F
-from aiogram.types import Message
+from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import BaseFilter
+from aiogram.types import Message
 
-from zina.db import execute, one, all_rows
-from zina.roles import power, ROLE_POWER
+from zina.db import all_rows, execute, one
+from zina.roles import ROLE_POWER, power
 
 router = Router()
 
@@ -18,7 +19,7 @@ FUN_RANKS = (
     "دين", "عامة", "المختلف", "أمثلة", "العكس", "حزورة", "معاني",
     "بات", "خمن", "الأسرع", "إيموجي", "أسئلة", "اسألني", "لغز",
     "روليت", "رياضيات", "إنجليزي", "كت تويت", "حروف", "أحكام",
-    "عقاب", "زووم", "كتابة", "كلمات", "ترتيب", "عواصم", "تفكيك", "أعلام", "اسألني",
+    "عقاب", "زووم", "كتابة", "كلمات", "ترتيب", "عواصم", "تفكيك", "أعلام",
 )
 
 
@@ -99,7 +100,14 @@ async def add_audio_start(m: Message):
     await m.reply("أرسل الآن ملف الصوت أو الرسالة الصوتية لحفظها باسم: " + html.escape(name))
 
 
-@router.message(F.audio | F.voice | F.document)
+class PendingAudioFileFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.from_user or message.chat.type == "private":
+            return False
+        return (message.chat.id, message.from_user.id) in _pending_audio
+
+
+@router.message((F.audio | F.voice | F.document), PendingAudioFileFilter())
 async def save_audio_file(m: Message):
     if not m.from_user or m.chat.type == "private":
         return

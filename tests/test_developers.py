@@ -1,6 +1,8 @@
 import sqlite3
 import unittest
+from itertools import pairwise
 
+from zina.db import SCHEMA
 from zina.developers import (
     DEV_ROLE_NAMES,
     DEV_ROLE_POWER,
@@ -8,13 +10,12 @@ from zina.developers import (
     developer_power,
     normalize_dev_role,
 )
-from zina.db import SCHEMA
 
 
 class DeveloperRoleTests(unittest.TestCase):
     def test_all_global_team_roles_are_ordered(self):
         self.assertEqual(len(DEV_ROLE_NAMES), 15)
-        for higher, lower in zip(DEV_ROLE_NAMES, DEV_ROLE_NAMES[1:]):
+        for higher, lower in pairwise(DEV_ROLE_NAMES):
             with self.subTest(higher=higher, lower=lower):
                 self.assertGreater(DEV_ROLE_POWER[higher], DEV_ROLE_POWER[lower])
 
