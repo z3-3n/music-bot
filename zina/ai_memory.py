@@ -7,10 +7,10 @@ from zina.db import execute
 
 WEEK_SECONDS = 7 * 24 * 60 * 60
 MAX_HISTORY_MESSAGES = 30
-CONCISE_MAX_TOKENS = 320
+CONCISE_MAX_TOKENS = 180
 DETAILED_MAX_TOKENS = 900
-MAX_CONCISE_LINES = 4
-CONCISE_LINE_WIDTH = 56
+MAX_CONCISE_LINES = 2
+CONCISE_LINE_WIDTH = 48
 
 _DETAIL_REQUEST_PHRASES = (
     "بالتفصيل", "شرح مفصل", "شرح كامل", "شرح وافي", "شرحا مفصلا", "شرحا كاملا",
@@ -91,7 +91,7 @@ def build_messages(history, first_question, prompt):
         "طلب المستخدم في رسالته الحالية شرحاً مفصلاً؛ أعطه شرحاً وافياً ومنظماً بالقدر اللازم، "
         "ولا تلتزم بحد الأسطر المختصر."
         if requests_detailed_answer(prompt)
-        else "ما لم يطلب المستخدم تفصيلاً صراحةً، أجب بإيجاز شديد في سطرين إلى أربعة أسطر قصيرة، "
+        else "ما لم يطلب المستخدم تفصيلاً صراحةً، أجب بإيجاز شديد في سطرين قصيرين كحد أقصى، "
         "مع المعلومة الأساسية مباشرة ومن دون مقدمات أو تكرار أو توسع غير مطلوب."
     )
     messages = [{

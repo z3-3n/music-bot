@@ -69,45 +69,59 @@ _companion_locks: dict[tuple[int, int], asyncio.Lock] = {}
 
 
 async def _ai_is_enabled(chat_id: int) -> bool:
-    group_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
-    global_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
-    return bool(group_setting[0] if group_setting else (global_setting[0] if global_setting else 1))
+    row = await one(
+        "SELECT enabled FROM ai_settings WHERE chat_id IN (?,0) "
+        "ORDER BY CASE WHEN chat_id=? THEN 0 ELSE 1 END LIMIT 1",
+        (chat_id, chat_id),
+    )
+    return bool(row[0]) if row else True
 
 
 async def _ai_history(chat_id: int, user_id: int):
     cutoff = time.time() - AI_MEMORY_SECONDS
-    await execute(
-        "DELETE FROM ai_messages WHERE chat_id=? AND user_id=? AND created_at<?",
-        (chat_id, user_id, cutoff),
-    )
-    rows = await all_rows(
-        "SELECT role,content FROM ai_messages WHERE chat_id=? AND user_id=? "
-        "AND created_at>=? ORDER BY id DESC LIMIT ?",
-        (chat_id, user_id, cutoff, AI_HISTORY_LIMIT),
-    )
+    async with _connect() as db:
+        await db.execute(
+            "DELETE FROM ai_messages WHERE chat_id=? AND user_id=? AND created_at<?",
+            (chat_id, user_id, cutoff),
+        )
+        await db.commit()
+        cursor = await db.execute(
+            "SELECT role,content FROM ai_messages WHERE chat_id=? AND user_id=? "
+            "AND created_at>=? ORDER BY id DESC LIMIT ?",
+            (chat_id, user_id, cutoff, AI_HISTORY_LIMIT),
+        )
+        rows = await cursor.fetchall()
+        cursor = await db.execute(
+            "SELECT content FROM ai_messages WHERE chat_id=? AND user_id=? "
+            "AND role='user' AND created_at>=? ORDER BY id ASC LIMIT 1",
+            (chat_id, user_id, cutoff),
+        )
+        first = await cursor.fetchone()
     history = [{"role": role, "content": content} for role, content in reversed(rows)]
-    first = await one(
-        "SELECT content FROM ai_messages WHERE chat_id=? AND user_id=? "
-        "AND role='user' AND created_at>=? ORDER BY id ASC LIMIT 1",
-        (chat_id, user_id, cutoff),
-    )
     return history, (first[0] if first else None)
 
 
 async def _save_ai_turn(chat_id: int, user_id: int, prompt: str, answer: str):
     now = time.time()
-    await execute(
-        "INSERT INTO ai_messages(chat_id,user_id,role,content,created_at) VALUES(?,?,'user',?,?)",
-        (chat_id, user_id, prompt, now),
-    )
-    await execute(
-        "INSERT INTO ai_messages(chat_id,user_id,role,content,created_at) VALUES(?,?,'assistant',?,?)",
-        (chat_id, user_id, answer, now + 0.000001),
-    )
+    async with _connect() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        await db.executemany(
+            "INSERT INTO ai_messages(chat_id,user_id,role,content,created_at) VALUES(?,?,?,?,?)",
+            [
+                (chat_id, user_id, "user", prompt, now),
+                (chat_id, user_id, "assistant", answer, now + 0.000001),
+            ],
+        )
+        await db.commit()
 
 
 async def _answer_with_ai(m: Message, prompt: str):
     if not m.from_user or m.from_user.is_bot:
+        return
+    if (
+        getattr(m.chat, "type", None) in {"group", "supergroup"}
+        and not await is_feature_enabled(m.chat.id, "group_replies")
+    ):
         return
     if not _ai:
         await m.reply("الذكاء الاصطناعي غير مربوط بعد. أضف GROQ_API_KEY في متغيرات السيرفر.")

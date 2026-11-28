@@ -171,16 +171,25 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(whispers._AI, extra._ai)
         self.assertEqual(whispers._AI_MODEL, extra._ai_model)
 
-    async def test_random_whisper_reports_missing_ai_configuration_instead_of_silently_failing(self):
+    async def test_random_whisper_works_with_a_local_fallback_when_groq_is_not_configured(self):
         message = self.message("اهمسلي")
         with (
             patch.object(whispers, "_AI", None),
             patch.object(whispers, "_whispers_enabled", new=AsyncMock(return_value=True)),
+            patch.object(whispers, "_ai_enabled_for_whispers", new=AsyncMock(return_value=True)),
+            patch.object(whispers, "_rate_allowed", new=AsyncMock(return_value=True)),
         ):
             await whispers.send_random_whisper(message)
-        message.answer.assert_awaited_once()
-        self.assertIn("GROQ_API_KEY", message.answer.await_args.args[0])
-        message.reply.assert_not_awaited()
+        message.reply.assert_awaited_once()
+        message.answer.assert_not_awaited()
+        button = message.reply.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+        card_id = int(button.callback_data.rsplit(":", 1)[1])
+        row = await db.one(
+            "SELECT requester_id,text_content FROM random_whisper_cards WHERE id=?",
+            (card_id,),
+        )
+        self.assertEqual(row[0], message.from_user.id)
+        self.assertIn(row[1], whispers._RANDOM_WHISPER_FALLBACKS)
 
     async def test_random_whisper_respects_ai_toggle_before_using_rate_limit(self):
         message = self.message("اهمسلي")

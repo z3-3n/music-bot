@@ -50,11 +50,11 @@ class AIMemoryTests(unittest.TestCase):
     def test_default_answer_instruction_is_short_but_detail_request_relaxes_it(self):
         concise = build_messages([], None, "ما فوائد القراءة؟")[0]["content"]
         detailed = build_messages([], None, "اشرح بالتفصيل فوائد القراءة")[0]["content"]
-        self.assertIn("سطرين إلى أربعة أسطر قصيرة", concise)
+        self.assertIn("سطرين قصيرين كحد أقصى", concise)
         self.assertNotIn("لا تلتزم بحد الأسطر المختصر", concise)
         self.assertIn("لا تلتزم بحد الأسطر المختصر", detailed)
 
-    def test_concise_output_is_hard_limited_to_four_wrapped_lines(self):
+    def test_concise_output_is_hard_limited_to_two_wrapped_lines(self):
         answer = " ".join(["إجابة طويلة ومفصلة." for _ in range(80)])
         result = limit_concise_answer(answer)
         self.assertLessEqual(len(result.splitlines()), MAX_CONCISE_LINES)
@@ -124,10 +124,13 @@ class AISettingsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(saved_answer, long_answer.strip())
 
     async def test_group_setting_overrides_global_and_global_is_fallback(self):
-        with patch("zina.extra.one", new=AsyncMock(side_effect=[(1,), (0,), (0,), (1,), None, (0,)])):
+        query = AsyncMock(side_effect=[(1,), (0,), (0,)])
+        with patch("zina.extra.one", new=query):
             self.assertTrue(await _ai_is_enabled(-1001))  # Explicit group-on beats global-off.
             self.assertFalse(await _ai_is_enabled(-1002))  # Explicit group-off beats global-on.
             self.assertFalse(await _ai_is_enabled(-1003))  # No group override uses global-off.
+        self.assertEqual(query.await_count, 3)
+        self.assertTrue(all("ORDER BY CASE" in call.args[0] for call in query.await_args_list))
 
     async def test_ai_is_enabled_defaults_on_without_any_saved_setting(self):
         with patch("zina.extra.one", new=AsyncMock(return_value=None)):
@@ -155,6 +158,28 @@ class AICompanionTests(unittest.IsolatedAsyncioTestCase):
             reply_to_message=reply_to_message,
             bot=SimpleNamespace(id=9000),
             reply=AsyncMock(),
+        )
+
+    async def test_ai_history_is_saved_and_read_in_order_with_single_turn_transaction(self):
+        from zina.extra import _ai_history, _save_ai_turn
+
+        await _save_ai_turn(-100500, 10, "السؤال الأول", "الجواب الأول")
+        await _save_ai_turn(-100500, 10, "متابعة", "جواب المتابعة")
+
+        history, first_question = await _ai_history(-100500, 10)
+        self.assertEqual(first_question, "السؤال الأول")
+        self.assertEqual(
+            history,
+            [
+                {"role": "user", "content": "السؤال الأول"},
+                {"role": "assistant", "content": "الجواب الأول"},
+                {"role": "user", "content": "متابعة"},
+                {"role": "assistant", "content": "جواب المتابعة"},
+            ],
+        )
+        self.assertEqual(
+            await db_module.one("SELECT COUNT(*) FROM ai_messages WHERE chat_id=-100500 AND user_id=10"),
+            (4,),
         )
 
     async def test_companion_triggers_on_zina_call_or_reply_to_zeena(self):
@@ -234,7 +259,7 @@ class AICompanionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await db_module.one("SELECT COUNT(*) FROM ai_messages"), (0,))
 
     async def test_disabling_group_replies_suppresses_ai_but_does_not_touch_question_memory(self):
-        from zina.extra import ai_companion_reply, answer_general_ai
+        from zina.extra import _answer_with_ai, ai_companion_reply, answer_general_ai
 
         create = AsyncMock()
         fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
@@ -248,9 +273,12 @@ class AICompanionTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(message.reply.await_count)
             companion = self.message("يا زينا كيفك؟", 32)
             await ai_companion_reply(companion)
+            explicit_question = self.message("سؤال+ ما عاصمة اليمن؟", 32)
+            await _answer_with_ai(explicit_question, "ما عاصمة اليمن؟")
 
         create.assert_not_awaited()
         companion.reply.assert_not_awaited()
+        explicit_question.reply.assert_not_awaited()
 
     async def test_text_handler_routes_unmatched_group_text_to_general_ai(self):
         from zina import handlers
