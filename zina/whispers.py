@@ -361,9 +361,12 @@ async def disable_whispers(message: Message):
 
 
 async def _ai_enabled_for_whispers(chat_id: int) -> bool:
-    group_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
-    global_row = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
-    return bool(group_row[0] if group_row else (global_row[0] if global_row else 1))
+    row = await one(
+        "SELECT enabled FROM ai_settings WHERE chat_id IN (?,0) "
+        "ORDER BY CASE WHEN chat_id=? THEN 0 ELSE 1 END LIMIT 1",
+        (chat_id, chat_id),
+    )
+    return bool(row[0]) if row else True
 
 
 async def _generate_sanaani_whisper(chat_id: int) -> str | None:
@@ -407,25 +410,25 @@ async def send_random_whisper(message: Message):
     if not await _whispers_enabled(message.chat.id):
         await message.answer("الهمسات معطلة في هذه المجموعة حالياً.")
         return
-    if not _AI:
-        await message.answer("همسة الذكاء تحتاج ضبط GROQ_API_KEY في إعدادات الاستضافة.")
-        return
     if not await _ai_enabled_for_whispers(message.chat.id):
         await message.answer("الذكاء الاصطناعي متوقف في هذه المجموعة؛ شغّله ثم جرّب «اهمسلي».")
         return
     if not await _rate_allowed(message.chat.id, message.from_user.id):
         await message.answer("تمهل شوي، تقدر تطلب همسة ثانية بعد دقيقة.")
         return
-    try:
-        content = await _generate_sanaani_whisper(message.chat.id)
-    except Exception:
-        logger.exception("Could not generate Sanaani random whisper")
-        content = None
+    content = None
+    if _AI:
+        try:
+            content = await _generate_sanaani_whisper(message.chat.id)
+        except Exception:
+            logger.exception("Could not generate Sanaani random whisper")
+    else:
+        logger.info("Groq is not configured; using a local Sanaani whisper for chat %s", message.chat.id)
     if content == "__AI_DISABLED__":
         await message.answer("الذكاء الاصطناعي متوقف في هذه المجموعة حالياً.")
         return
     if not content:
-        logger.warning("Groq returned no whisper for chat %s; using a local Sanaani fallback", message.chat.id)
+        logger.warning("AI did not return a whisper for chat %s; using a local Sanaani fallback", message.chat.id)
         content = random.choice(_RANDOM_WHISPER_FALLBACKS)
 
     now = time.time()
