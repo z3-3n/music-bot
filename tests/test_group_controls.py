@@ -27,6 +27,11 @@ class GroupControlCommandTests(unittest.IsolatedAsyncioTestCase):
                     for button in row
                 ]
                 values = {button.callback_data for button in buttons}
+                action_row = message.reply.await_args.kwargs["reply_markup"].inline_keyboard[0]
+                self.assertEqual(action_row[0].callback_data, f"gctl:-10055:{feature}:1")
+                self.assertEqual(action_row[1].callback_data, f"gctl:-10055:{feature}:0")
+                self.assertIn("تفعيل", action_row[0].text)
+                self.assertIn("تعطيل", action_row[1].text)
                 self.assertEqual(
                     values,
                     {f"gctl:-10055:{feature}:0", f"gctl:-10055:{feature}:1"},

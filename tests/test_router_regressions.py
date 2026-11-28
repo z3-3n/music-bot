@@ -44,7 +44,11 @@ from zina.handlers import (
 from zina.handlers import (
     router as core_router,
 )
-from zina.owner_commands import command_menu_callback, command_menu_slash
+from zina.owner_commands import (
+    command_menu_callback,
+    command_menu_slash,
+    show_command_menu,
+)
 from zina.owner_commands import router as owner_router
 from zina.rank_commands import record_added_members
 
@@ -187,19 +191,104 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             for row in keyboard.inline_keyboard
             for button in row
         }
-        self.assertIn("cmdmenu:section:protection", callbacks)
+        self.assertIn("cmdmenu:section:moderation", callbacks)
+        self.assertIn("cmdmenu:page:1", callbacks)
         self.assertIn("cmdmenu:panel", callbacks)
+
+    async def test_developer_category_is_hidden_and_rejects_unauthorized_callback(self):
+        message = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=55))
+        with patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)):
+            for page in range(4):
+                await show_command_menu(message, page=page)
+        callbacks = {
+            button.callback_data
+            for call in message.answer.await_args_list
+            for row in call.kwargs["reply_markup"].inline_keyboard
+            for button in row
+        }
+        self.assertNotIn("cmdmenu:section:developers", callbacks)
+
+        authorized = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=56))
+        with patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=True)):
+            await show_command_menu(authorized, page=3)
+        authorized_callbacks = {
+            button.callback_data
+            for row in authorized.answer.await_args.kwargs["reply_markup"].inline_keyboard
+            for button in row
+        }
+        self.assertIn("cmdmenu:section:developers", authorized_callbacks)
+
+        query = SimpleNamespace(
+            data="cmdmenu:section:developers",
+            from_user=SimpleNamespace(id=55),
+            answer=AsyncMock(),
+        )
+        with patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)):
+            await command_menu_callback(query)
+        query.answer.assert_awaited_once_with("هذا القسم مخصص لفريق ZEENA.", show_alert=True)
+
+    async def test_shortcuts_section_shows_builtins_and_live_group_aliases(self):
+        aliases = [(f"alias{i}", "ا") for i in range(9)]
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-10055, type="supergroup"),
+            answer=AsyncMock(),
+            from_user=None,
+        )
+        with (
+            patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)),
+            patch("zina.owner_commands.all_rows", new=AsyncMock(return_value=aliases)),
+        ):
+            await show_command_menu(message, "shortcuts", 0)
+            first_body = message.answer.await_args.args[0]
+            first_keyboard = message.answer.await_args.kwargs["reply_markup"]
+            await show_command_menu(message, "shortcuts", 1)
+            second_body = message.answer.await_args.args[0]
+            second_keyboard = message.answer.await_args.kwargs["reply_markup"]
+        self.assertIn("<code>ا</code> ← <code>ايدي</code>", first_body)
+        self.assertIn("<code>اا</code> ← <code>افتار</code>", first_body)
+        self.assertIn("<code>alias0</code> ← <code>ا</code>", first_body)
+        self.assertNotIn("alias8", first_body)
+        self.assertIn("<code>alias8</code> ← <code>ا</code>", second_body)
+        first_callbacks = [
+            button.callback_data
+            for row in first_keyboard.inline_keyboard
+            for button in row
+        ]
+        second_callbacks = [
+            button.callback_data
+            for row in second_keyboard.inline_keyboard
+            for button in row
+        ]
+        self.assertIn("cmdmenu:section:shortcuts:1", first_callbacks)
+        self.assertIn("cmdmenu:section:shortcuts:0", second_callbacks)
+
+    async def test_category_pages_include_only_real_action_shortcuts(self):
+        from zina.owner_commands import COMMAND_MENU_ACTIONS
+
+        for section, (label, callback) in COMMAND_MENU_ACTIONS.items():
+            message = SimpleNamespace(answer=AsyncMock(), from_user=None)
+            with patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)):
+                await show_command_menu(message, section)
+            keyboard = message.answer.await_args.kwargs["reply_markup"]
+            buttons = [button for row in keyboard.inline_keyboard for button in row]
+            self.assertIn((label, callback), {(button.text, button.callback_data) for button in buttons})
 
     async def test_command_menu_callbacks_route_sections_and_custom_aliases(self):
         for callback_data, expected in (
-            ("cmdmenu:section:basics", "basics"),
+            ("cmdmenu:section:moderation", "moderation"),
             ("cmdmenu:custom", "custom"),
             ("cmdmenu:home", None),
         ):
-            query = SimpleNamespace(data=callback_data)
-            with patch("zina.owner_commands.show_command_menu", new=AsyncMock()) as show:
+            query = SimpleNamespace(data=callback_data, from_user=None)
+            with (
+                patch("zina.owner_commands.show_command_menu", new=AsyncMock()) as show,
+                patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)),
+            ):
                 await command_menu_callback(query)
-            show.assert_awaited_once_with(query, expected)
+            if callback_data.startswith("cmdmenu:section:") or callback_data == "cmdmenu:custom":
+                show.assert_awaited_once_with(query, expected)
+            else:
+                show.assert_awaited_once_with(query)
 
     async def test_group_commands_phrase_reaches_command_menu_not_settings(self):
         bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
@@ -327,7 +416,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         set_feature.assert_awaited_once_with(-10055, "member_replies", True, 55)
         keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
         labels = [button.text for row in keyboard.inline_keyboard for button in row]
-        self.assertIn("✅ مفعّل ردود الأعضاء", labels)
+        self.assertIn("✅ تفعيل ردود الأعضاء", labels)
         query.answer.assert_awaited_once_with("تم حفظ الإعداد.")
 
     async def test_each_feature_and_content_state_button_persists_its_explicit_value(self):
@@ -581,10 +670,23 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             {callback.split(":", 1)[1] for callback in callbacks}, route_actions
         )
 
+    def test_feature_toggle_rows_place_enable_before_disable(self):
+        keyboard = submenu_keyboard("features", (1, 1, 0))
+        for row in keyboard.inline_keyboard[:-1]:
+            self.assertTrue(row[0].callback_data.endswith(":1"))
+            self.assertTrue(row[1].callback_data.endswith(":0"))
+            self.assertIn("تفعيل", row[0].text)
+            self.assertIn("تعطيل", row[1].text)
+
     def test_content_lock_keyboard_covers_supported_per_group_types(self):
         keyboard = submenu_keyboard(
             "content_locks", (1, 1, 0), content_lock_state={"photos": True}
         )
+        first_action_row = keyboard.inline_keyboard[0]
+        self.assertTrue(first_action_row[0].callback_data.endswith(":1"))
+        self.assertTrue(first_action_row[1].callback_data.endswith(":0"))
+        self.assertIn("قفل", first_action_row[0].text)
+        self.assertIn("فتح", first_action_row[1].text)
         buttons = [button for row in keyboard.inline_keyboard for button in row]
         callback_types = {
             button.callback_data.split(":")[2]
@@ -593,9 +695,9 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertEqual(callback_types, {key for key, _label in CONTENT_LOCK_TYPES})
         labels = [button.text for button in buttons]
-        self.assertIn("✅ مقفول الصور", labels)
+        self.assertIn("✅ قفل الصور", labels)
         self.assertIn("🔒 قفل الفيديو", labels)
-        self.assertIn("✅ مفتوح الفيديو", labels)
+        self.assertIn("✅ فتح الفيديو", labels)
 
     def test_content_type_detection_covers_forward_photo_and_mention(self):
         message = SimpleNamespace(
@@ -881,7 +983,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execute.await_args.args[1], (-10055, "photos", 1, 55))
         keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
         self.assertIn(
-            "✅ مقفول الصور",
+            "✅ قفل الصور",
             [button.text for row in keyboard.inline_keyboard for button in row],
         )
 
@@ -1110,15 +1212,17 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await bot.session.close()
 
-    async def test_help_text_uses_a_real_newline_after_owner_alerts(self):
+    async def test_help_opens_the_paginated_commands_menu_without_developer_section(self):
         message = SimpleNamespace(answer=AsyncMock())
         await help_command(message)
-        text = message.answer.await_args.args[0]
-        self.assertIn(
-            "(للأساسي أو مالك المجموعة/القناة).\n<b>القوانين والردود:</b>",
-            text,
-        )
-        self.assertNotIn(r"\n<b>القوانين والردود:</b>", text)
+        keyboard = message.answer.await_args.kwargs["reply_markup"]
+        callbacks = {
+            button.callback_data
+            for row in keyboard.inline_keyboard
+            for button in row
+        }
+        self.assertIn("cmdmenu:section:moderation", callbacks)
+        self.assertNotIn("cmdmenu:section:developers", callbacks)
 
 
 if __name__ == "__main__":
