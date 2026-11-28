@@ -43,8 +43,9 @@ def requests_detailed_answer(text: str) -> bool:
     return any(_normalize_detail_request(phrase) in normalized for phrase in _DETAIL_REQUEST_PHRASES)
 
 
-def limit_concise_answer(answer: str) -> str:
-    """Hard-cap default replies to four short lines, even if the model ignores instructions."""
+def limit_concise_answer(answer: str, max_lines: int = MAX_CONCISE_LINES) -> str:
+    """Hard-cap concise replies to a configurable number of short lines."""
+    max_lines = max(1, int(max_lines))
     paragraphs = [line.strip() for line in (answer or "").splitlines() if line.strip()]
     if not paragraphs:
         return "لم أتمكن من صياغة رد."
@@ -60,9 +61,9 @@ def limit_concise_answer(answer: str) -> str:
                 drop_whitespace=True,
             ) or [paragraph]
         )
-    if len(wrapped) <= MAX_CONCISE_LINES:
+    if len(wrapped) <= max_lines:
         return "\n".join(wrapped)
-    kept = wrapped[:MAX_CONCISE_LINES]
+    kept = wrapped[:max_lines]
     last = kept[-1].rstrip(" ،,؛;:.")
     kept[-1] = last + "…"
     return "\n".join(kept)

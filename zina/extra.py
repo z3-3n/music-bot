@@ -198,19 +198,28 @@ class AICompanionFilter(BaseFilter):
         return bool(ZINA_CALL_PATTERN.search(text) or _is_reply_to_zeena(message))
 
 
-@router.message(AICompanionFilter())
-async def ai_companion_reply(message: Message):
+async def _answer_companion_ai(message: Message, prompt: str, *, announce_disabled=False):
+    if not message.from_user or message.from_user.is_bot:
+        return
+    if message.chat.type in {"group", "supergroup"} and not await is_feature_enabled(
+        message.chat.id, "group_replies"
+    ):
+        return
     if not _ai:
-        await message.reply("الذكاء الاصطناعي غير مربوط بعد. أضف GROQ_API_KEY في متغيرات الاستضافة.")
+        logger.warning("AI reply skipped: GROQ_API_KEY is not configured")
+        if announce_disabled:
+            await message.reply("الذكاء الاصطناعي غير مربوط بعد. أضف GROQ_API_KEY في متغيرات الاستضافة.")
         return
     if not await _ai_is_enabled(message.chat.id):
-        await message.reply("الذكاء الاصطناعي متوقف في هذه المجموعة حالياً.")
+        if announce_disabled:
+            await message.reply("الذكاء الاصطناعي متوقف في هذه المجموعة حالياً.")
         return
+
     key = (message.chat.id, message.from_user.id)
     lock = _companion_locks.setdefault(key, asyncio.Lock())
     async with lock:
         history = await _companion_history(*key)
-        if AFFECTION_TRIGGER_PATTERN.search(message.text):
+        if AFFECTION_TRIGGER_PATTERN.search(prompt):
             style = random.choice((
                 "ردّي بحنان ودلال لطيف وعبارات صنعانية ودودة.",
                 "ردّي بزبج/قصف صنعاني خفيف ومضحك من دون تجريح أو إهانة.",
@@ -219,13 +228,18 @@ async def ai_companion_reply(message: Message):
             style = "اختاري النبرة المناسبة لموضوع الرسالة؛ كوني ودودة، خفيفة الظل، ومفيدة عند السؤال."
         system = (
             "أنت زينا، شخصية بوت مؤنثة تتحدث مع أعضاء المجموعة بالعربية باللهجة الصنعانية اليمنية. "
-            "استخدمي صيغة المؤنث عندما تتكلمين عن نفسك، وخلي ردك طبيعياً ودافئاً ومختصراً (جملة إلى ثلاث). "
-            "جاوبي على كلام الشخص نفسه، وواكبي مزحه وسياق حديثه ولا تخلطي بين الأشخاص. "
+            "استخدمي صيغة المؤنث عندما تتكلمين عن نفسك، واجعلي الرد طبيعياً ومفيداً ومختصراً جداً. "
+            "أجيبي على الكلام العام والأسئلة اليومية مثل كيف الحال وكيف تم إنجاز العمل، ولا تتجاهلي الرسالة لمجرد أنها ليست سؤالاً رسمياً. "
+            "اجعلي كل رد سطرين كحد أقصى، وتجنبي المقدمات والتكرار. "
+            "واكبي سياق هذا العضو فقط ولا تخلطيه مع سياق أعضاء آخرين. "
             "أنت بوت ولست إنسانة حقيقية؛ لا تدّعي حياة أو مشاعر بشرية حقيقية. "
             "لا تستخدمي محتوى جنسياً أو شتائم جارحة أو تنمراً. " + style
         )
-        messages = [{"role": "system", "content": system}, *history,
-                    {"role": "user", "content": message.text.strip()[:3000]}]
+        messages = [
+            {"role": "system", "content": system},
+            *history,
+            {"role": "user", "content": prompt.strip()[:3000]},
+        ]
         try:
             response = await _ai.chat.completions.create(
                 model=_ai_model,
@@ -235,14 +249,34 @@ async def ai_companion_reply(message: Message):
             )
             answer = (response.choices[0].message.content or "").strip()
             if not answer:
-                await message.reply("عاد ما عرفت ايش أقول 😅 جرب ناديني بكلام ثاني.")
+                if announce_disabled:
+                    await message.reply("عاد ما عرفت ايش أقول 😅 جرب كلام ثاني.")
                 return
-            answer = limit_concise_answer(answer)
-            await _save_companion_turn(*key, message.text.strip()[:3000], answer)
+            answer = limit_concise_answer(answer, max_lines=2)
+            await _save_companion_turn(*key, prompt.strip()[:3000], answer)
             await message.reply(html.escape(answer[:3500]))
         except Exception:
-            logger.exception("AI companion reply failed for chat %s and user %s", *key)
-            await message.reply("ما قدرت أرد عليك بالذكاء الآن، جرب بعد شوي.")
+            logger.exception("General AI reply failed for chat %s and user %s", *key)
+            if announce_disabled:
+                await message.reply("ما قدرت أرد عليك بالذكاء الآن، جرب بعد شوي.")
+
+
+async def answer_general_ai(message: Message, prompt: str):
+    """Answer an unmatched ordinary group message; سؤال+ remains on its own router path."""
+    if (
+        message.chat.type not in {"group", "supergroup"}
+        or not message.from_user
+        or message.from_user.is_bot
+        or not prompt.strip()
+        or prompt.lstrip().startswith((".", "/", "!"))
+    ):
+        return
+    await _answer_companion_ai(message, prompt)
+
+
+@router.message(AICompanionFilter())
+async def ai_companion_reply(message: Message):
+    await _answer_companion_ai(message, message.text.strip(), announce_disabled=True)
 
 
 class AIFollowupFilter(BaseFilter):
