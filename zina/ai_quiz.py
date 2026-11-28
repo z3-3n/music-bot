@@ -222,7 +222,7 @@ async def ai_quiz_answer(query: CallbackQuery):
     async with _connect() as db:
         await db.execute("BEGIN IMMEDIATE")
         cursor = await db.execute(
-            "SELECT chat_id,message_id,correct_option_id,status,expires_at "
+            "SELECT chat_id,message_id,correct_option_id,options_json,status,expires_at "
             "FROM ai_quiz_sessions WHERE id=?",
             (quiz_id,),
         )
@@ -231,7 +231,7 @@ async def ai_quiz_answer(query: CallbackQuery):
             await db.rollback()
             await query.answer("انتهى هذا السؤال أو لم يعد متاحاً.", show_alert=True)
             return
-        chat_id, message_id, correct_option_id, status, expires_at = session
+        chat_id, message_id, correct_option_id, options_json, status, expires_at = session
         if query.message.chat.id != chat_id:
             await db.rollback()
             await query.answer("هذا الزر لا يخص هذه المجموعة.", show_alert=True)
@@ -311,8 +311,17 @@ async def ai_quiz_answer(query: CallbackQuery):
             await query.message.edit_reply_markup(reply_markup=None)
         except TelegramAPIError:
             logger.info("Could not remove resolved AI quiz buttons %s", quiz_id)
+        try:
+            options = json.loads(options_json)
+            correct_answer = options[correct_option_id]
+        except (IndexError, TypeError, ValueError, json.JSONDecodeError):
+            correct_answer = "تعذر تحديدها"
+        result_text = (
+            f"{WRONG_ANSWER_TEXT}\n"
+            f"الإجابة الصحيحة هي: <b>{html.escape(str(correct_answer))}</b>"
+        )
         await query.answer("تم تسجيل إجابتك.")
-        await query.message.answer(WRONG_ANSWER_TEXT)
+        await query.message.answer(result_text)
         return
     if outcome == "correct":
         try:

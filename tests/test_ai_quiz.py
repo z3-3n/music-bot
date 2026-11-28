@@ -99,7 +99,10 @@ class AIQuizSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(row, ("completed", None))
         query.message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
-        query.message.answer.assert_awaited_once_with(ai_quiz.WRONG_ANSWER_TEXT)
+        query.message.answer.assert_awaited_once_with(
+            "خطأ ياتنح روح قوي معلوماتك اكثر وارجع تعال عندي اسأل😏😜\n"
+            "الإجابة الصحيحة هي: <b>أ</b>"
+        )
         self.assertEqual(
             await db_module.one("SELECT COUNT(*) FROM ai_quiz_answers WHERE quiz_id=?", (quiz_id,)),
             (1,),
