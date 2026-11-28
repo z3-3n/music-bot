@@ -2,6 +2,7 @@
 import html
 import json
 import logging
+import random
 import re
 import time
 from collections import defaultdict, deque
@@ -26,6 +27,14 @@ from zina.roles import ROLE_POWER, power
 router = Router(name="whispers")
 logger = logging.getLogger(__name__)
 _RANDOM_WHISPER_TTL = 5 * 60
+_RANDOM_WHISPER_FALLBACKS = (
+    "يا زين حضورك، حتى اليوم العادي معك يصير له طعم ثاني.",
+    "ضحكتك تسوي في الخاطر فرحة ما تحتاج موعد.",
+    "لا تغيب كثير، للمجموعة وحشة من دون سوالفك.",
+    "يا صاحبي، خذها بهون؛ كل تعب وله آخر.",
+    "عادك من الناس اللي يخلّوا المكان أونس بمجرد ما يدخلوا.",
+    "لو كان للراحة صوت، كان يشبه سلامك.",
+)
 _whisper_rate = defaultdict(lambda: deque(maxlen=4))
 _INPUT_STATES = ("awaiting_text", "awaiting_media", "editing_text", "editing_media")
 _WHISPER_FIELDS = (
@@ -416,10 +425,8 @@ async def send_random_whisper(message: Message):
         await message.answer("الذكاء الاصطناعي متوقف في هذه المجموعة حالياً.")
         return
     if not content:
-        await message.answer(
-            "ما قدرت أجهز الهمسة الآن. تأكد من إعداد GROQ_API_KEY وتشغيل الذكاء للمجموعة، ثم حاول مرة ثانية."
-        )
-        return
+        logger.warning("Groq returned no whisper for chat %s; using a local Sanaani fallback", message.chat.id)
+        content = random.choice(_RANDOM_WHISPER_FALLBACKS)
 
     now = time.time()
     await execute("DELETE FROM random_whisper_cards WHERE expires_at<=?", (now,))
@@ -429,12 +436,12 @@ async def send_random_whisper(message: Message):
     )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
-            text="📩 اقرأ همستك السرية",
+            text="👁️ رؤية الهمسة",
             callback_data=f"wh:random:{cursor.lastrowid}",
         )
     ]])
     await message.reply(
-        "🔒 جهزت لك همسة ما يقدر يقرأها غيرك. اضغط الزر لتظهر لك في صندوق خاص داخل تيليجرام.",
+        "💌 همستك السرية جاهزة؛ اضغط «رؤية الهمسة» لتقرأها وحدك 🤫",
         reply_markup=keyboard,
     )
 
@@ -996,7 +1003,7 @@ async def whisper_callback(query: CallbackQuery):
             await execute("DELETE FROM random_whisper_cards WHERE id=?", (whisper_id,))
             await query.answer("انتهت صلاحية الهمسة. اكتب «اهمسلي» لتحصل على واحدة جديدة.", show_alert=True)
             return
-        await query.answer(f"💌 همستك:\n{content}"[:200], show_alert=True)
+        await query.answer(content[:200], show_alert=True)
         return
 
     whisper = await _get_whisper(whisper_id)
