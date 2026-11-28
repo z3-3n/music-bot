@@ -21,7 +21,7 @@ from zina.ai_memory import MAX_HISTORY_MESSAGES as AI_HISTORY_LIMIT
 from zina.ai_memory import WEEK_SECONDS as AI_MEMORY_SECONDS
 from zina.ai_memory import build_messages as _ai_messages
 from zina.ai_memory import is_followup_question as _is_ai_followup
-from zina.db import all_rows, execute, one
+from zina.db import _connect, all_rows, execute, one
 from zina.group_controls import is_feature_enabled
 from zina.roles import BASIC_POWER, GLOBAL_DEVELOPER_POWER, power
 
@@ -66,6 +66,8 @@ AFFECTION_TRIGGER_PATTERN = re.compile(r"(?:تحب(?:يني|ني)|احبك|أح�
 COMPANION_MEMORY_SECONDS = 24 * 60 * 60
 COMPANION_HISTORY_MESSAGES = 16
 _companion_locks: dict[tuple[int, int], asyncio.Lock] = {}
+
+
 async def _ai_is_enabled(chat_id: int) -> bool:
     group_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
     global_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
@@ -156,16 +158,19 @@ async def _companion_history(chat_id: int, user_id: int):
 
 async def _save_companion_turn(chat_id: int, user_id: int, prompt: str, answer: str):
     now = time.time()
-    await execute(
-        "INSERT INTO ai_chat_messages(chat_id,user_id,role,content,created_at) "
-        "VALUES(?,?,'user',?,?)",
-        (chat_id, user_id, prompt, now),
-    )
-    await execute(
-        "INSERT INTO ai_chat_messages(chat_id,user_id,role,content,created_at) "
-        "VALUES(?,?,'assistant',?,?)",
-        (chat_id, user_id, answer, now + 0.000001),
-    )
+    async with _connect() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        await db.execute(
+            "INSERT INTO ai_chat_messages(chat_id,user_id,role,content,created_at) "
+            "VALUES(?,?,'user',?,?)",
+            (chat_id, user_id, prompt, now),
+        )
+        await db.execute(
+            "INSERT INTO ai_chat_messages(chat_id,user_id,role,content,created_at) "
+            "VALUES(?,?,'assistant',?,?)",
+            (chat_id, user_id, answer, now + 0.000001),
+        )
+        await db.commit()
 
 
 def _is_reply_to_zeena(message: Message) -> bool:
@@ -225,13 +230,14 @@ async def ai_companion_reply(message: Message):
             response = await _ai.chat.completions.create(
                 model=_ai_model,
                 messages=messages,
-                max_tokens=450,
+                max_tokens=CONCISE_MAX_TOKENS,
                 temperature=0.8,
             )
             answer = (response.choices[0].message.content or "").strip()
             if not answer:
                 await message.reply("عاد ما عرفت ايش أقول 😅 جرب ناديني بكلام ثاني.")
                 return
+            answer = limit_concise_answer(answer)
             await _save_companion_turn(*key, message.text.strip()[:3000], answer)
             await message.reply(html.escape(answer[:3500]))
         except Exception:
