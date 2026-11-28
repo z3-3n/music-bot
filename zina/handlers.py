@@ -818,6 +818,7 @@ def submenu_keyboard(
             [InlineKeyboardButton(text="🔒 قفل أمر", callback_data="zina:lock_command")],
             [InlineKeyboardButton(text="🔓 فتح أمر", callback_data="zina:unlock_command")],
             [InlineKeyboardButton(text="📋 عرض الأوامر المقفلة", callback_data="zina:locks_list")],
+            [InlineKeyboardButton(text="🔐 أقفال أنواع المحتوى", callback_data="zina:content_locks")],
             [InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")],
         ]
     elif section == "content_locks":
