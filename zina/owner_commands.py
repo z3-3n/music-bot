@@ -43,8 +43,8 @@ COMMAND_MENU_SECTIONS = {
 <code>مسح</code> بالرد أو <code>مسح 20</code> (حتى 100 رسالة)، و<code>تثبيت</code> بالرد. اكتب الهدف بالرد أو @username معروف أو آيدي حيث يدعم الأمر ذلك.
 تتطلب أوامر الإجراء صلاحية مناسبة وصلاحيات Telegram اللازمة للبوت؛ يمكن أيضاً فحص صلاحيات زينا من الزر أدناه."""),
     "ranks": ("الرتب والصلاحيات", """بالرد على العضو: <code>رفع [اسم الرتبة]</code> أو <code>تنزيل [اسم الرتبة]</code>؛ استهداف @username معروف أو الآيدي مدعوم أيضاً. «رفع استثناء» و«تنزيل استثناء» ضمن القيود الخاصة.
-ترتيب القوة الحالي من الأعلى إلى الأقل: مطور ثانوي، مطور، مالك المجموعة، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز، استثناء. التسلسل والصلاحيات يحددهما النظام الحالي.
-<code>رتبتي</code>، <code>صلاحياتي</code>، <code>تعديلاتي</code>، وقوائم مثل «المدراء» و«المميزين» لعرض الرتب. رتبة «مالك المجموعة» لا تُسند يدوياً؛ والأساسيون لهم قيود التعيين المعتمدة."""),
+ترتيب القوة الظاهر من الأعلى إلى الأقل: مطور ثانوي، مطور، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز، استثناء. التسلسل والصلاحيات يحددهما النظام الحالي.
+<code>رتبتي</code>، <code>صلاحياتي</code>، <code>تعديلاتي</code>، وقوائم مثل «المدراء» و«المميزين» لعرض الرتب. والأساسيون لهم قيود التعيين المعتمدة."""),
     "bans": ("الحظر والطرد والكتم", """بالرد على رسالة العضو: <code>حظر</code> أو <code>فك حظر</code>، <code>طرد</code>، <code>كتم</code> أو <code>فك كتم</code>.
 <code>تحذير</code> يضيف إنذاراً وقد يؤدي الإعداد الحالي لإجراء تلقائي.
 يُمنع إجراء الحظر/الطرد/الكتم على أصحاب رتب ZEENA، وفق قواعد الصلاحيات الحالية."""),
@@ -121,7 +121,21 @@ COMMAND_MENU_ACTIONS = {
 }
 
 
-def command_menu_keyboard(include_developer=False, page=0):
+def _bind_command_markup(markup, owner_id):
+    rows = []
+    for row in markup.inline_keyboard:
+        bound = []
+        for button in row:
+            callback = button.callback_data
+            if callback and callback.startswith("cmdmenu:"):
+                callback = f"cmdmenu:{owner_id}:" + callback.split(":", 1)[1]
+                button = button.model_copy(update={"callback_data": callback})
+            bound.append(button)
+        rows.append(bound)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def command_menu_keyboard(include_developer=False, page=0, owner_id=0):
     keys = [key for key in COMMAND_MENU_SECTIONS if include_developer or key != "developers"]
     pages = max(1, (len(keys) + MENU_PAGE_SIZE - 1) // MENU_PAGE_SIZE)
     page = max(0, min(page, pages - 1))
@@ -143,7 +157,7 @@ def command_menu_keyboard(include_developer=False, page=0):
         [InlineKeyboardButton(text="⚡ الاختصارات", callback_data="cmdmenu:section:shortcuts")],
         [InlineKeyboardButton(text="⚙️ إعدادات المجموعة", callback_data="cmdmenu:panel")],
     ])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return _bind_command_markup(InlineKeyboardMarkup(inline_keyboard=rows), owner_id)
 
 
 async def _menu_developer_access(user_id):
@@ -193,7 +207,7 @@ async def _shortcut_pages(chat_id):
 async def show_command_menu(target: Message | CallbackQuery, section: str | None = None, page=0):
     message = target.message if isinstance(target, CallbackQuery) else target
     actor = target.from_user if isinstance(target, CallbackQuery) else getattr(message, "from_user", None)
-    user_id = actor.id if actor else None
+    user_id = actor.id if actor else 0
     developer_access = await _menu_developer_access(user_id)
     if section == "custom":
         section = "shortcuts"
@@ -217,23 +231,30 @@ async def show_command_menu(target: Message | CallbackQuery, section: str | None
             markup_rows.append([
                 InlineKeyboardButton(
                     text=f"{index + 1}",
-                    callback_data=f"cmdmenu:section:{section}:{index}",
+                    callback_data=f"cmdmenu:{user_id}:section:{section}:{index}",
                 )
                 for index in page_numbers
             ])
             nav = []
             if page > 0:
-                nav.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"cmdmenu:section:{section}:{page - 1}"))
+                nav.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"cmdmenu:{user_id}:section:{section}:{page - 1}"))
             if page < len(pages) - 1:
-                nav.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"cmdmenu:section:{section}:{page + 1}"))
+                nav.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"cmdmenu:{user_id}:section:{section}:{page + 1}"))
             if nav:
                 markup_rows.append(nav)
         action = COMMAND_MENU_ACTIONS.get(section)
         if action:
-            markup_rows.append([InlineKeyboardButton(text=action[0], callback_data=action[1])])
+            callback = action[1]
+            if callback.startswith("zina:"):
+                callback = f"zina:{user_id}:" + callback.split(":", 1)[1]
+            elif callback.startswith("cmdmenu:"):
+                callback = f"cmdmenu:{user_id}:" + callback.split(":", 1)[1]
+            elif callback.startswith("comp:"):
+                callback = f"comp:owner:{user_id}:" + callback.split(":", 1)[1]
+            markup_rows.append([InlineKeyboardButton(text=action[0], callback_data=callback)])
         markup_rows.extend([
-            [InlineKeyboardButton(text="↩️ الأقسام", callback_data="cmdmenu:home")],
-            [InlineKeyboardButton(text="⚙️ إعدادات المجموعة", callback_data="cmdmenu:panel")],
+            [InlineKeyboardButton(text="↩️ الأقسام", callback_data=f"cmdmenu:{user_id}:home")],
+            [InlineKeyboardButton(text="⚙️ إعدادات المجموعة", callback_data=f"cmdmenu:{user_id}:panel")],
         ])
         markup = InlineKeyboardMarkup(inline_keyboard=markup_rows)
     else:
@@ -241,12 +262,14 @@ async def show_command_menu(target: Message | CallbackQuery, section: str | None
             "📚 <b>دليل أوامر زينا</b>\n"
             "اختر قسماً لمعرفة الأوامر المتاحة وطريقة استخدامها. بعض الوظائف تتطلب رتبة أو صلاحية مشرف."
         )
-        markup = command_menu_keyboard(include_developer=developer_access, page=page)
+        markup = command_menu_keyboard(include_developer=developer_access, page=page, owner_id=user_id or 0)
     if isinstance(target, CallbackQuery):
         try:
             await message.edit_text(body, reply_markup=markup)
         except TelegramAPIError:
-            await message.answer(body, reply_markup=markup)
+            # Never create a new chat message from an inline navigation button.
+            await target.answer("تعذر تحديث القائمة الحالية. أعد فتح /commands.", show_alert=True)
+            return
         await target.answer()
     else:
         await message.answer(body, reply_markup=markup)
@@ -268,17 +291,21 @@ async def command_menu_slash(message: Message):
 @router.callback_query(F.data.startswith("cmdmenu:"))
 async def command_menu_callback(query: CallbackQuery):
     parts = (query.data or "").split(":")
-    if len(parts) >= 3 and parts[1] == "section":
-        section = parts[2]
-        page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+    if len(parts) < 3 or not parts[1].isdigit() or int(parts[1]) != query.from_user.id:
+        await query.answer("هذه الأزرار تخص صاحب الأمر الذي فتح القائمة.", show_alert=True)
+        return
+    action = parts[2]
+    if len(parts) >= 4 and action == "section":
+        section = parts[3]
+        page = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
         if section == "developers" and not await _menu_developer_access(query.from_user.id if query.from_user else None):
             await query.answer("هذا القسم مخصص لفريق ZEENA.", show_alert=True)
             return
-        if len(parts) > 3 and parts[3].isdigit():
+        if len(parts) > 4 and parts[4].isdigit():
             await show_command_menu(query, section, page)
         else:
             await show_command_menu(query, section)
-    elif len(parts) > 1 and parts[1] == "panel":
+    elif action == "panel":
         if not query.message or query.message.chat.type == "private":
             await query.answer("افتح إعدادات المجموعة بكتابة /panel داخل المجموعة.", show_alert=True)
             return
@@ -297,13 +324,13 @@ async def command_menu_callback(query: CallbackQuery):
         )
         await query.message.edit_text(
             "⚙️ <b>أزرار التحكم بالمجموعة</b>\nاختر قسماً للتحكم بالإعدادات الفعلية:",
-            reply_markup=settings_keyboard(cfg),
+            reply_markup=settings_keyboard(cfg, query.from_user.id),
         )
         await query.answer()
-    elif len(parts) > 1 and parts[1] == "page":
-        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+    elif action == "page":
+        page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
         await show_command_menu(query, None, page)
-    elif len(parts) > 1 and parts[1] == "custom":
+    elif action == "custom":
         await show_command_menu(query, "custom")
     else:
         await show_command_menu(query)
@@ -565,7 +592,7 @@ async def delete_special_reply(message: Message):
     await message.reply("🗑 تم حذف الرد المميز." if cur.rowcount else "لم أجد رداً مميزاً بهذه الكلمة.")
 
 
-async def _reply_list_page(chat_id: int, kind: str, page: int):
+async def _reply_list_page(chat_id: int, kind: str, page: int, owner_id: int):
     if kind == "normal":
         total_row = await one("SELECT COUNT(*) FROM filters WHERE chat_id=?", (chat_id,))
         total = total_row[0] if total_row else 0
@@ -604,9 +631,9 @@ async def _reply_list_page(chat_id: int, kind: str, page: int):
     page = max(0, min(page, page_count - 1))
     buttons = []
     if page > 0:
-        buttons.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"orlist:{kind}:{chat_id}:{page - 1}"))
+        buttons.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"orlist:{owner_id}:{kind}:{chat_id}:{page - 1}"))
     if page + 1 < page_count:
-        buttons.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"orlist:{kind}:{chat_id}:{page + 1}"))
+        buttons.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"orlist:{owner_id}:{kind}:{chat_id}:{page + 1}"))
     keyboard = InlineKeyboardMarkup(inline_keyboard=[buttons]) if buttons else None
     return "\n".join(lines), keyboard
 
@@ -614,15 +641,15 @@ async def _reply_list_page(chat_id: int, kind: str, page: int):
 @router.callback_query(F.data.startswith("orlist:"))
 async def owner_reply_list_page_callback(query: CallbackQuery):
     try:
-        _, kind, chat_raw, page_raw = (query.data or "").split(":", 3)
-        chat_id, page = int(chat_raw), int(page_raw)
+        _, owner_raw, kind, chat_raw, page_raw = (query.data or "").split(":", 4)
+        owner_id, chat_id, page = int(owner_raw), int(chat_raw), int(page_raw)
     except ValueError:
         await query.answer("زر القائمة غير صالح.", show_alert=True)
         return
-    if not query.message or query.message.chat.id != chat_id:
-        await query.answer("هذه القائمة ليست في هذه المحادثة.", show_alert=True)
+    if not query.message or query.message.chat.id != chat_id or query.from_user.id != owner_id:
+        await query.answer("هذه القائمة تخص صاحب الأمر فقط.", show_alert=True)
         return
-    text, keyboard = await _reply_list_page(chat_id, kind, page)
+    text, keyboard = await _reply_list_page(chat_id, kind, page, owner_id)
     await query.message.edit_text(text, reply_markup=keyboard)
     await query.answer()
 
@@ -632,7 +659,7 @@ async def list_special_replies(message: Message):
     if message.chat.type == "private":
         await message.reply("قائمة الردود المميزة تظهر داخل المجموعة.")
         return
-    text, keyboard = await _reply_list_page(message.chat.id, "special", 0)
+    text, keyboard = await _reply_list_page(message.chat.id, "special", 0, message.from_user.id)
     await message.reply(text, reply_markup=keyboard)
 
 
@@ -759,7 +786,7 @@ async def list_normal_replies(message: Message):
     if message.chat.type == "private":
         await message.reply("قائمة الردود تظهر داخل المجموعة.")
         return
-    text, keyboard = await _reply_list_page(message.chat.id, "normal", 0)
+    text, keyboard = await _reply_list_page(message.chat.id, "normal", 0, message.from_user.id)
     await message.reply(text, reply_markup=keyboard)
 
 

@@ -734,6 +734,22 @@ async def _notify_unauthorized(bot, whisper):
         logger.info("Could not report unauthorized whisper access for %s", whisper["id"])
 
 
+async def _expose_whisper_attempt(bot, whisper, reader) -> None:
+    """Publicly identify an unauthorized reader without exposing the whisper."""
+    reader_id = getattr(reader, "id", None)
+    if not reader_id:
+        return
+    reader_name = html.escape(getattr(reader, "full_name", None) or "عضو")
+    reader_link = f'<a href="tg://user?id={reader_id}">{reader_name}</a>'
+    try:
+        await bot.send_message(
+            whisper["group_id"],
+            f"🙈 حاول {reader_link} قراءة همسة ليست له… وانكشف!",
+        )
+    except TelegramAPIError:
+        logger.info("Could not expose unauthorized reader for whisper %s", whisper["id"])
+
+
 async def _send_whisper_notice(bot, whisper):
     body = (
         f"📩 <b>وصلتك همسة من {html.escape(whisper['sender_name'])}</b>\n"
@@ -930,6 +946,9 @@ async def whisper_read_private_start(message: Message):
     )
     if status == "not_owner":
         await message.answer("رابط الهمسة غير صالح أو لا يخصك.")
+        if whisper:
+            await _notify_unauthorized(message.bot, whisper)
+            await _expose_whisper_attempt(message.bot, whisper, message.from_user)
     elif status == "already_read":
         await message.answer("قرأت هذه الهمسة من قبل.")
     elif status == "unavailable":
@@ -1274,6 +1293,8 @@ async def whisper_callback(query: CallbackQuery):
             await query.answer("الهمسة لا تخصك.", show_alert=True)
             if query.from_user.id != whisper["recipient_id"]:
                 await _notify_unauthorized(query.bot, whisper)
+                if on_group_card:
+                    await _expose_whisper_attempt(query.bot, whisper, query.from_user)
             return
         status, updated_whisper, _content = await _reveal_whisper_content(
             query.bot, whisper_id, query.from_user.id

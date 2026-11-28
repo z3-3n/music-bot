@@ -44,9 +44,10 @@ class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
                     await db_module.one("SELECT messages FROM stats WHERE chat_id=-100 AND user_id=7"),
                     (2,),
                 )
+                await record_message_activity(-200, 7, 456)
                 self.assertEqual(
-                    await db_module.one("SELECT points FROM points WHERE chat_id=-100 AND user_id=7"),
-                    (1,),
+                    await db_module.one("SELECT points FROM points WHERE chat_id=0 AND user_id=7"),
+                    (2,),
                 )
                 self.assertEqual(
                     await db_module.one("SELECT COUNT(*) FROM points_ledger WHERE tx_key='message:-100:123'"),
@@ -62,7 +63,7 @@ class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
             self.assertTrue(first)
             self.assertFalse(duplicate)
-            cur = await db.execute("SELECT points FROM points WHERE chat_id=? AND user_id=?", (-100, 7))
+            cur = await db.execute("SELECT points FROM points WHERE chat_id=0 AND user_id=?", (7,))
             self.assertEqual((await cur.fetchone())[0], 5)
             cur = await db.execute("SELECT COUNT(*) FROM points_ledger WHERE tx_key=?", ("game:1:7",))
             self.assertEqual((await cur.fetchone())[0], 1)
@@ -71,15 +72,15 @@ class SharedBankTransactionTests(unittest.IsolatedAsyncioTestCase):
         async with aiosqlite.connect(":memory:") as db:
             await db.executescript(SCHEMA)
             await db.execute("BEGIN IMMEDIATE")
-            await db.execute("INSERT INTO points(chat_id,user_id,points) VALUES(-100,7,40)")
+            await db.execute("INSERT INTO points(chat_id,user_id,points) VALUES(0,7,40)")
             first = await transfer_points_in_transaction(db, -100, 7, 8, 15, "transfer:test")
             duplicate = await transfer_points_in_transaction(db, -100, 7, 8, 15, "transfer:test")
             await db.commit()
             self.assertTrue(first)
             self.assertFalse(duplicate)
-            cur = await db.execute("SELECT points FROM points WHERE chat_id=-100 AND user_id=7")
+            cur = await db.execute("SELECT points FROM points WHERE chat_id=0 AND user_id=7")
             self.assertEqual((await cur.fetchone())[0], 25)
-            cur = await db.execute("SELECT points FROM points WHERE chat_id=-100 AND user_id=8")
+            cur = await db.execute("SELECT points FROM points WHERE chat_id=0 AND user_id=8")
             self.assertEqual((await cur.fetchone())[0], 15)
 
     async def test_negative_adjustment_cannot_overdraw_balance(self):
@@ -240,7 +241,7 @@ class GameExpiryTests(unittest.IsolatedAsyncioTestCase):
             )
             async with aiosqlite.connect(db_path) as db:
                 points = await (await db.execute(
-                    "SELECT points FROM points WHERE chat_id=-10077 AND user_id=88"
+                    "SELECT points FROM points WHERE chat_id=0 AND user_id=88"
                 )).fetchone()
             self.assertEqual(points, (5,))
 

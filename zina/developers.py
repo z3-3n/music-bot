@@ -7,6 +7,7 @@ from aiogram.types import Message
 
 from zina.config import DB_PATH, OWNER_IDS
 from zina.db import all_rows, one
+from zina.member_names import linked_member_names
 
 router = Router(name="developers")
 
@@ -126,16 +127,19 @@ async def developer_list(message: Message):
         return
     lines = ["👥 <b>فريق تطوير ZEENA</b>"]
     root_ids = sorted(OWNER_IDS)
-    for user_id in root_ids:
-        lines.append(f"• <code>{user_id}</code> — منشئ أساسي (من إعدادات التشغيل)")
     rows = await all_rows(
         "SELECT user_id,role,assigned_at FROM developer_team"
     )
     rows.sort(key=lambda row: (DEV_ROLE_POWER.get(row[1], 0), row[0]), reverse=True)
+    names = await linked_member_names(
+        root_ids + [user_id for user_id, _role, _assigned_at in rows]
+    )
+    for user_id in root_ids:
+        lines.append(f"• {names[user_id]} — منشئ أساسي (من إعدادات التشغيل)")
     for user_id, role, _assigned_at in rows:
         if user_id in OWNER_IDS:
             continue
-        lines.append(f"• <code>{user_id}</code> — {html.escape(role)}")
+        lines.append(f"• {names[user_id]} — {html.escape(role)}")
     if not root_ids and not rows:
         lines.append("لا يوجد أعضاء مسجلون في فريق المطورين.")
     await message.answer("\n".join(lines[:100]))

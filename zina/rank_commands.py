@@ -1,6 +1,7 @@
 import asyncio
 import html
 import logging
+import random
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,64 @@ from zina.roles import ROLE_POWER, get_role, power
 router = Router()
 logger = logging.getLogger(__name__)
 YEMEN_TZ = ZoneInfo("Asia/Aden")
+_PROFILE_COMPLIMENTS = (
+    "طلّتك تشرح الخاطر وتنوّر المكان 🖤",
+    "الصورة فيها حضور جميل، كأنها تقول: وصلت الأناقة 😌",
+    "ملامحك فيها راحة وذوق، الله يحفظك من كل عين 🖤",
+    "الصورة حلوة، لكن صاحبها أحلى 🌟",
+    "ابتسامتك تسوى ألف صورة، حضورك كله لطافة 🤍",
+)
+
+
+def _profile_keyboard(user_id: int, full_name: str, username: str | None, likes: int):
+    profile_url = f"https://t.me/{username}" if username else f"tg://user?id={user_id}"
+    label = (full_name or str(user_id))[:45]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"👤 {label}", url=profile_url)],
+        [InlineKeyboardButton(text=f"🖤 إعجاب ({likes})", callback_data=f"profile:like:{user_id}")],
+    ])
+
+
+async def _profile_likes_count(user_id: int) -> int:
+    row = await one("SELECT COUNT(*) FROM profile_likes WHERE target_user_id=?", (user_id,))
+    return int(row[0] if row else 0)
+
+
+@router.callback_query(F.data.startswith("profile:like:"))
+async def profile_like_callback(query):
+    if not query.from_user or not query.message:
+        await query.answer("تعذر تسجيل الإعجاب.", show_alert=True)
+        return
+    try:
+        target_id = int(query.data.rsplit(":", 1)[1])
+    except (ValueError, IndexError):
+        await query.answer("زر إعجاب غير صالح.", show_alert=True)
+        return
+    if query.from_user.id == target_id:
+        await query.answer("ما ينفع تعجب بنفسك 😹", show_alert=True)
+        return
+    cursor = await execute(
+        "INSERT OR IGNORE INTO profile_likes(target_user_id,liker_user_id) VALUES(?,?)",
+        (target_id, query.from_user.id),
+    )
+    if not cursor.rowcount:
+        await query.answer("إعجابك مسجل من قبل 🖤")
+        return
+    likes = await _profile_likes_count(target_id)
+    current_markup = getattr(query.message, "reply_markup", None)
+    profile_button = (
+        current_markup.inline_keyboard[0][0]
+        if current_markup and current_markup.inline_keyboard
+        else InlineKeyboardButton(text=f"👤 عضو {target_id}", url=f"tg://user?id={target_id}")
+    )
+    await query.message.edit_reply_markup(
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [profile_button],
+            [InlineKeyboardButton(text=f"🖤 إعجاب ({likes})", callback_data=f"profile:like:{target_id}")],
+        ])
+    )
+    await query.answer("وصل إعجابك 🖤")
+
 
 ROLE_ALIASES = {
     "الأساسيين": ("اساسي", "أساسي"),
@@ -48,14 +107,17 @@ async def role_list(m: Message):
     names = ROLE_ALIASES[command_name]
     placeholders = ",".join("?" for _ in names)
     rows = await all_rows(
-        f"SELECT user_id, role FROM roles WHERE chat_id=? AND role IN ({placeholders})",
+        f"SELECT r.user_id,r.role,d.username,d.display_name FROM roles AS r "
+        "LEFT JOIN user_group_directory AS d ON d.chat_id=r.chat_id AND d.user_id=r.user_id "
+        f"WHERE r.chat_id=? AND r.role IN ({placeholders}) ORDER BY r.user_id",
         (m.chat.id, *names),
     )
-    rows.sort(key=lambda row: row[0])
     title = html.escape(m.text.strip())
     lines = [f"👑 <b>{title} في المجموعة</b>"]
-    for index, (user_id, role) in enumerate(rows, 1):
-        lines.append(f"{index}. <a href=\"tg://user?id={user_id}\">{user_id}</a> — {html.escape(role)}")
+    for index, (user_id, role, username, display_name) in enumerate(rows, 1):
+        label = f"@{username}" if username else (display_name or f"عضو {user_id}")
+        linked = f'<a href="tg://user?id={user_id}">{html.escape(label)}</a>'
+        lines.append(f"{index}. {linked} — {html.escape(role)}")
     if not rows:
         lines.append("لا يوجد أعضاء بهذه الرتبة حالياً.")
     await m.reply("\n".join(lines))
@@ -177,7 +239,7 @@ async def inspect_member(m: Message):
     )
 
 
-@router.message(F.text.startswith((".افتار", "افتار")))
+@router.message(F.text.startswith((".افتار", "افتار", ".اا", "اا", ".صورتي", "صورتي")))
 async def member_avatar(m: Message):
     target_id = None
     target_user = None
@@ -203,18 +265,34 @@ async def member_avatar(m: Message):
         else:
             await m.reply("استخدم افتار بالرد على العضو أو بكتابة آيديه/يوزره.")
             return
+    name = getattr(target_user, "full_name", None) or f"عضو {target_id}"
+    username = getattr(target_user, "username", None)
+    mention = f'<a href="tg://user?id={target_id}">{html.escape(name)}</a>'
+    likes = await _profile_likes_count(target_id)
+    keyboard = _profile_keyboard(target_id, name, username, likes)
+    compliment = random.choice(_PROFILE_COMPLIMENTS)
     try:
         photos = await m.bot.get_user_profile_photos(target_id, limit=1)
-        if not photos.photos:
-            await m.reply("لا توجد صورة ملف شخصي متاحة لهذا الحساب.")
-            return
-        file_id = photos.photos[0][-1].file_id
-        caption = f"🖼 صورة الملف الشخصي\n🆔 <code>{target_id}</code>"
-        upload = await outgoing_photo_upload(m, file_id)
-        await m.answer_photo(upload, caption=caption)
+        photo_count = int(getattr(photos, "total_count", len(photos.photos)))
+        caption = (
+            f"🖼 صورة {mention}\n"
+            f"{html.escape(compliment)}\n"
+            f"📸 عدد الافتارات في ملفه: <b>{photo_count}</b>"
+        )
+        if photos.photos:
+            upload = await outgoing_photo_upload(m, photos.photos[0][-1].file_id)
+            await m.reply_photo(upload, caption=caption, reply_markup=keyboard)
+        else:
+            await m.reply(
+                f"{caption}\nلا توجد صورة ملف شخصي متاحة حالياً.",
+                reply_markup=keyboard,
+            )
     except (TelegramAPIError, OSError, ValueError):
         logger.exception("Could not fetch or blur profile photo for %s", target_id)
-        await m.reply("تعذر جلب صورة الملف الشخصي أو تطبيق التشويش عليها.")
+        await m.reply(
+            f"🖼 {mention}\n{html.escape(compliment)}\nتعذر جلب عدد الافتارات حالياً.",
+            reply_markup=keyboard,
+        )
 
 
 @router.message(F.text.in_({".جهاتي", "جهاتي"}))
@@ -305,13 +383,10 @@ async def text_id_command(m: Message):
         "𝙱𝙸𝙾 #البايو ௸"
     )
     card = await render_reply_template(m.bot, m.chat.id, user, card_template)
-    card = f"{custom_emoji('🌟', 0)} {card}"
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(
-            text=f"👤 {user.full_name[:45]}",
-            url=f"https://t.me/{user.username}" if user.username else f"tg://user?id={user.id}",
-        )
-    ]])
+    mention = f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
+    card = f"{custom_emoji('🌟', 0)} <b>{mention}</b>\n{card}"
+    likes = await _profile_likes_count(user.id)
+    keyboard = _profile_keyboard(user.id, user.full_name, user.username, likes)
     photo_setting = await one(
         "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='id_with_photo'",
         (m.chat.id,),
@@ -322,11 +397,11 @@ async def text_id_command(m: Message):
             if photos.photos:
                 file_id = photos.photos[0][-1].file_id
                 upload = await outgoing_photo_upload(m, file_id)
-                await m.answer_photo(upload, caption=card[:1024], reply_markup=keyboard)
+                await m.reply_photo(upload, caption=card[:1024], reply_markup=keyboard)
                 return
         except (TelegramAPIError, OSError, ValueError):
             logger.debug("Could not attach or blur profile photo for identity card %s", user.id, exc_info=True)
-    await m.answer(card, reply_markup=keyboard)
+    await m.reply(card, reply_markup=keyboard)
 
 
 async def _set_id_photo(message: Message, enabled: bool):

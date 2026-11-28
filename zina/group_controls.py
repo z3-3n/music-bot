@@ -93,15 +93,15 @@ FEATURE_DEFAULTS = {
 }
 
 
-def _toggle_keyboard(chat_id: int, feature: str, enabled: bool) -> InlineKeyboardMarkup:
+def _toggle_keyboard(chat_id: int, feature: str, enabled: bool, owner_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
-            text="✅ تفعيل" if enabled else "تفعيل",
-            callback_data=f"gctl:{chat_id}:{feature}:1",
+            text="🟢 مفعّل" if enabled else "✅ تفعيل",
+            callback_data=f"gctl:{chat_id}:{feature}:{owner_id}:1",
         ),
         InlineKeyboardButton(
-            text="⛔ تعطيل" if not enabled else "تعطيل",
-            callback_data=f"gctl:{chat_id}:{feature}:0",
+            text="🔴 متوقف" if not enabled else "⛔ تعطيل",
+            callback_data=f"gctl:{chat_id}:{feature}:{owner_id}:0",
         ),
     ]])
 
@@ -183,7 +183,7 @@ async def group_control_command(message: Message):
     await message.reply(
         f"{'✅ تم التفعيل' if enabled else '⛔ تم التعطيل'}: "
         f"<b>{FEATURE_LABELS[feature]}</b> لهذه المجموعة.",
-        reply_markup=_toggle_keyboard(message.chat.id, feature, enabled),
+        reply_markup=_toggle_keyboard(message.chat.id, feature, enabled, message.from_user.id),
     )
 
 
@@ -208,20 +208,20 @@ async def group_control_callback(query: CallbackQuery):
         await query.answer("لوحة إعدادات غير صالحة.", show_alert=True)
         return
     try:
-        _, chat_text, feature, enabled_text = (query.data or "").split(":", 3)
-        chat_id, enabled_int = int(chat_text), int(enabled_text)
+        _, chat_text, feature, owner_text, enabled_text = (query.data or "").split(":", 4)
+        chat_id, owner_id, enabled_int = int(chat_text), int(owner_text), int(enabled_text)
     except (ValueError, AttributeError):
         await query.answer("زر إعداد غير صالح.", show_alert=True)
         return
-    if chat_id != query.message.chat.id or feature not in FEATURE_LABELS or enabled_int not in (0, 1):
-        await query.answer("هذا الزر لا يخص هذه المجموعة.", show_alert=True)
+    if chat_id != query.message.chat.id or query.from_user.id != owner_id or feature not in FEATURE_LABELS or enabled_int not in (0, 1):
+        await query.answer("هذا الزر لا يخصك أو لا يخص هذه المجموعة.", show_alert=True)
         return
     if await power(query.bot, chat_id, query.from_user.id) < ROLE_POWER["مدير"]:
         await query.answer("تغيير إعدادات المجموعة متاح للمدير والرتب الأعلى.", show_alert=True)
         return
     await set_feature_enabled(chat_id, feature, bool(enabled_int), query.from_user.id)
     await query.message.edit_reply_markup(
-        reply_markup=_toggle_keyboard(chat_id, feature, bool(enabled_int))
+        reply_markup=_toggle_keyboard(chat_id, feature, bool(enabled_int), owner_id)
     )
     await query.answer("تم حفظ الإعداد." if enabled_int else "تم التعطيل مع حفظ بقية إعداداتك.")
 

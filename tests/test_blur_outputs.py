@@ -15,6 +15,7 @@ class OutgoingProfileBlurTests(unittest.IsolatedAsyncioTestCase):
             reply_to_message=None,
             bot=SimpleNamespace(get_user_profile_photos=AsyncMock()),
             answer_photo=AsyncMock(),
+            reply_photo=AsyncMock(),
             answer=AsyncMock(),
             reply=AsyncMock(),
         )
@@ -39,10 +40,18 @@ class OutgoingProfileBlurTests(unittest.IsolatedAsyncioTestCase):
             photos=[[SimpleNamespace(file_id="profile-photo")]],
         )
         blurred = "profile-photo"
-        with patch.object(rank_commands, "outgoing_photo_upload", new=AsyncMock(return_value=blurred)) as prepare:
+        with (
+            patch.object(rank_commands, "outgoing_photo_upload", new=AsyncMock(return_value=blurred)) as prepare,
+            patch.object(rank_commands, "one", new=AsyncMock(return_value=(0,))),
+        ):
             await rank_commands.member_avatar(message)
         prepare.assert_awaited_once_with(message, "profile-photo")
-        self.assertIs(message.answer_photo.await_args.args[0], blurred)
+        self.assertIs(message.reply_photo.await_args.args[0], blurred)
+        caption = message.reply_photo.await_args.kwargs["caption"]
+        self.assertIn("عدد الافتارات في ملفه: <b>1</b>", caption)
+        self.assertIn("tg://user?id=55", caption)
+        self.assertNotIn("🆔", caption)
+        self.assertIn("🖤 إعجاب (0)", message.reply_photo.await_args.kwargs["reply_markup"].inline_keyboard[1][0].text)
 
     async def test_id_photo_command_uses_blurred_upload(self):
         user = SimpleNamespace(id=55, full_name="Test User", username="tester")
@@ -58,7 +67,7 @@ class OutgoingProfileBlurTests(unittest.IsolatedAsyncioTestCase):
         ):
             await rank_commands.text_id_command(message)
         prepare.assert_awaited_once_with(message, "profile-photo")
-        self.assertIs(message.answer_photo.await_args.args[0], blurred)
+        self.assertIs(message.reply_photo.await_args.args[0], blurred)
 
 
 if __name__ == "__main__":

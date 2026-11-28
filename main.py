@@ -64,6 +64,31 @@ async def ai_memory_cleanup_worker():
         await asyncio.sleep(6 * 60 * 60)
 
 
+POLLING_RETRY_DELAY_SECONDS = 2
+POLLING_RETRY_MAX_DELAY_SECONDS = 30
+
+
+async def _run_polling_with_retry(dp, bot):
+    """Keep the process alive when DNS/network errors prevent polling from starting."""
+    delay = POLLING_RETRY_DELAY_SECONDS
+    while True:
+        try:
+            await dp.start_polling(
+                bot,
+                allowed_updates=dp.resolve_used_update_types(),
+                close_bot_session=False,
+            )
+            return
+        except TelegramNetworkError as error:
+            logger.warning(
+                "Telegram polling could not connect; retrying in %s seconds: %s",
+                delay,
+                error,
+            )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, POLLING_RETRY_MAX_DELAY_SECONDS)
+
+
 async def _set_bot_commands(bot):
     """Best-effort command-menu sync; temporary Telegram DNS outages must not stop polling."""
     try:
@@ -84,31 +109,6 @@ async def _set_bot_commands(bot):
             "continuing startup and letting polling retry: %s",
             error,
         )
-
-
-POLLING_RETRY_DELAY_SECONDS = 2
-POLLING_RETRY_MAX_DELAY_SECONDS = 30
-
-
-async def _run_polling_with_retry(dp, bot):
-    """Retry Telegram polling after transient DNS or network failures."""
-    delay = POLLING_RETRY_DELAY_SECONDS
-    while True:
-        try:
-            await dp.start_polling(
-                bot,
-                allowed_updates=dp.resolve_used_update_types(),
-                close_bot_session=False,
-            )
-            return
-        except TelegramNetworkError as error:
-            logger.warning(
-                "Telegram polling could not connect; retrying in %s seconds: %s",
-                delay,
-                error,
-            )
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, POLLING_RETRY_MAX_DELAY_SECONDS)
 
 
 async def main():

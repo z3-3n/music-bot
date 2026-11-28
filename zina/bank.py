@@ -8,6 +8,7 @@ from aiogram import F, Router
 from aiogram.types import Message
 
 from zina.db import _connect, all_rows, one
+from zina.member_names import linked_member_names
 from zina.roles import can_manage_group
 
 router = Router()
@@ -29,16 +30,16 @@ async def apply_points_in_transaction(db, chat_id: int, user_id: int, delta: int
         return False
     if delta < 0:
         cur = await db.execute(
-            "SELECT points FROM points WHERE chat_id=? AND user_id=?",
-            (chat_id, user_id),
+            "SELECT points FROM points WHERE chat_id=0 AND user_id=?",
+            (user_id,),
         )
         row = await cur.fetchone()
         if not row or int(row[0]) < abs(delta):
             raise ValueError("الرصيد غير كافٍ.")
     await db.execute(
-        "INSERT INTO points(chat_id,user_id,points) VALUES(?,?,?) "
+        "INSERT INTO points(chat_id,user_id,points) VALUES(0,?,?) "
         "ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+excluded.points",
-        (chat_id, user_id, delta),
+        (user_id, delta),
     )
     return True
 
@@ -87,9 +88,9 @@ async def record_message_activity(chat_id: int, user_id: int, message_id: int):
         )
         if ledger.rowcount == 1:
             await db.execute(
-                "INSERT INTO points(chat_id,user_id,points) VALUES(?,?,1) "
+                "INSERT INTO points(chat_id,user_id,points) VALUES(0,?,1) "
                 "ON CONFLICT(chat_id,user_id) DO UPDATE SET points=points+1",
-                (chat_id, user_id),
+                (user_id,),
             )
         await db.commit()
 
@@ -109,11 +110,11 @@ async def balance_command(m: Message):
         await m.answer("افتح البنك من داخل المجموعة.")
         return
     row = await one(
-        "SELECT points FROM points WHERE chat_id=? AND user_id=?",
-        (m.chat.id, m.from_user.id),
+        "SELECT points FROM points WHERE chat_id=0 AND user_id=?",
+        (m.from_user.id,),
     )
     balance = row[0] if row else 0
-    await m.answer(f"🏦 <b>بنك زينا</b>\nرصيدك: <b>{format_balance(balance)}</b> نقطة")
+    await m.answer(f"🏦 <b>بنك زينا العالمي</b>\nرصيدك المشترك بين المجموعات: <b>{format_balance(balance)}</b> نقطة")
 
 
 @router.message(F.text == ".مكافأتي")
@@ -122,7 +123,7 @@ async def daily_reward(m: Message):
         await m.answer("المكافأة اليومية متاحة داخل المجموعة.")
         return
     day = datetime.now(ZoneInfo("Asia/Aden")).date().isoformat()
-    tx_key = f"daily:{m.chat.id}:{m.from_user.id}:{day}"
+    tx_key = f"daily:{m.from_user.id}:{day}"
     try:
         changed = await apply_points(m.chat.id, m.from_user.id, DAILY_REWARD, "المكافأة اليومية", tx_key)
     except aiosqlite.Error:
@@ -195,8 +196,8 @@ async def bank_history(m: Message):
         return
     rows = await all_rows(
         "SELECT delta,reason,created_at FROM points_ledger "
-        "WHERE chat_id=? AND user_id=? ORDER BY id DESC LIMIT 10",
-        (m.chat.id, m.from_user.id),
+        "WHERE user_id=? ORDER BY id DESC LIMIT 10",
+        (m.from_user.id,),
     )
     if not rows:
         await m.answer("لا توجد حركات مسجلة في حسابك حتى الآن.")
@@ -205,7 +206,7 @@ async def bank_history(m: Message):
     for delta, reason, created_at in rows:
         sign = "+" if delta > 0 else ""
         lines.append(f"{sign}{delta} نقطة — {html.escape(reason)} — {html.escape(str(created_at))}")
-    await m.answer("📒 <b>آخر 10 حركات في حسابك</b>\n" + "\n".join(lines))
+    await m.answer("📒 <b>آخر 10 حركات في حسابك العالمي</b>\n" + "\n".join(lines))
 
 
 @router.message(F.text == ".متصدرين البنك")
@@ -214,13 +215,13 @@ async def bank_leaders(m: Message):
         await m.answer("لوحة البنك تعمل داخل المجموعات.")
         return
     rows = await all_rows(
-        "SELECT user_id,points FROM points WHERE chat_id=? AND points>0 "
-        "ORDER BY points DESC,user_id ASC LIMIT 10",
-        (m.chat.id,),
+        "SELECT user_id,points FROM points WHERE chat_id=0 AND points>0 "
+        "ORDER BY points DESC,user_id ASC LIMIT 10"
     )
     if not rows:
         await m.answer("لا توجد أرصدة موجبة مسجلة بعد.")
         return
-    lines = [f"{i}. <code>{user_id}</code> — {format_balance(points)} نقطة"
+    names = await linked_member_names([user_id for user_id, _points in rows])
+    lines = [f"{i}. {names[user_id]} — {format_balance(points)} نقطة"
              for i, (user_id, points) in enumerate(rows, 1)]
-    await m.answer("🏆 <b>أغنى أعضاء بنك زينا بالنقاط</b>\n" + "\n".join(lines))
+    await m.answer("🏆 <b>المتصدرون عالمياً في بنك زينا</b>\n" + "\n".join(lines))

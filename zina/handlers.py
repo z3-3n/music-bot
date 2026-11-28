@@ -38,6 +38,7 @@ from zina.db import all_rows, ensure_group, execute, one
 from zina.developer_alerts import notify_group_event
 from zina.developers import is_developer
 from zina.group_controls import is_feature_enabled, set_feature_enabled
+from zina.member_names import linked_member_names
 from zina.member_targets import resolve_member_target, strip_target_reference
 from zina.protection import apply_protection_punishment, protection_is_enabled
 from zina.reply_templates import render_reply_template
@@ -447,7 +448,7 @@ async def start_settings_callback(q: CallbackQuery):
     )
     await q.message.edit_text(
         "⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",
-        reply_markup=settings_keyboard(cfg),
+        reply_markup=settings_keyboard(cfg, q.from_user.id),
     )
     await q.answer()
 
@@ -704,10 +705,26 @@ async def command_lock_menu_callback(query: CallbackQuery):
     await query.answer("إجراء غير معروف.", show_alert=True)
 
 
-def settings_keyboard(cfg):
-    def state(label, value):
-        return f"{'🟠 إيقاف' if value else '🩵 تشغيل'} {label}"
-    return InlineKeyboardMarkup(inline_keyboard=[
+def _panel_callback(owner_id: int, action: str) -> str:
+    return f"zina:{int(owner_id)}:{action}"
+
+
+def _bind_panel_markup(markup: InlineKeyboardMarkup, owner_id: int | None):
+    owner_id = int(owner_id or 0)
+    rows = []
+    for row in markup.inline_keyboard:
+        bound_row = []
+        for button in row:
+            callback = button.callback_data
+            if callback and callback.startswith("zina:"):
+                button = button.model_copy(update={"callback_data": _panel_callback(owner_id, callback.split(":", 1)[1])})
+            bound_row.append(button)
+        rows.append(bound_row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def settings_keyboard(cfg, owner_id=None):
+    markup = InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="🛡️ الحماية", callback_data="zina:security"),
             InlineKeyboardButton(text="👮 الإدارة", callback_data="zina:moderation"),
@@ -729,18 +746,16 @@ def settings_keyboard(cfg):
             InlineKeyboardButton(text="⭐ النقاط", callback_data="zina:points"),
         ],
         [
-            InlineKeyboardButton(text="🔒 الأوامر والمحتوى", callback_data="zina:locks"),
+            InlineKeyboardButton(text="🔒 قفل الأوامر", callback_data="zina:locks"),
             InlineKeyboardButton(text="📊 الإحصائيات", callback_data="zina:stats"),
         ],
         [
             InlineKeyboardButton(text="🧩 ميزات المجموعة", callback_data="zina:features"),
             InlineKeyboardButton(text="🔔 تنبيهات المالك", callback_data="zina:alerts"),
         ],
-        [InlineKeyboardButton(text=state("الترحيب",cfg[0]),callback_data="zina:toggle:welcome")],
-        [InlineKeyboardButton(text=state("منع التكرار",cfg[1]),callback_data="zina:toggle:antiflood")],
-        [InlineKeyboardButton(text=state("منع الروابط",cfg[2]),callback_data="zina:toggle:anti_links")],
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
+    return _bind_panel_markup(markup, owner_id)
 
 async def _feature_panel_state(chat_id: int) -> dict[str, bool]:
     state = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
@@ -761,17 +776,18 @@ def submenu_keyboard(
     content_lock_state=None,
     feature_state=None,
     alert_enabled=True,
+    owner_id=None,
 ):
     rows = []
     if section == "security":
         punishment = (feature_state or {}).get("protection_punishment", "restrict")
         rows = [
             [
-                InlineKeyboardButton(text="✅ تفعيل الحماية", callback_data="zina:protection_set:1"),
-                InlineKeyboardButton(text="⛔ تعطيل الحماية", callback_data="zina:protection_set:0"),
+                InlineKeyboardButton(text="🟢 الحماية مفعّلة" if (feature_state or {}).get("protection_master", True) else "🟢 تشغيل الحماية", callback_data="zina:protection_set:1"),
+                InlineKeyboardButton(text="🔴 تعطيل الحماية" if (feature_state or {}).get("protection_master", True) else "🔴 الحماية متوقفة", callback_data="zina:protection_set:0"),
             ],
-            [InlineKeyboardButton(text=f"{'⛔ إيقاف' if cfg[1] else '✅ تشغيل'} منع التكرار", callback_data="zina:toggle:antiflood")],
-            [InlineKeyboardButton(text=f"{'⛔ إيقاف' if cfg[2] else '✅ تشغيل'} منع الروابط", callback_data="zina:toggle:anti_links")],
+            [InlineKeyboardButton(text=f"{'🟢 منع التكرار مفعّل' if cfg[1] else '🔴 منع التكرار متوقف'} · تبديل", callback_data="zina:toggle:antiflood")],
+            [InlineKeyboardButton(text=f"{'🟢 منع الروابط مفعّل' if cfg[2] else '🔴 منع الروابط متوقف'} · تبديل", callback_data="zina:toggle:anti_links")],
             [InlineKeyboardButton(text="🔐 أقفال أنواع المحتوى", callback_data="zina:content_locks")],
             [
                 InlineKeyboardButton(text=f"{'✅ بالتقييد' if punishment == 'restrict' else 'بالتقييد'}", callback_data="zina:punishment:restrict"),
@@ -779,13 +795,15 @@ def submenu_keyboard(
             ],
         ]
     elif section == "welcome":
-        rows = [[InlineKeyboardButton(text=f"{'🟠 إيقاف' if cfg[0] else '🩵 تشغيل'} الترحيب", callback_data="zina:toggle:welcome")]]
+        rows = [[InlineKeyboardButton(text=f"{'🟢 الترحيب مفعّل' if cfg[0] else '🔴 الترحيب متوقف'} · تبديل", callback_data="zina:toggle:welcome")]]
     elif section == "links":
-        rows = [[InlineKeyboardButton(text=f"{'🟠 إيقاف' if cfg[2] else '🩵 تشغيل'} منع الروابط", callback_data="zina:toggle:anti_links")]]
+        rows = [[InlineKeyboardButton(text=f"{'🟢 منع الروابط مفعّل' if cfg[2] else '🔴 منع الروابط متوقف'} · تبديل", callback_data="zina:toggle:anti_links")]]
     elif section == "responses":
         rows = [
-            [InlineKeyboardButton(text="➕ إضافة رد للمجموعة", callback_data="zina:add_reply")],
-            [InlineKeyboardButton(text="🗑 حذف رد", callback_data="zina:delete_reply")],
+            [InlineKeyboardButton(text="💬 الردود العادية", callback_data="zina:response_type:normal")],
+            [InlineKeyboardButton(text="✨ الردود المميزة", callback_data="zina:response_type:special")],
+            [InlineKeyboardButton(text="📝 ردود الماركداون", callback_data="zina:response_type:markdown")],
+            [InlineKeyboardButton(text="👤 الردود الشخصية للأعضاء", callback_data="zina:response_type:personal")],
         ]
     elif section == "rules":
         rows = [[InlineKeyboardButton(text="✏️ تعديل القوانين", callback_data="zina:edit_rules")],
@@ -800,7 +818,6 @@ def submenu_keyboard(
             [InlineKeyboardButton(text="🔒 قفل أمر", callback_data="zina:lock_command")],
             [InlineKeyboardButton(text="🔓 فتح أمر", callback_data="zina:unlock_command")],
             [InlineKeyboardButton(text="📋 عرض الأوامر المقفلة", callback_data="zina:locks_list")],
-            [InlineKeyboardButton(text="🔐 أقفال أنواع المحتوى", callback_data="zina:content_locks")],
             [InlineKeyboardButton(text="ℹ️ شرح قفل وفتح الأوامر", callback_data="zina:locks_info")],
         ]
     elif section == "content_locks":
@@ -808,11 +825,11 @@ def submenu_keyboard(
         rows = [
             [
                 InlineKeyboardButton(
-                    text=f"{'✅ قفل' if content_lock_state.get(lock_type, False) else '🔒 قفل'} {label}",
+                    text=f"{'🟢 مقفول' if content_lock_state.get(lock_type, False) else '🔒 قفل'} {label}",
                     callback_data=f"zina:content_set:{lock_type}:1",
                 ),
                 InlineKeyboardButton(
-                    text=f"{'🔓 فتح' if content_lock_state.get(lock_type, False) else '✅ فتح'} {label}",
+                    text=f"{'⛔ فتح' if content_lock_state.get(lock_type, False) else '🔴 مفتوح'} {label}",
                     callback_data=f"zina:content_set:{lock_type}:0",
                 ),
             ]
@@ -825,11 +842,11 @@ def submenu_keyboard(
         rows = [
             [
                 InlineKeyboardButton(
-                    text=f"{'✅ تفعيل' if feature_state.get(key, default) else '🟢 تفعيل'} {label}",
+                    text=f"{'🟢 مفعّل' if feature_state.get(key, default) else '✅ تفعيل'} {label}",
                     callback_data=f"zina:feature_set:{key}:1",
                 ),
                 InlineKeyboardButton(
-                    text=f"{'⛔ تعطيل' if feature_state.get(key, default) else '✅ تعطيل'} {label}",
+                    text=f"{'⛔ تعطيل' if feature_state.get(key, default) else '🔴 متوقف'} {label}",
                     callback_data=f"zina:feature_set:{key}:0",
                 ),
             ]
@@ -837,7 +854,7 @@ def submenu_keyboard(
         ]
     elif section == "alerts":
         rows = [[InlineKeyboardButton(
-            text=f"{'🟠 إيقاف' if alert_enabled else '🩵 تشغيل'} تنبيهات المالك",
+            text=f"{'🟢 تنبيهات المالك مفعّلة' if alert_enabled else '🔴 تنبيهات المالك متوقفة'} · تبديل",
             callback_data="zina:owner_alerts_toggle",
         )]]
     elif section == "ai":
@@ -870,7 +887,7 @@ def submenu_keyboard(
     elif section == "stats":
         rows = [[InlineKeyboardButton(text="📊 تحديث الإحصائيات", callback_data="zina:stats")]]
     rows.append([InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return _bind_panel_markup(InlineKeyboardMarkup(inline_keyboard=rows), owner_id)
 
 @router.message(Command("panel"))
 @router.message(Command("settings"))
@@ -883,7 +900,7 @@ async def settings(m: Message):
         return
     await ensure_group(m.chat.id)
     cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",(m.chat.id,))
-    await m.answer("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",reply_markup=settings_keyboard(cfg))
+    await m.answer("⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",reply_markup=settings_keyboard(cfg, m.from_user.id))
 
 @router.message(Command("stats"))
 async def stats_command(m: Message):
@@ -894,10 +911,10 @@ async def stats_command(m: Message):
         await m.answer("عرض إحصائيات المجموعة متاح للمدير والرتب الأعلى.")
         return
     row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (m.chat.id,))
-    pts = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (m.chat.id,))
+    pts = await one("SELECT COALESCE(SUM(delta),0) FROM points_ledger WHERE chat_id=?", (m.chat.id,))
     await m.answer(
         f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\n"
-        f"الرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {pts[0]}"
+        f"الرسائل المسجلة: {row[1]}\nصافي حركة النقاط في المجموعة: {pts[0]}"
     )
 
 
@@ -954,11 +971,15 @@ async def settings_callback(q: CallbackQuery):
         await q.answer("افتح اللوحة من داخل المجموعة.", show_alert=True)
         return
     chat_id = q.message.chat.id
-    if not q.from_user or not await can_manage_group(q.bot, chat_id, q.from_user.id):
+    parts = (q.data or "").split(":", 2)
+    if not q.from_user or len(parts) != 3 or not parts[1].isdigit() or int(parts[1]) != q.from_user.id:
+        await q.answer("هذه الأزرار تخص صاحب الأمر الذي فتح اللوحة.", show_alert=True)
+        return
+    if not await can_manage_group(q.bot, chat_id, q.from_user.id):
         await q.answer("هذه اللوحة للمخولين فقط.", show_alert=True)
         return
     await ensure_group(chat_id)
-    action = q.data.split(":", 1)[1]
+    action = parts[2]
     cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
     titles = {
         "security": "🛡️ إعدادات الحماية",
@@ -971,7 +992,7 @@ async def settings_callback(q: CallbackQuery):
         "ai": "🤖 إعدادات الذكاء الاصطناعي",
         "fun": "🎮 إعدادات الترفيه",
         "points": "⭐ إعدادات النقاط",
-        "locks": "🔒 إعدادات الأوامر والمحتوى",
+        "locks": "🔒 إعدادات الأوامر",
         "features": "🧩 ميزات المجموعة",
         "alerts": "🔔 تنبيهات المالك",
     }
@@ -1017,12 +1038,12 @@ async def settings_callback(q: CallbackQuery):
         enabled = bool(int(enabled_text))
         await set_feature_enabled(chat_id, "protection_master", enabled, q.from_user.id)
         punishment_row = await one("SELECT punishment FROM protection_prefs WHERE chat_id=?", (chat_id,))
-        feature_state = {"protection_punishment": punishment_row[0] if punishment_row else "restrict"}
+        feature_state = {"protection_punishment": punishment_row[0] if punishment_row else "restrict", "protection_master": await is_feature_enabled(chat_id, "protection_master", True)}
         await q.message.edit_text(
             "🛡️ <b>إعدادات الحماية</b>\n"
             + ("الحماية الرئيسية مفعّلة؛ الأقفال التفصيلية محفوظة." if enabled else "الحماية الرئيسية معطّلة؛ الأقفال التفصيلية محفوظة دون حذف.")
             + "\nاختر الإعداد:",
-            reply_markup=submenu_keyboard("security", cfg, feature_state=feature_state),
+            reply_markup=submenu_keyboard("security", cfg, feature_state=feature_state, owner_id=q.from_user.id),
         )
         await q.answer("تم حفظ الحالة مع إبقاء الأقفال التفصيلية كما هي.")
         return
@@ -1041,7 +1062,7 @@ async def settings_callback(q: CallbackQuery):
             "🛡️ <b>إعدادات الحماية</b>\n"
             + ("الحماية الرئيسية مفعّلة." if master else "الحماية الرئيسية معطّلة؛ الأقفال محفوظة.")
             + "\nاختر الإعداد:",
-            reply_markup=submenu_keyboard("security", cfg, feature_state={"protection_punishment": punishment}),
+            reply_markup=submenu_keyboard("security", cfg, feature_state={"protection_punishment": punishment, "protection_master": master}, owner_id=q.from_user.id),
         )
         await q.answer("تم حفظ عقوبة المخالفة.")
         return
@@ -1066,7 +1087,7 @@ async def settings_callback(q: CallbackQuery):
         )
         await q.message.edit_text(
             "🔔 <b>تنبيهات المالك</b>\nتم حفظ الإعداد:",
-            reply_markup=submenu_keyboard("alerts", cfg, alert_enabled=bool(enabled)),
+            reply_markup=submenu_keyboard("alerts", cfg, alert_enabled=bool(enabled), owner_id=q.from_user.id),
         )
         await q.answer("تم حفظ الإعداد.")
         return
@@ -1078,7 +1099,7 @@ async def settings_callback(q: CallbackQuery):
         state = {content_type: bool(enabled) for content_type, enabled in rows}
         await q.message.edit_text(
             "🔐 <b>أقفال أنواع المحتوى</b>\nاختر قفل أو فتح كل نوع مستقلاً. القصص والتفليش البصري لا يتيحهما Telegram Bot API كنوع قابل للفحص؛ السيلفي يندرج تحت الصور.",
-            reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state),
+            reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state, owner_id=q.from_user.id),
         )
         await q.answer()
         return
@@ -1114,7 +1135,7 @@ async def settings_callback(q: CallbackQuery):
         state = {key: bool(value) for key, value in rows}
         await q.message.edit_text(
             "🔐 <b>أقفال أنواع المحتوى</b>\nتم حفظ الحالة لهذه المجموعة:",
-            reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state),
+            reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state, owner_id=q.from_user.id),
         )
         await q.answer("تم حفظ إعداد القفل.")
         return
@@ -1139,36 +1160,36 @@ async def settings_callback(q: CallbackQuery):
             body = "\n".join(lines)
         await q.message.edit_text(
             body,
-            reply_markup=submenu_keyboard("moderation", cfg),
+            reply_markup=submenu_keyboard("moderation", cfg, owner_id=q.from_user.id),
         )
         await q.answer()
         return
     if action == "points_me":
         row = await one(
-            "SELECT points FROM points WHERE chat_id=? AND user_id=?",
-            (chat_id, q.from_user.id),
+            "SELECT points FROM points WHERE chat_id=0 AND user_id=?",
+            (q.from_user.id,),
         )
         await q.message.edit_text(
-            f"⭐ نقاطك في هذه المجموعة: {row[0] if row else 0}",
-            reply_markup=submenu_keyboard("points", cfg),
+            f"⭐ نقاطك العالمية: {row[0] if row else 0}",
+            reply_markup=submenu_keyboard("points", cfg, owner_id=q.from_user.id),
         )
         await q.answer()
         return
     if action == "points_top":
         rows = await all_rows(
-            "SELECT user_id,points FROM points WHERE chat_id=? ORDER BY points DESC LIMIT 10",
-            (chat_id,),
+            "SELECT user_id,points FROM points WHERE chat_id=0 ORDER BY points DESC,user_id LIMIT 10"
         )
-        lines = ["🏆 <b>المتصدرون في المجموعة</b>"]
+        names = await linked_member_names([user_id for user_id, _points in rows])
+        lines = ["🏆 <b>المتصدرون عالمياً</b>"]
         lines.extend(
-            f"{index}. <code>{user_id}</code> — {points} نقطة"
+            f"{index}. {names[user_id]} — {points} نقطة"
             for index, (user_id, points) in enumerate(rows, 1)
         )
         if not rows:
             lines.append("لا توجد نقاط مسجلة بعد.")
         await q.message.edit_text(
             "\n".join(lines),
-            reply_markup=submenu_keyboard("points", cfg),
+            reply_markup=submenu_keyboard("points", cfg, owner_id=q.from_user.id),
         )
         await q.answer()
         return
@@ -1178,13 +1199,14 @@ async def settings_callback(q: CallbackQuery):
             (chat_id,),
         )
         rows.sort(key=lambda item: ROLE_POWER.get(item[1], 0), reverse=True)
+        names = await linked_member_names([user_id for user_id, _role in rows])
         body = ["👑 <b>الرتب المخصصة في المجموعة</b>"]
-        body.extend(f"• <code>{user_id}</code> — {html.escape(role)}" for user_id, role in rows)
+        body.extend(f"• {names[user_id]} — {html.escape(role)}" for user_id, role in rows)
         if not rows:
             body.append("لا توجد رتب مخصصة حتى الآن.")
         await q.message.edit_text(
             "\n".join(body),
-            reply_markup=submenu_keyboard("roles", cfg),
+            reply_markup=submenu_keyboard("roles", cfg, owner_id=q.from_user.id),
         )
         await q.answer()
         return
@@ -1199,7 +1221,7 @@ async def settings_callback(q: CallbackQuery):
             body.append("لا توجد أوامر مقفلة.")
         await q.message.edit_text(
             "\n".join(body),
-            reply_markup=submenu_keyboard("locks", cfg),
+            reply_markup=submenu_keyboard("locks", cfg, owner_id=q.from_user.id),
         )
         await q.answer()
         return
@@ -1226,7 +1248,7 @@ async def settings_callback(q: CallbackQuery):
         await q.message.edit_text(
             "🤖 إعدادات الذكاء الاصطناعي\n"
             + ("تم تشغيل الذكاء الاصطناعي لهذه المجموعة." if enabled else "تم إيقاف الذكاء الاصطناعي لهذه المجموعة."),
-            reply_markup=submenu_keyboard("ai", cfg, ai_enabled=bool(enabled)),
+            reply_markup=submenu_keyboard("ai", cfg, ai_enabled=bool(enabled), owner_id=q.from_user.id),
         )
         await q.answer("تم تحديث الحالة.")
         return
@@ -1240,25 +1262,25 @@ async def settings_callback(q: CallbackQuery):
         await execute(f"UPDATE groups_cfg SET {col}=? WHERE chat_id=?", (value, chat_id))
         cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
         section = "welcome" if col == "welcome" else ("links" if col == "anti_links" else "security")
-        await q.message.edit_text(titles[section] + "\nتم حفظ الإعداد. يمكنك تغيير الحالة من الزر:", reply_markup=submenu_keyboard(section, cfg))
+        await q.message.edit_text(titles[section] + "\nتم حفظ الإعداد. يمكنك تغيير الحالة من الزر:", reply_markup=submenu_keyboard(section, cfg, owner_id=q.from_user.id))
         await q.answer("تم حفظ الإعداد.")
         return
     if action == "refresh":
         cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
         await q.message.edit_text(
             "⚙️ <b>لوحة إعدادات المجموعة</b>\nاختر القسم المطلوب. كل زر يفتح إعداداته:",
-            reply_markup=settings_keyboard(cfg)
+            reply_markup=settings_keyboard(cfg, q.from_user.id)
         )
         await q.answer()
         return
     if action == "stats":
         row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (chat_id,))
-        pts = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (chat_id,))
+        pts = await one("SELECT COALESCE(SUM(delta),0) FROM points_ledger WHERE chat_id=?", (chat_id,))
         await q.message.edit_text(
-            f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {pts[0]}",
+            f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}\nصافي حركة النقاط في المجموعة: {pts[0]}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🔄 تحديث", callback_data="zina:stats")],
-                [InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data="zina:refresh")]
+                [InlineKeyboardButton(text="🔄 تحديث", callback_data=_panel_callback(q.from_user.id, "stats"))],
+                [InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data=_panel_callback(q.from_user.id, "refresh"))]
             ])
         )
         await q.answer()
@@ -1276,7 +1298,7 @@ async def settings_callback(q: CallbackQuery):
         elif action == "security":
             master = await is_feature_enabled(chat_id, "protection_master", True)
             punishment_row = await one("SELECT punishment FROM protection_prefs WHERE chat_id=?", (chat_id,))
-            feature_state = {"protection_punishment": punishment_row[0] if punishment_row else "restrict"}
+            feature_state = {"protection_punishment": punishment_row[0] if punishment_row else "restrict", "protection_master": master}
             titles[action] += "\nالحماية الرئيسية: " + ("مفعّلة" if master else "معطّلة (الأقفال محفوظة)")
         elif action == "alerts":
             alert_row = await one("SELECT enabled FROM group_alert_settings WHERE chat_id=?", (chat_id,))
@@ -1289,8 +1311,30 @@ async def settings_callback(q: CallbackQuery):
                 ai_enabled=ai_enabled,
                 feature_state=feature_state,
                 alert_enabled=alert_enabled,
+                owner_id=q.from_user.id,
             ),
         )
+        await q.answer()
+        return
+    if action.startswith("response_type:"):
+        response_type = action.split(":", 1)[1]
+        help_text = {
+            "normal": "💬 <b>الردود العادية</b>\nاستخدم «اضف رد» للإضافة، «الردود» للعرض، و«حذف رد» للحذف.",
+            "special": "✨ <b>الردود المميزة</b>\nتدعم عدة ردود نصية أو وسائط للكلمة نفسها. استخدم «اضف رد مميز» للإضافة و«الردود المميزة» للعرض.",
+            "markdown": "📝 <b>ردود الماركداون</b>\nاستخدم «اضف رد ماركداون» للإضافة، «ردود الماركداون» للعرض، و«حذف رد ماركداون» للحذف.",
+            "personal": "👤 <b>الردود الشخصية للأعضاء</b>\nكل عضو يدير رده عبر «اضف ردي» و«إعدادات ردي». استخدم «ردود الاعضاء» لعرض القائمة.",
+        }
+        if response_type not in help_text:
+            await q.answer("نوع الرد غير معروف.", show_alert=True)
+            return
+        rows = []
+        if response_type == "normal":
+            rows.extend([
+                [InlineKeyboardButton(text="➕ إضافة رد عادي", callback_data=_panel_callback(q.from_user.id, "add_reply"))],
+                [InlineKeyboardButton(text="🗑 حذف رد عادي", callback_data=_panel_callback(q.from_user.id, "delete_reply"))],
+            ])
+        rows.append([InlineKeyboardButton(text="⬅️ أنواع الردود", callback_data=_panel_callback(q.from_user.id, "responses"))])
+        await q.message.edit_text(help_text[response_type], reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
         await q.answer()
         return
     if action in ("edit_rules", "add_reply", "delete_reply"):
@@ -1305,22 +1349,37 @@ async def settings_callback(q: CallbackQuery):
         return
     info = {
         "show_rules": None,
-        "roles_info": "الرتب من الأعلى إلى الأقل: مطور ثانوي، مطور، مالك المجموعة، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز.\nبالرد على العضو: رفع اسم الرتبة أو تنزيل اسم الرتبة. مالك المجموعة وحده يعيّن رتبة اساسي لشخصين كحد أقصى، والأساسي يملك صلاحيات المالك داخل المجموعة.",
+        "roles_info": "ترتيب الرتب من الأعلى إلى الأقل: مطور ثانوي، مطور، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز، استثناء.\nبالرد على العضو: رفع اسم الرتبة أو تنزيل اسم الرتبة. رتبة اساسي متاحة لشخصين كحد أقصى.",
         "locks_info": "اكتب قفل امر ثم اسم الأمر. سيعرض زينا قائمة من 7 رتب؛ اختر رقم الرتبة. الرتبة المختارة وما فوقها تستطيع تنفيذ الأمر. لفتح أمر اكتب فتح امر ثم اسمه.",
         "ai_info": "اسأل زينا: سؤال+ ثم اكتب سؤالك، وتابع بأسئلتك في نفس المحادثة؛ يحتفظ زينا بالسياق لمدة 7 أيام.\nتشغيل/إيقاف الذكاء لهذه المجموعة متاح لمالك المجموعة والأساسي وما فوق.\nتشغيل/إيقاف الذكاء لجميع المجموعات للمطور ومطور ثانوي فقط. يتطلب GROQ_API_KEY في إعدادات الاستضافة.",
         "moderation_info": "أوامر الإدارة (بالرد على العضو): حظر، فك حظر، طرد، كتم، فك كتم، تحذير، مسح، تثبيت.\nيجب ترقية زينا مشرفاً ومنحه الصلاحيات المطلوبة.",
         "fun_info": "أوامر الترفيه: نكتة، حقيقة، تحدي، لغز، تصويت السؤال | خيار 1 | خيار 2، موسيقى اسم المقطع.",
-        "points_info": "تُحسب نقطة عند تفاعل العضو برسالة في المجموعة. الأوامر: نقاطي، سمعتي، المتصدرين.",
+        "points_info": "تُحسب نقطة عند تفاعل العضو برسالة في أي مجموعة، ويظهر الرصيد والترتيب عالمياً. الأوامر: نقاطي، سمعتي، المتصدرين.",
     }
     if action == "stats":
         row = await one("SELECT COUNT(*),COALESCE(SUM(messages),0) FROM stats WHERE chat_id=?", (chat_id,))
-        pts = await one("SELECT COALESCE(SUM(points),0) FROM points WHERE chat_id=?", (chat_id,))
-        await q.message.answer(f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}\nالنقاط الممنوحة: {pts[0]}")
+        pts = await one("SELECT COALESCE(SUM(delta),0) FROM points_ledger WHERE chat_id=?", (chat_id,))
+        await q.message.answer(f"📊 <b>إحصائيات المجموعة</b>\nالأعضاء المتفاعلون: {row[0]}\nالرسائل المسجلة: {row[1]}\nصافي حركة النقاط في المجموعة: {pts[0]}")
     elif action == "show_rules":
         row = await one("SELECT rules FROM groups_cfg WHERE chat_id=?", (chat_id,))
-        await q.message.answer("📜 <b>قوانين المجموعة</b>\n" + html.escape(row[0] if row else "لا توجد قوانين."))
+        await q.message.edit_text(
+            "📜 <b>قوانين المجموعة</b>\n" + html.escape(row[0] if row else "لا توجد قوانين."),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="⬅️ رجوع للقوانين", callback_data=_panel_callback(q.from_user.id, "rules"))
+            ]]),
+        )
     elif action in info:
-        await q.message.answer(info[action])
+        info_sections = {
+            "roles_info": "roles", "locks_info": "locks", "ai_info": "ai",
+            "moderation_info": "moderation", "fun_info": "fun", "points_info": "points",
+        }
+        section = info_sections[action]
+        await q.message.edit_text(
+            info[action],
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="⬅️ رجوع للقسم", callback_data=_panel_callback(q.from_user.id, section))
+            ]]),
+        )
     else:
         await q.answer("هذا الخيار غير متاح حالياً.", show_alert=True)
         return
@@ -1461,16 +1520,18 @@ async def _send_member_tags(m: Message, user_ids, extra_text="", title="نداء
         await m.reply("لم أجد أعضاء مسجلين لهذه الرتبة.")
         return
     rows = await all_rows(
-        "SELECT user_id,username FROM user_group_directory WHERE chat_id=?",
+        "SELECT user_id,username,display_name FROM user_group_directory WHERE chat_id=?",
         (m.chat.id,),
     )
-    usernames = {int(uid): username for uid, username in rows}
+    member_labels = {
+        int(uid): (f"@{username}" if username else (display_name or f"عضو {uid}"))
+        for uid, username, display_name in rows
+    }
     chunks = [unique_ids[i:i + 5] for i in range(0, len(unique_ids), 5)]
     for index, chunk in enumerate(chunks):
         mentions = []
         for uid in chunk:
-            username = usernames.get(uid)
-            label = "@" + username if username else f"عضو {uid}"
+            label = member_labels.get(uid, f"عضو {uid}")
             mentions.append(f'<a href="tg://user?id={uid}">{html.escape(label)}</a>')
         body = html.escape(extra_text.strip()) if extra_text and extra_text.strip() else f"📢 {title}"
         await m.answer(body + "\n\n" + "، ".join(mentions))
@@ -2095,12 +2156,13 @@ async def text_handler(m: Message):
         await m.reply("📜 <b>قوانين المجموعة</b>\n"+html.escape(row[0] if row else "لا توجد قوانين."))
         return
     if text == ".نقاطي":
-        row = await one("SELECT points FROM points WHERE chat_id=? AND user_id=?", (chat_id,uid))
-        await m.reply(f"⭐ نقاطك: {row[0] if row else 0}")
+        row = await one("SELECT points FROM points WHERE chat_id=0 AND user_id=?", (uid,))
+        await m.reply(f"⭐ نقاطك العالمية: {row[0] if row else 0}")
         return
     if text == ".المتصدرين":
-        rows = await all_rows("SELECT user_id,points FROM points WHERE chat_id=? ORDER BY points DESC LIMIT 10", (chat_id,))
-        lines = ["🏆 <b>المتصدرون</b>"] + [f"{i}. <code>{user}</code> — {pts} نقطة" for i,(user,pts) in enumerate(rows,1)]
+        rows = await all_rows("SELECT user_id,points FROM points WHERE chat_id=0 ORDER BY points DESC,user_id LIMIT 10")
+        names = await linked_member_names([user_id for user_id, _points in rows])
+        lines = ["🏆 <b>المتصدرون عالمياً</b>"] + [f"{i}. {names[user]} — {pts} نقطة" for i,(user,pts) in enumerate(rows,1)]
         await m.reply("\n".join(lines))
         return
     if text.startswith(".اضف رد "):

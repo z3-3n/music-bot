@@ -385,6 +385,43 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.send_message.await_args.args[0], 11)
         self.assertEqual((await db.one("SELECT state FROM whispers WHERE id=?", (whisper_id,)))[0], "sent")
 
+    async def test_private_deep_link_attempt_by_non_recipient_is_exposed(self):
+        whisper_id = await self.make_whisper(state="sent")
+        bot = SimpleNamespace(send_message=AsyncMock())
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            from_user=SimpleNamespace(id=33, full_name="متطفل"),
+            text=f"/start whisper_read_{whisper_id}",
+            bot=bot,
+            answer=AsyncMock(),
+        )
+        await whispers.whisper_read_private_start(message)
+        message.answer.assert_awaited_once_with("رابط الهمسة غير صالح أو لا يخصك.")
+        self.assertEqual(bot.send_message.await_count, 2)
+        self.assertEqual(bot.send_message.await_args_list[0].args[0], 11)
+        self.assertEqual(bot.send_message.await_args_list[1].args[0], 99)
+        self.assertIn("انكشف", bot.send_message.await_args_list[1].args[1])
+        self.assertNotIn("secret", bot.send_message.await_args_list[1].args[1])
+
+    async def test_non_recipient_on_group_card_is_exposed_without_revealing_content(self):
+        whisper_id = await self.make_whisper(state="sent")
+        await db.execute(
+            "UPDATE whispers SET group_notification_message_id=701 WHERE id=?", (whisper_id,)
+        )
+        query, bot = self.callback_fixture(
+            whisper_id, user_id=33, chat_id=99, action="read", chat_type="supergroup", message_id=701
+        )
+        query.from_user.full_name = "متطفل"
+        await whispers.whisper_callback(query)
+        self.assertEqual(bot.send_message.await_count, 2)
+        self.assertEqual(bot.send_message.await_args_list[0].args[0], 11)
+        exposed = bot.send_message.await_args_list[1]
+        self.assertEqual(exposed.args[0], 99)
+        self.assertIn("متطفل", exposed.args[1])
+        self.assertIn("انكشف", exposed.args[1])
+        self.assertNotIn("secret", exposed.args[1])
+        self.assertEqual((await db.one("SELECT state FROM whispers WHERE id=?", (whisper_id,)))[0], "sent")
+
     async def test_text_input_and_confirmed_edit_update_persistent_content(self):
         whisper_id = await self.make_whisper(state="awaiting_text", content="old")
         await db.execute("UPDATE whispers SET expires_at=9999999999 WHERE id=?", (whisper_id,))

@@ -39,35 +39,39 @@ def _kb(rows):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def main_keyboard():
+def _owner_callback(owner_id: int, action: str) -> str:
+    return f"comp:owner:{int(owner_id)}:{action}"
+
+
+def main_keyboard(owner_id: int):
     return _kb([
-        [InlineKeyboardButton(text="🗳 تصويت", callback_data="comp:section:votes")],
-        [InlineKeyboardButton(text="❓ أسئلة", callback_data="comp:section:questions")],
-        [InlineKeyboardButton(text="🎁 سحب (روليت)", callback_data="comp:section:draw")],
+        [InlineKeyboardButton(text="🗳 تصويت", callback_data=_owner_callback(owner_id, "section:votes"))],
+        [InlineKeyboardButton(text="❓ أسئلة", callback_data=_owner_callback(owner_id, "section:questions"))],
+        [InlineKeyboardButton(text="🎁 سحب (روليت)", callback_data=_owner_callback(owner_id, "section:draw"))],
     ])
 
 
-def _question_keyboard(bot_username: str, chat_id: int):
+def _question_keyboard(bot_username: str, chat_id: int, owner_id: int):
     return _kb([
-        [InlineKeyboardButton(text="📝 وضع أسئلة", url=f"https://t.me/{bot_username}?start=contest_manual_{chat_id}")],
-        [InlineKeyboardButton(text="🤖 أسئلة بالذكاء الاصطناعي", url=f"https://t.me/{bot_username}?start=contest_ai_{chat_id}")],
-        [InlineKeyboardButton(text="↩️ رجوع", callback_data="comp:home")],
+        [InlineKeyboardButton(text="📝 وضع أسئلة", url=f"https://t.me/{bot_username}?start=contest_manual_{chat_id}_{owner_id}")],
+        [InlineKeyboardButton(text="🤖 أسئلة بالذكاء الاصطناعي", url=f"https://t.me/{bot_username}?start=contest_ai_{chat_id}_{owner_id}")],
+        [InlineKeyboardButton(text="↩️ رجوع", callback_data=_owner_callback(owner_id, "home"))],
     ])
 
 
-def _vote_type_keyboard():
+def _vote_type_keyboard(owner_id: int):
     return _kb([
-        [InlineKeyboardButton(text="❤️ تصويت باللايكي", callback_data="comp:new:like")],
-        [InlineKeyboardButton(text="🗣 تصويت بعبارة يستحق", callback_data="comp:new:deserves")],
-        [InlineKeyboardButton(text="↩️ رجوع", callback_data="comp:home")],
+        [InlineKeyboardButton(text="❤️ تصويت باللايكي", callback_data=_owner_callback(owner_id, "new:like"))],
+        [InlineKeyboardButton(text="🗣 تصويت بعبارة يستحق", callback_data=_owner_callback(owner_id, "new:deserves"))],
+        [InlineKeyboardButton(text="↩️ رجوع", callback_data=_owner_callback(owner_id, "home"))],
     ])
 
 
-def _like_home_keyboard(campaign_id: int):
+def _like_home_keyboard(campaign_id: int, owner_id: int):
     return _kb([
         [InlineKeyboardButton(text="⚙️ إعدادات المسابقة", callback_data=f"comp:settings:{campaign_id}")],
         [InlineKeyboardButton(text="🚀 بدء المسابقة", callback_data=f"comp:start:{campaign_id}")],
-        [InlineKeyboardButton(text="↩️ رجوع", callback_data="comp:section:votes")],
+        [InlineKeyboardButton(text="↩️ رجوع", callback_data=_owner_callback(owner_id, "section:votes"))],
     ])
 
 
@@ -321,25 +325,8 @@ class CompetitionInputFilter(BaseFilter):
 
 
 async def _authorized(bot, campaign, user_id: int) -> bool:
-    if not campaign:
-        return False
-    if campaign["creator_id"] == user_id:
-        return True
-    for chat_id in (campaign["control_chat_id"], campaign["channel_id"]):
-        if chat_id is None:
-            continue
-        try:
-            member = await bot.get_chat_member(chat_id, user_id)
-            if member.status in {"creator", "administrator"}:
-                return True
-        except TelegramAPIError:
-            pass
-        try:
-            if await power(bot, chat_id, user_id) >= ROLE_POWER["مدير"]:
-                return True
-        except TelegramAPIError:
-            log.debug("Could not resolve campaign administrator in chat %s", chat_id, exc_info=True)
-    return False
+    """Management callbacks belong only to the user who created the campaign."""
+    return bool(campaign and campaign["creator_id"] == user_id)
 
 
 async def _campaign(campaign_id: int):
@@ -427,11 +414,11 @@ async def _can_open_here(message: Message, min_power: int = ROLE_POWER["مالك
     return False
 
 
-def _draw_keyboard():
+def _draw_keyboard(owner_id: int):
     return _kb([
-        [InlineKeyboardButton(text="➕ إنشاء سحب", callback_data="comp:draw:new")],
-        [InlineKeyboardButton(text="📋 السحوبات النشطة", callback_data="comp:draw:list")],
-        [InlineKeyboardButton(text="↩️ رجوع", callback_data="comp:home")],
+        [InlineKeyboardButton(text="➕ إنشاء سحب", callback_data=_owner_callback(owner_id, "draw:new"))],
+        [InlineKeyboardButton(text="📋 السحوبات النشطة", callback_data=_owner_callback(owner_id, "draw:list"))],
+        [InlineKeyboardButton(text="↩️ رجوع", callback_data=_owner_callback(owner_id, "home"))],
     ])
 
 
@@ -443,11 +430,11 @@ async def competition_entry(message: Message):
     text = "❓ <b>قسم الأسئلة</b>\nاختر طريقة إعداد الأسئلة الموجودة في ZEENA:"
     if (message.text or "").strip().lstrip(".") in {"المسابقات"}:
         text = f"{custom_emoji('🏆', 0)} <b>المسابقات</b>\nاختر القسم:"
-        keyboard = main_keyboard()
+        keyboard = main_keyboard(message.from_user.id)
     else:
         me = await message.bot.get_me()
         text = f"{custom_emoji('❓', 1)} {text}"
-        keyboard = _question_keyboard(me.username, message.chat.id)
+        keyboard = _question_keyboard(me.username, message.chat.id, message.from_user.id)
     await message.answer(text, reply_markup=keyboard)
 
 
@@ -455,17 +442,32 @@ async def competition_entry(message: Message):
 async def vote_entry(message: Message):
     if not await _can_open_here(message, ROLE_POWER["مدير"]):
         return
-    await message.answer("🗳 <b>التصويت</b>\nاختر طريقة التصويت:", reply_markup=_vote_type_keyboard())
+    await message.answer("🗳 <b>التصويت</b>\nاختر طريقة التصويت:", reply_markup=_vote_type_keyboard(message.from_user.id))
 
 
 @router.callback_query(F.data.startswith("comp:"))
 async def competition_callbacks(query: CallbackQuery):
     parts = (query.data or "").split(":")
-    action = parts[1] if len(parts) > 1 else ""
     user_id = query.from_user.id
+    owner_bound = False
+    if len(parts) >= 4 and parts[1] == "owner":
+        try:
+            menu_owner = int(parts[2])
+        except ValueError:
+            await query.answer("زر القائمة غير صالح.", show_alert=True)
+            return
+        if menu_owner != user_id:
+            await query.answer("هذه الأزرار تخص صاحب الأمر الذي فتح القائمة.", show_alert=True)
+            return
+        owner_bound = True
+        parts = [parts[0], *parts[3:]]
+    action = parts[1] if len(parts) > 1 else ""
+    if action in {"home", "section", "new", "draw"} and not owner_bound:
+        await query.answer("انتهت صلاحية هذه القائمة. ابدأ الأمر من جديد.", show_alert=True)
+        return
     if action == "home":
         await query.answer()
-        await _edit_or_reply(query, "🏆 <b>المسابقات</b>\nاختر القسم:", main_keyboard())
+        await _edit_or_reply(query, "🏆 <b>المسابقات</b>\nاختر القسم:", main_keyboard(user_id))
         return
     if action == "like_vote":
         try:
@@ -487,11 +489,11 @@ async def competition_callbacks(query: CallbackQuery):
         await query.answer()
         if section == "questions":
             me = await query.bot.get_me()
-            await _edit_or_reply(query, "❓ <b>قسم الأسئلة</b>\nاختر طريقة الإعداد:", _question_keyboard(me.username, query.message.chat.id))
+            await _edit_or_reply(query, "❓ <b>قسم الأسئلة</b>\nاختر طريقة الإعداد:", _question_keyboard(me.username, query.message.chat.id, user_id))
         elif section == "votes":
-            await _edit_or_reply(query, "🗳 <b>التصويت</b>\nاختر النوع:", _vote_type_keyboard())
+            await _edit_or_reply(query, "🗳 <b>التصويت</b>\nاختر النوع:", _vote_type_keyboard(user_id))
         elif section == "draw":
-            await _edit_or_reply(query, "🎁 <b>السحوبات والروليت</b>\nالسحب المجاني يختار فائزاً عشوائياً عند انتهاء الوقت.", _draw_keyboard())
+            await _edit_or_reply(query, "🎁 <b>السحوبات والروليت</b>\nالسحب المجاني يختار فائزاً عشوائياً عند انتهاء الوقت.", _draw_keyboard(user_id))
         else:
             await query.answer("القسم غير معروف.", show_alert=True)
         return
@@ -552,7 +554,7 @@ async def _new_campaign(query: CallbackQuery, mode: str):
         f"🗳 <b>مسودة التصويت #{campaign_id}</b>\n"
         f"النوع: {'لايكي ❤️' if mode == 'like' else 'يستحق'}\n"
         f"مكان النشر: <code>{post_chat_id}</code>\nاضبط الإعدادات قبل البدء.",
-        _like_home_keyboard(campaign_id),
+        _like_home_keyboard(campaign_id, query.from_user.id),
     )
 
 
@@ -576,7 +578,7 @@ async def _campaign_action(query: CallbackQuery, parts: list[str]):
         await _edit_or_reply(query, "⚙️ <b>إعدادات المسابقة</b>", _settings_keyboard(campaign_id))
     elif action == "home_campaign":
         await query.answer()
-        await _edit_or_reply(query, f"🗳 مسودة التصويت #{campaign_id}", _like_home_keyboard(campaign_id))
+        await _edit_or_reply(query, f"🗳 مسودة التصويت #{campaign_id}", _like_home_keyboard(campaign_id, campaign["creator_id"]))
     elif action == "ad":
         if campaign["status"] != "draft":
             await query.answer("لا يمكن تغيير الإعلان بعد البدء.", show_alert=True)
@@ -785,7 +787,7 @@ async def _begin_giveaway_wizard(query: CallbackQuery):
         return
     await _set_state(query.from_user.id, query.message.chat.id, "draw_prize", {})
     await query.answer()
-    await query.message.answer("أرسل اسم/وصف الجائزة للسحب.", reply_markup=_kb([[InlineKeyboardButton(text="إلغاء", callback_data="comp:draw:cancel")]]))
+    await query.message.answer("أرسل اسم/وصف الجائزة للسحب.", reply_markup=_kb([[InlineKeyboardButton(text="إلغاء", callback_data=_owner_callback(query.from_user.id, "draw:cancel"))]]))
 
 
 async def _show_giveaway_list(query: CallbackQuery):
@@ -805,7 +807,7 @@ async def _show_giveaway_list(query: CallbackQuery):
             lines.append(f"#{giveaway_id} {html.escape(prize)} — فائزون {winners} — مشاركون {entries} — {left} د")
         text = "\n".join(lines)
     await query.answer()
-    await _edit_or_reply(query, text, _draw_keyboard())
+    await _edit_or_reply(query, text, _draw_keyboard(query.from_user.id))
 
 
 @router.message(CompetitionInputFilter())
@@ -1110,10 +1112,12 @@ async def _format_report(campaign_id: int) -> str:
         vote_label = "لايكي" if campaign["vote_mode"] == "like" else "عبارة يستحق"
         lines.append(
             f"الترتيب {current_rank}. <b>{html.escape(name)}</b> ({html.escape(status)})\n"
-            f"أصوات {vote_label}: {ordinary + premium} (عادي {ordinary}، Premium {premium}) | نقاط التصويت: {heart_points}\n"
+            f"أصوات {vote_label}: {ordinary + premium} (عادي {ordinary}، Premium {premium})\n"
+            f"نقاط التصويت: {heart_points}\n"
             f"⭐ {star_line}\n"
-            f"الإجمالي {'النهائي' if campaign['status'] == 'ended' else 'الحالي'}: {total} | أصحاب أصوات التصويت الفريدون: {unique}\n"
-            f"مكرر: {dup[0] if dup else 0} | مرفوض: {rejected[0] if rejected else 0}"
+            f"الإجمالي {'النهائي' if campaign['status'] == 'ended' else 'الحالي'}: {total}\n"
+            f"أصحاب أصوات التصويت الفريدون: {unique}\n"
+            f"مكرر: {dup[0] if dup else 0}\nمرفوض: {rejected[0] if rejected else 0}"
         )
     event_counts = await all_rows(
         "SELECT event_type,COUNT(*) FROM vote_campaign_events WHERE campaign_id=? GROUP BY event_type",

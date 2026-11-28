@@ -74,7 +74,7 @@ class EntertainmentCatalogTests(unittest.TestCase):
             for row in command_menu_keyboard().inline_keyboard
             for button in row
         }
-        self.assertNotIn("cmdmenu:section:developers", default_callbacks)
+        self.assertNotIn("cmdmenu:0:section:developers", default_callbacks)
         callbacks = set()
         for page in range(4):
             keyboard = command_menu_keyboard(include_developer=True, page=page)
@@ -84,8 +84,8 @@ class EntertainmentCatalogTests(unittest.TestCase):
                 for button in row
             )
         self.assertEqual(
-            {f"cmdmenu:section:{key}" for key in COMMAND_MENU_SECTIONS}
-            | {"cmdmenu:panel", "cmdmenu:page:0", "cmdmenu:page:1", "cmdmenu:page:2", "cmdmenu:page:3"},
+            {f"cmdmenu:0:section:{key}" for key in COMMAND_MENU_SECTIONS}
+            | {"cmdmenu:0:panel", "cmdmenu:0:page:0", "cmdmenu:0:page:1", "cmdmenu:0:page:2", "cmdmenu:0:page:3"},
             callbacks,
         )
         self.assertIn("رفع استثناء", COMMAND_MENU_SECTIONS["ranks"][1])

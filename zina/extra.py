@@ -23,6 +23,7 @@ from zina.ai_memory import build_messages as _ai_messages
 from zina.ai_memory import is_followup_question as _is_ai_followup
 from zina.db import _connect, all_rows, execute, one
 from zina.group_controls import is_feature_enabled
+from zina.member_names import linked_member_names
 from zina.roles import BASIC_POWER, GLOBAL_DEVELOPER_POWER, power
 
 router = Router()
@@ -374,25 +375,26 @@ async def challenge(m: Message):
 async def mypoints(m: Message):
     if m.chat.type == "private" or not m.from_user:
         return
-    row=await one("SELECT points FROM points WHERE chat_id=? AND user_id=?", (m.chat.id,m.from_user.id))
-    await m.reply(f"⭐ رصيد نقاطك: {row[0] if row else 0}")
+    row=await one("SELECT points FROM points WHERE chat_id=0 AND user_id=?", (m.from_user.id,))
+    await m.reply(f"⭐ رصيد نقاطك العالمي: {row[0] if row else 0}")
 
 @router.message(F.text == ".سمعتي")
 async def reputation(m: Message):
     if m.chat.type == "private" or not m.from_user:
         return
-    row=await one("SELECT points FROM points WHERE chat_id=? AND user_id=?", (m.chat.id,m.from_user.id))
-    await m.reply(f"🌟 سمعتك وتفاعلك: {row[0] if row else 0} نقطة")
+    row=await one("SELECT points FROM points WHERE chat_id=0 AND user_id=?", (m.from_user.id,))
+    await m.reply(f"🌟 سمعتك وتفاعلك العالمي: {row[0] if row else 0} نقطة")
 
 @router.message(F.text == ".المتصدرين")
 async def leaderboard(m: Message):
     if m.chat.type == "private":
         return
-    rows=await all_rows("SELECT user_id,points FROM points WHERE chat_id=? ORDER BY points DESC LIMIT 10",(m.chat.id,))
+    rows=await all_rows("SELECT user_id,points FROM points WHERE chat_id=0 ORDER BY points DESC,user_id LIMIT 10")
     if not rows:
         await m.reply("لا توجد نقاط مسجلة بعد.")
         return
-    await m.reply("🏆 <b>لوحة المتصدرين</b>\n"+"\n".join(f"{i}. <code>{u}</code> — {p}" for i,(u,p) in enumerate(rows,1)))
+    names = await linked_member_names([user_id for user_id, _points in rows])
+    await m.reply("🏆 <b>المتصدرون عالمياً</b>\n"+"\n".join(f"{i}. {names[u]} — {p}" for i,(u,p) in enumerate(rows,1)))
 
 @router.message(F.text.startswith(".موسيقى "))
 async def music(m: Message):

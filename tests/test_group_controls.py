@@ -28,13 +28,13 @@ class GroupControlCommandTests(unittest.IsolatedAsyncioTestCase):
                 ]
                 values = {button.callback_data for button in buttons}
                 action_row = message.reply.await_args.kwargs["reply_markup"].inline_keyboard[0]
-                self.assertEqual(action_row[0].callback_data, f"gctl:-10055:{feature}:1")
-                self.assertEqual(action_row[1].callback_data, f"gctl:-10055:{feature}:0")
-                self.assertIn("تفعيل", action_row[0].text)
-                self.assertIn("تعطيل", action_row[1].text)
+                self.assertEqual(action_row[0].callback_data, f"gctl:-10055:{feature}:55:1")
+                self.assertEqual(action_row[1].callback_data, f"gctl:-10055:{feature}:55:0")
+                self.assertTrue("مفعّل" in action_row[0].text or "تفعيل" in action_row[0].text)
+                self.assertTrue("متوقف" in action_row[1].text or "تعطيل" in action_row[1].text)
                 self.assertEqual(
                     values,
-                    {f"gctl:-10055:{feature}:0", f"gctl:-10055:{feature}:1"},
+                    {f"gctl:-10055:{feature}:55:0", f"gctl:-10055:{feature}:55:1"},
                 )
                 self.assertTrue(any("✅" in button.text or "⛔" in button.text for button in buttons))
                 message.reply.reset_mock()
@@ -69,6 +69,24 @@ class GroupControlCommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(execute.await_count, len(group_controls.CONTENT_CONTROL_COMMANDS))
             self.assertEqual(invalidate.call_count, len(group_controls.CONTENT_CONTROL_COMMANDS))
 
+    async def test_group_owner_cannot_use_another_users_control_button(self):
+        query = SimpleNamespace(
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=-10055, type="supergroup"),
+                edit_reply_markup=AsyncMock(),
+            ),
+            from_user=SimpleNamespace(id=99),
+            bot=SimpleNamespace(),
+            data="gctl:-10055:games_enabled:55:0",
+            answer=AsyncMock(),
+        )
+        with patch("zina.group_controls.set_feature_enabled", new=AsyncMock()) as save:
+            await group_controls.group_control_callback(query)
+        save.assert_not_awaited()
+        query.answer.assert_awaited_once_with(
+            "هذا الزر لا يخصك أو لا يخص هذه المجموعة.", show_alert=True
+        )
+
     async def test_inline_feature_button_saves_state_for_its_own_group(self):
         query = SimpleNamespace(
             message=SimpleNamespace(
@@ -77,7 +95,7 @@ class GroupControlCommandTests(unittest.IsolatedAsyncioTestCase):
             ),
             from_user=SimpleNamespace(id=55),
             bot=SimpleNamespace(),
-            data="gctl:-10055:games_enabled:0",
+            data="gctl:-10055:games_enabled:55:0",
             answer=AsyncMock(),
         )
         with (

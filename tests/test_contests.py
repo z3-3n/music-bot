@@ -96,8 +96,8 @@ class ContestStateTransitionTests(unittest.TestCase):
         self.assertFalse(can_transition_contest("finished", "finish"))
 
     def test_private_contest_deep_link_pattern_matches_start_payload(self):
-        self.assertRegex("/start contest_manual_-100123", CONTEST_START_PATTERN)
-        self.assertRegex("/start contest_ai_-100123", CONTEST_START_PATTERN)
+        self.assertRegex("/start contest_manual_-100123_55", CONTEST_START_PATTERN)
+        self.assertRegex("/start contest_ai_-100123_55", CONTEST_START_PATTERN)
         self.assertNotRegex("/start help", CONTEST_START_PATTERN)
 
 
@@ -133,6 +133,42 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.db_patch.stop()
         self.tmp.cleanup()
+
+    async def test_contest_final_standings_link_each_player_name(self):
+        from zina.contests import _finish_contest_locked
+
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode) VALUES(-100123,55,'manual')"
+        )
+        session = await db.execute(
+            "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status,current_no,question_message_id) "
+            "VALUES(?,?,?,'active',1,777)",
+            (draft.lastrowid, -100123, 55),
+        )
+        await db.execute(
+            "INSERT INTO contest_scores(session_id,user_id,display_name,rank_label,points) "
+            "VALUES(?,77,'Winner Name','عضو',5)",
+            (session.lastrowid,),
+        )
+        bot = SimpleNamespace(edit_message_text=AsyncMock())
+
+        self.assertTrue(await _finish_contest_locked(bot, session.lastrowid))
+        text = bot.edit_message_text.await_args.args[2]
+        self.assertIn('<a href="tg://user?id=77">Winner Name</a>', text)
+
+    async def test_live_contest_management_buttons_are_restricted_to_creator(self):
+        from zina.contests import _is_contest_starter
+
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode) VALUES(-100123,55,'manual')"
+        )
+        session = await db.execute(
+            "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status) "
+            "VALUES(?,?,?,'active')",
+            (draft.lastrowid, -100123, 55),
+        )
+        self.assertTrue(await _is_contest_starter(session.lastrowid, 55))
+        self.assertFalse(await _is_contest_starter(session.lastrowid, 99))
 
     async def test_insert_ids_come_from_the_insert_connection(self):
         inserted = await db.execute(

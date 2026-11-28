@@ -27,6 +27,18 @@ CREATE TABLE IF NOT EXISTS filters(
  PRIMARY KEY(chat_id,keyword)
 );
 CREATE TABLE IF NOT EXISTS points(chat_id INTEGER, user_id INTEGER, points INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
+CREATE INDEX IF NOT EXISTS idx_points_global_rank ON points(chat_id,points DESC,user_id);
+CREATE TABLE IF NOT EXISTS app_migrations(
+ name TEXT PRIMARY KEY,
+ applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS profile_likes(
+ target_user_id INTEGER NOT NULL,
+ liker_user_id INTEGER NOT NULL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(target_user_id,liker_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_profile_likes_target ON profile_likes(target_user_id);
 CREATE TABLE IF NOT EXISTS stats(chat_id INTEGER, user_id INTEGER, messages INTEGER DEFAULT 0, photos INTEGER NOT NULL DEFAULT 0, comments INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, actor INTEGER, action TEXT, target INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS votes(chat_id INTEGER, poll_id TEXT, user_id INTEGER, option_id INTEGER, PRIMARY KEY(chat_id,poll_id,user_id));
@@ -212,6 +224,7 @@ CREATE TABLE IF NOT EXISTS user_group_directory(
  PRIMARY KEY(chat_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_user_group_username ON user_group_directory(chat_id,username);
+CREATE INDEX IF NOT EXISTS idx_user_group_user_updated ON user_group_directory(user_id,updated_at DESC);
 CREATE TABLE IF NOT EXISTS points_ledger(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id INTEGER NOT NULL,
@@ -376,6 +389,27 @@ async def init_db():
             for column, definition in columns.items():
                 if column not in existing:
                     await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        migration = await db.execute(
+            "SELECT 1 FROM app_migrations WHERE name='global_points_v1'"
+        )
+        if not await migration.fetchone():
+            await db.execute("BEGIN IMMEDIATE")
+            await db.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS _global_points_migration("
+                "user_id INTEGER PRIMARY KEY,points INTEGER NOT NULL)"
+            )
+            await db.execute("DELETE FROM _global_points_migration")
+            await db.execute(
+                "INSERT INTO _global_points_migration(user_id,points) "
+                "SELECT user_id,COALESCE(SUM(points),0) FROM points GROUP BY user_id"
+            )
+            await db.execute("DELETE FROM points")
+            await db.execute(
+                "INSERT INTO points(chat_id,user_id,points) "
+                "SELECT 0,user_id,points FROM _global_points_migration"
+            )
+            await db.execute("DROP TABLE _global_points_migration")
+            await db.execute("INSERT INTO app_migrations(name) VALUES('global_points_v1')")
         await db.execute("DELETE FROM ai_messages WHERE created_at < (strftime('%s','now') - 604800)")
         await db.commit()
 

@@ -47,9 +47,33 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
         get_state.assert_not_awaited()
 
     def test_hub_has_real_section_callbacks(self):
-        keyboard = hub.main_keyboard()
+        keyboard = hub.main_keyboard(55)
         callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
-        self.assertEqual(callbacks, ["comp:section:votes", "comp:section:questions", "comp:section:draw"])
+        self.assertEqual(callbacks, ["comp:owner:55:section:votes", "comp:owner:55:section:questions", "comp:owner:55:section:draw"])
+
+    async def test_competition_entry_buttons_reject_non_author_even_if_manager(self):
+        query = SimpleNamespace(
+            data="comp:owner:55:section:votes",
+            from_user=SimpleNamespace(id=99),
+            answer=AsyncMock(),
+            message=SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup")),
+        )
+        await hub.competition_callbacks(query)
+        query.answer.assert_awaited_once_with(
+            "هذه الأزرار تخص صاحب الأمر الذي فتح القائمة.", show_alert=True
+        )
+
+    def test_competition_setup_links_embed_the_command_author(self):
+        buttons = hub._question_keyboard("zeena_bot", -100123, 55).inline_keyboard
+        self.assertIn("contest_manual_-100123_55", buttons[0][0].url)
+        self.assertIn("contest_ai_-100123_55", buttons[1][0].url)
+
+    async def test_campaign_management_controls_belong_only_to_the_creator(self):
+        campaign = {"creator_id": 55, "control_chat_id": -100, "channel_id": -200}
+        bot = SimpleNamespace(get_chat_member=AsyncMock())
+        self.assertTrue(await hub._authorized(bot, campaign, 55))
+        self.assertFalse(await hub._authorized(bot, campaign, 99))
+        bot.get_chat_member.assert_not_awaited()
 
     def test_deserving_phrase_matches_inside_arabic_sentence_with_diacritics(self):
         self.assertTrue(hub.contains_deserving_phrase("أعتقد أنه يَسْتَحِق الفوز فعلًا"))
@@ -183,6 +207,7 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(report.index("بالنجوم"), report.index("باللايكي"))
         self.assertIn("3 × 4 = 12 صوتاً", report)
         self.assertIn("المتصدر", report)
+        self.assertNotIn("|", report)
 
     async def test_existing_giveaway_tables_are_used_without_replacing_data(self):
         result = await db.execute(

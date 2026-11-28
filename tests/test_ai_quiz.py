@@ -117,7 +117,7 @@ class AIQuizSessionTests(unittest.IsolatedAsyncioTestCase):
             ("completed", 42),
         )
         self.assertEqual(
-            await db_module.one("SELECT points FROM points WHERE chat_id=-100 AND user_id=42"),
+            await db_module.one("SELECT points FROM points WHERE chat_id=0 AND user_id=42"),
             (5,),
         )
         self.assertEqual(

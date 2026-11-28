@@ -49,7 +49,7 @@ async def _get_bot_username(bot) -> str:
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key, timeout=45.0, max_retries=0) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
-CONTEST_START_PATTERN = r"^/start\s+contest_"
+CONTEST_START_PATTERN = r"^/start\s+contest_(?:manual|ai)_-?\d+_\d+$|^/start\s+contest_more_\d+$"
 LETTERS = ("أ", "ب", "ج", "د")
 DURATIONS = (0, 5, 10, 15, 20, 30, 45, 60)
 CATEGORIES = ("دينية", "ثقافية", "رياضيات", "علوم", "تاريخ", "جغرافيا", "ألغاز وذكاء", "رياضة", "تقنية", "معلومات عامة", "منوعات")
@@ -229,6 +229,11 @@ def can_stop_contest(is_group_owner: bool, is_contest_starter: bool, is_delegate
     return bool(is_group_owner or is_contest_starter or is_delegated)
 
 
+async def _is_contest_starter(session_id: int, user_id: int) -> bool:
+    row = await one("SELECT creator_id FROM contest_sessions WHERE id=?", (session_id,))
+    return bool(row and int(row[0]) == user_id)
+
+
 async def _can_stop(bot, session_id: int, user_id: int) -> bool:
     """Only the group creator, question author, or a delegate controls a live session."""
     session = await one(
@@ -287,15 +292,7 @@ async def _private_draft(user_id, bot=None):
 
 
 async def _can_edit_draft(bot, draft, user_id: int) -> bool:
-    if draft and draft[2] == user_id:
-        return True
-    if not draft:
-        return False
-    session = await one(
-        "SELECT id FROM contest_sessions WHERE draft_id=? AND status='awaiting_more'",
-        (draft[0],)
-    )
-    return bool(session and await _can_stop(bot, session[0], user_id))
+    return bool(draft and int(draft[2]) == user_id)
 
 
 async def _ask_question(message, draft_id):
@@ -320,7 +317,7 @@ async def contests_entry(message: Message):
 @router.message(CommandStart(deep_link=True), F.text.regexp(CONTEST_START_PATTERN))
 async def contest_deep_start(message: Message, command: CommandStart):
     payload = (command.args or "").strip()
-    match = re.fullmatch(r"contest_(manual|ai)_(-?\d+)", payload)
+    match = re.fullmatch(r"contest_(manual|ai)_(-?\d+)_(\d+)", payload)
     more = re.fullmatch(r"contest_more_(\d+)", payload)
     if not match and not more:
         return
@@ -329,15 +326,18 @@ async def contest_deep_start(message: Message, command: CommandStart):
     if more:
         session_id = int(more.group(1))
         session = await one("SELECT draft_id,chat_id,current_no FROM contest_sessions WHERE id=? AND status='awaiting_more'", (session_id,))
-        if not session or not await _can_stop(message.bot, session_id, message.from_user.id):
+        if not session or not await _is_contest_starter(session_id, message.from_user.id):
             await message.answer("إضافة الأسئلة متاحة لمن أعدّ المسابقة أو مالك المجموعة أو من وُكّل.")
             return
         await execute("UPDATE contest_drafts SET state='ready' WHERE id=?", (session[0],))
         await message.answer("📝 أرسل أسئلة إضافية لهذه المسابقة، ثم اضغط «العودة للمسابقة».",
             reply_markup=_append_keyboard(session[0]))
         return
-    mode, chat_raw = match.groups()
-    chat_id = int(chat_raw)
+    mode, chat_raw, owner_raw = match.groups()
+    chat_id, expected_owner = int(chat_raw), int(owner_raw)
+    if message.from_user.id != expected_owner:
+        await message.answer("رابط إعداد المسابقة يخص صاحب الأمر الذي فتحه في المجموعة.")
+        return
     if not await _can_create_contest(message.bot, chat_id, message.from_user.id, mode):
         required = "مالك أساسي وما فوق"
         await message.answer(f"⛔ إعداد هذه المسابقة متاح لرتبة {required} في المجموعة.")
@@ -430,7 +430,7 @@ async def contest_callbacks(q: CallbackQuery):
     if action == "finish":
         session_id=int(parts[2])
         s=await one("SELECT status FROM contest_sessions WHERE id=?",(session_id,))
-        if not s or not await _can_stop(q.bot,session_id,user_id):
+        if not s or not await _is_contest_starter(session_id,user_id):
             await _safe_callback_answer(
                 q,
                 "إنهاء المسابقة متاح لمالك المجموعة أو بادئ المسابقة أو من وكّله.",
@@ -465,7 +465,7 @@ async def contest_callbacks(q: CallbackQuery):
             )
             return
         session=await one("SELECT id,chat_id,question_message_id,current_no FROM contest_sessions WHERE draft_id=? AND status='awaiting_more'",(draft_id,))
-        if not session or not await _can_stop(q.bot,session[0],user_id):
+        if not session or not await _is_contest_starter(session[0],user_id):
             await _safe_callback_answer(
                 q, "لا توجد مسابقة تنتظر استكمال الأسئلة.", show_alert=True
             )
@@ -674,14 +674,14 @@ async def contest_callbacks(q: CallbackQuery):
             await _safe_callback_answer(q, "المسابقة غير موجودة.", show_alert=True)
             return
         if action in ("pause", "resume"):
-            if not await _can_stop(q.bot,session_id,user_id):
+            if not await _is_contest_starter(session_id,user_id):
                 await _safe_callback_answer(
                     q,
                     "التحكم بإيقاف واستكمال المسابقة متاح لمالك المجموعة أو بادئها أو من وكّله.",
                     show_alert=True,
                 )
                 return
-        elif not await _can_stop(q.bot,session_id,user_id):
+        elif not await _is_contest_starter(session_id,user_id):
             await _safe_callback_answer(
                 q,
                 "إرسال الأسئلة متاح لمن أعدّها أو مالك المجموعة أو من وُكّل.",
@@ -1311,10 +1311,11 @@ async def _finish_contest_locked(bot,session_id):
     lines=["🏁 <b>انتهت المسابقة!</b>","", "<b>توب النقاط — الإجابات الصحيحة فقط:</b>"]
     if rows:
         medals=("🥇","🥈","🥉")
-        for i,(_,name,rank_label,points) in enumerate(rows,1):
+        for i,(user_id,name,rank_label,points) in enumerate(rows,1):
             medal = medals[i-1] if i<=3 else f"{i}."
+            linked_name = f'<a href="tg://user?id={user_id}">{html.escape(name or "لاعب")}</a>'
             lines.append(
-                f"{medal} {html.escape(name or 'لاعب')} — {points} نقطة "
+                f"{medal} {linked_name} — {points} نقطة "
                 f"<i>({html.escape(rank_label or 'عضو')})</i>"
             )
     else:

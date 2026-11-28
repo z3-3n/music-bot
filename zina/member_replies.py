@@ -219,7 +219,7 @@ async def _send_profile_card(message: Message, owner_id: int, snapshot=""):
     return sent
 
 
-async def _member_replies_page(bot, chat_id: int, page: int):
+async def _member_replies_page(bot, chat_id: int, page: int, owner_id: int):
     count_row = await one("SELECT COUNT(*) FROM member_replies WHERE chat_id=?", (chat_id,))
     total = count_row[0] if count_row else 0
     page_size = 40
@@ -237,9 +237,9 @@ async def _member_replies_page(bot, chat_id: int, page: int):
     )
     buttons = []
     if page > 0:
-        buttons.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"mrlist:{chat_id}:{page - 1}"))
+        buttons.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"mrlist:{owner_id}:{chat_id}:{page - 1}"))
     if page + 1 < page_count:
-        buttons.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"mrlist:{chat_id}:{page + 1}"))
+        buttons.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"mrlist:{owner_id}:{chat_id}:{page + 1}"))
     markup = InlineKeyboardMarkup(inline_keyboard=[buttons]) if buttons else None
     return "\n".join(lines), markup
 
@@ -249,22 +249,22 @@ async def list_member_replies(message: Message):
     if message.chat.type == "private":
         await message.reply("ردود الأعضاء تظهر داخل المجموعة.")
         return
-    text, markup = await _member_replies_page(message.bot, message.chat.id, 0)
+    text, markup = await _member_replies_page(message.bot, message.chat.id, 0, message.from_user.id)
     await message.reply(text, reply_markup=markup)
 
 
 @router.callback_query(F.data.startswith("mrlist:"))
 async def member_reply_list_page_callback(query: CallbackQuery):
     try:
-        _, chat_raw, page_raw = (query.data or "").split(":", 2)
-        chat_id, page = int(chat_raw), int(page_raw)
+        _, owner_raw, chat_raw, page_raw = (query.data or "").split(":", 3)
+        owner_id, chat_id, page = int(owner_raw), int(chat_raw), int(page_raw)
     except ValueError:
         await query.answer("زر القائمة غير صالح.", show_alert=True)
         return
-    if not query.message or query.message.chat.id != chat_id:
-        await query.answer("هذه القائمة ليست في هذه المحادثة.", show_alert=True)
+    if not query.message or query.message.chat.id != chat_id or query.from_user.id != owner_id:
+        await query.answer("هذه القائمة تخص صاحب الأمر فقط.", show_alert=True)
         return
-    text, markup = await _member_replies_page(query.bot, chat_id, page)
+    text, markup = await _member_replies_page(query.bot, chat_id, page, owner_id)
     await query.message.edit_text(text, reply_markup=markup)
     await query.answer()
 

@@ -27,7 +27,7 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
 
         member = SimpleNamespace(status="member", custom_title="لقب تجريبي")
         profile = SimpleNamespace(bio="نبذة تجريبية", username="sample_user")
-        photos = SimpleNamespace(photos=[[SimpleNamespace(file_id="profile-photo")]])
+        photos = SimpleNamespace(total_count=6, photos=[[SimpleNamespace(file_id="profile-photo")]])
         bot = SimpleNamespace(
             get_chat_member=AsyncMock(return_value=member),
             get_chat=AsyncMock(return_value=profile),
@@ -37,18 +37,51 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
             text="ايدي", chat=SimpleNamespace(id=-100123, type="supergroup", title="الاختبار"),
             from_user=SimpleNamespace(id=55, full_name="اسم العضو", username="sample_user"),
             reply_to_message=None, bot=bot, answer=AsyncMock(), answer_photo=AsyncMock(),
+            reply=AsyncMock(), reply_photo=AsyncMock(),
         )
         with patch.object(rank_commands, "one", new=AsyncMock(side_effect=rank_one)), \
              patch.object(rank_commands, "outgoing_photo_upload", new=AsyncMock(return_value="profile-photo")), \
              patch("zina.reply_templates.one", new=AsyncMock(side_effect=template_one)), \
              patch("zina.reply_templates.get_role", new=AsyncMock(return_value="مميز")):
             await rank_commands.text_id_command(message)
-        message.answer_photo.assert_awaited_once()
-        caption = message.answer_photo.await_args.kwargs["caption"]
+        message.reply_photo.assert_awaited_once()
+        caption = message.reply_photo.await_args.kwargs["caption"]
         for label in ("𝙽𝙰𝙼𝙴 اسم العضو", "𝙺𝚂𝙴 @sample_user", "𝚂𝚃𝙰 مميز", "𝙼𝚂𝙶 24", "𝙸𝙳 55", "𝚃𝙸𝚃𝙻𝙴 لقب تجريبي", "𝙱𝙸𝙾 نبذة تجريبية ௸"):
             self.assertIn(label, caption)
-        self.assertEqual(message.answer_photo.await_args.args[0], "profile-photo")
-        self.assertTrue(message.answer_photo.await_args.kwargs["reply_markup"].inline_keyboard)
+        self.assertEqual(message.reply_photo.await_args.args[0], "profile-photo")
+        self.assertIn("tg://user?id=55", caption)
+        self.assertEqual(message.reply_photo.await_args.kwargs["reply_markup"].inline_keyboard[1][0].text, "🖤 إعجاب (0)")
+
+
+    async def test_profile_likes_are_global_unique_and_shared_by_all_cards(self):
+        profile_button = rank_commands._profile_keyboard(77, "اسم الهدف", "target_user", 3)
+        query = SimpleNamespace(
+            data="profile:like:77",
+            from_user=SimpleNamespace(id=23),
+            message=SimpleNamespace(
+                reply_markup=profile_button,
+                edit_reply_markup=AsyncMock(),
+            ),
+            answer=AsyncMock(),
+        )
+        with (
+            patch.object(rank_commands, "execute", new=AsyncMock(side_effect=[
+                SimpleNamespace(rowcount=1), SimpleNamespace(rowcount=0),
+            ])) as insert,
+            patch.object(rank_commands, "one", new=AsyncMock(return_value=(4,))) as count,
+        ):
+            await rank_commands.profile_like_callback(query)
+            await rank_commands.profile_like_callback(query)
+
+        self.assertEqual(insert.await_count, 2)
+        self.assertEqual(insert.await_args.args[0], "INSERT OR IGNORE INTO profile_likes(target_user_id,liker_user_id) VALUES(?,?)")
+        self.assertEqual(insert.await_args.args[1], (77, 23))
+        self.assertEqual(count.await_count, 1)
+        self.assertEqual(count.await_args.args[1], (77,))
+        self.assertEqual(query.message.edit_reply_markup.await_count, 1)
+        self.assertIn("🖤 إعجاب (4)", query.message.edit_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard[1][0].text)
+        self.assertEqual(query.answer.await_args_list[0].args[0], "وصل إعجابك 🖤")
+        self.assertEqual(query.answer.await_args_list[1].args[0], "إعجابك مسجل من قبل 🖤")
 
     async def test_reply_template_expands_all_requested_profile_and_stat_placeholders(self):
         from zina.reply_templates import render_reply_template
@@ -130,6 +163,22 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("عضو 2", body)
         self.assertNotIn("عضو 3", body)
         self.assertEqual(message.bot.get_chat_member.await_count, 2)
+
+    async def test_linked_member_name_helper_uses_latest_username_or_display_name(self):
+        from zina.member_names import linked_member_names
+
+        with patch(
+            "zina.member_names.all_rows",
+            new=AsyncMock(return_value=[
+                (7, "fresh_name", "Newest Name"),
+                (7, "old_name", "Older Name"),
+                (9, None, "Display Name"),
+            ]),
+        ):
+            names = await linked_member_names([7, 9, 11])
+        self.assertEqual(names[7], '<a href="tg://user?id=7">@fresh_name</a>')
+        self.assertEqual(names[9], '<a href="tg://user?id=9">Display Name</a>')
+        self.assertEqual(names[11], '<a href="tg://user?id=11">عضو 11</a>')
 
     async def test_lock_rank_keyboard_routes_each_rank_to_an_indexed_callback(self):
         keyboard = _command_lock_keyboard(55, "session-token")

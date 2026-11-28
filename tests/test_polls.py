@@ -86,6 +86,7 @@ class PollPayloadTests(unittest.TestCase):
         self.assertIn("2. الثاني — 0 صوت", result)
         self.assertIn("3. الثالث — 1 صوت", result)
         self.assertIn("إجمالي المصوتين المسجلين: 4", result)
+        self.assertNotIn("|", result)
 
     def test_poll_results_escape_user_supplied_html(self):
         result = format_poll_results(

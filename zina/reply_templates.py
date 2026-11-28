@@ -92,7 +92,7 @@ async def render_reply_template(bot, chat_id: int, user, answer: str, markdown: 
 
     points = None
     if group_chat and "#النقاط" in needed:
-        points = await one("SELECT points FROM points WHERE chat_id=? AND user_id=?", (chat_id, user.id))
+        points = await one("SELECT points FROM points WHERE chat_id=0 AND user_id=?", (user.id,))
     edits = None
     if group_chat and "#التعديل" in needed:
         edits = await one("SELECT COUNT(*) FROM audit WHERE chat_id=? AND actor=?", (chat_id, user.id))

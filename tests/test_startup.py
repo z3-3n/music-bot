@@ -49,8 +49,54 @@ class StartupSmokeTests(unittest.IsolatedAsyncioTestCase):
         bot.set_my_commands.assert_awaited_once()
         self.assertIn("continuing startup", logs.output[0])
 
+    async def test_polling_retries_after_temporary_telegram_dns_failure(self):
+        from aiogram.exceptions import TelegramNetworkError
+        from aiogram.methods import GetMe
+
+        module = importlib.import_module("main")
+        polling = AsyncMock(
+            side_effect=[
+                TelegramNetworkError(method=GetMe(), message="temporary DNS failure"),
+                None,
+            ]
+        )
+        dispatcher = SimpleNamespace(
+            start_polling=polling,
+            resolve_used_update_types=lambda: ["message"],
+        )
+        with (
+            self.assertLogs("main", level="WARNING") as logs,
+            patch("main.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            await module._run_polling_with_retry(dispatcher, object())
+        self.assertEqual(polling.await_count, 2)
+        self.assertEqual(polling.await_args.kwargs["close_bot_session"], False)
+        sleep.assert_awaited_once_with(module.POLLING_RETRY_DELAY_SECONDS)
+        self.assertIn("retrying", logs.output[0])
+
 
 class DatabaseMigrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_group_points_are_merged_into_global_balances_once(self):
+        from zina import db
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = str(Path(directory) / "legacy-points.sqlite3")
+            async with aiosqlite.connect(database_path) as connection:
+                await connection.execute(
+                    "CREATE TABLE points(chat_id INTEGER,user_id INTEGER,points INTEGER,"
+                    "PRIMARY KEY(chat_id,user_id))"
+                )
+                await connection.executemany(
+                    "INSERT INTO points(chat_id,user_id,points) VALUES(?,?,?)",
+                    [(-100, 7, 12), (-200, 7, 8), (-100, 9, 5)],
+                )
+                await connection.commit()
+            with patch("zina.db.DB_PATH", database_path):
+                await db.init_db()
+                await db.init_db()
+                rows = await db.all_rows("SELECT chat_id,user_id,points FROM points ORDER BY user_id")
+            self.assertEqual(rows, [(0, 7, 20), (0, 9, 5)])
+
     async def test_existing_user_directory_gets_display_name_column(self):
         from zina import db
 
