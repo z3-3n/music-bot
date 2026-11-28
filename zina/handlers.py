@@ -366,31 +366,9 @@ async def bot_call_reply(m: Message):
 
 @router.message(Command("help"))
 async def help_command(m: Message):
-    from zina.owner_commands import command_menu_keyboard
+    from zina.owner_commands import show_command_menu
 
-    await m.answer(
-        "🖤 <b>قائمة أوامر زينا | ZEENA</b>\n\n"
-        "<b>الأساسيات:</b> /start ، /commands ، /help ، /id ، /panel ، /stats ، /shortcuts ، ا أو ايدي لبطاقة الآيدي\n"
-        "<b>المطورون:</b> /dev أو لوحة المطورين (لأعضاء فريق ZEENA فقط وفي الخاص).\n"
-        "<b>الإدارة:</b> حظر ، فك حظر ، طرد ، كتم ، فك كتم ، تحذير ، مسح ، تثبيت\n"
-        "<b>الحماية:</b> ترحيب تشغيل/ايقاف ، منع الروابط تشغيل/ايقاف ، منع التكرار تشغيل/ايقاف\n"
-        "<b>إنذارات المالك:</b> تفعيل الانذارات / تعطيل الانذارات (للأساسي أو مالك المجموعة/القناة).\n"
-        "<b>القوانين والردود:</b> قوانين ، اضف قوانين النص ، اضف رد الكلمة = الرد ، حذف رد الكلمة\n"
-        "<b>الرتب:</b> بالرد على العضو: رفع اسم الرتبة / تنزيل اسم الرتبة\n"
-        "<b>قفل الأوامر:</b> قفل امر ثم أرسل اسم الأمر واختر الرتبة، وفتح امر ثم أرسل اسم الأمر\n"
-        "<b>الترفيه:</b> نكتة ، حقيقة ، تحدي ، لغز ، تصويت السؤال ثم الخيارات في أسطر منفصلة، ومسابقات الأسئلة\n"
-        "<b>النقاط والبنك:</b> نقاطي ، سمعتي ، رصيدي ، كشف حساب ، سجل البنك ، متصدرين البنك ، تحويل (بالرد) ، مكافأتي ، اضف نقاط ، خصم نقاط\n"
-        "<b>الألعاب:</b> الألعاب ، لغز ، رياضيات ، عواصم ، أعلام ، إنجليزي ، إيموجي ، دين ، عامة ، كلمات ، حروف ، المختلف ، العكس ، أمثلة ، الأسرع ، ترتيب ، تفكيك ، كتابة ، اسألني\n"
-        "<b>المجتمع:</b> بالرد: اهمس/همسه/همس/ه لإرسال همسة لعضو؛ اهمسلي وحدها لهمسة ذكاء سرية يقرأها صاحبها من زر في المجموعة؛ صيح لتنبيه العضو. تفعيل/تعطيل اهمس للمدير وما فوق. المسابقات والسحوبات مستمرة.\n"
-        "<b>الردود:</b> اضف رد ثم الاسم ثم النص/الوسائط، الردود؛ اضف ردي ثم كلمة النداء، إعدادات ردي، ردود الاعضاء. للمميز: اضف رد مميز ثم الكلمة والردود واضغط أزرار إضافة/تم، الردود المميزة.\n"
-        "<b>الصوتيات:</b> الصوتيات ، اضف صوت الاسم ثم أرسل الملف، مسح صوت الاسم، مسح الصوتيات (للمالك الأساسي وما فوق)\n"
-        "<b>التسلية:</b> رتب التسلية ، تفعيل رتب التسلية ، تعطيل رتب التسلية\n"
-        "<b>الرسائل الخاصة:</b> أرسل خاص @username أو الآيدي ثم نص الرسالة (للمدير وما فوق)\n"
-        "<b>الذكاء:</b> سؤال+ اكتب سؤالك وواصل الاستفسار في نفس المحادثة لمدة 7 أيام (منفصل عن الردود العامة). الردود العامة الذكية: تفعيل/تعطيل الردود العامة؛ عند تشغيلها يرد زينا على الكلام العادي في المجموعة بحد أقصى سطرين. تشغيل الذكاء / ايقاف الذكاء يتحكم بميزات الذكاء (للمالك وما فوق).\n"
-        "<b>أوامر إضافية:</b> قفل امر ثم اختر الرتبة من الأزرار، ضع تفاعل الكلمة (لصاحب المجموعة والمطورين)، تفعيل/تعطيل الايدي بالصورة، تفعيل/تعطيل التشويش، والاختصارات. كل رسالة فيها بوت تتفاعل ❤️.\n\n"
-        "ملاحظة: الموسيقى داخل المكالمات تحتاج مكوّناً صوتياً منفصلاً، وليست مفعّلة في نسخة Bot API الحالية.",
-        reply_markup=command_menu_keyboard(),
-    )
+    await show_command_menu(m)
 
 
 @router.callback_query(F.data == "zinastart:settings")
@@ -770,11 +748,11 @@ def submenu_keyboard(
         rows = [
             [
                 InlineKeyboardButton(
-                    text=f"{'✅ مقفول' if content_lock_state.get(lock_type, False) else '🔒 قفل'} {label}",
+                    text=f"{'✅ قفل' if content_lock_state.get(lock_type, False) else '🔒 قفل'} {label}",
                     callback_data=f"zina:content_set:{lock_type}:1",
                 ),
                 InlineKeyboardButton(
-                    text=f"{'🔓 فتح' if content_lock_state.get(lock_type, False) else '✅ مفتوح'} {label}",
+                    text=f"{'🔓 فتح' if content_lock_state.get(lock_type, False) else '✅ فتح'} {label}",
                     callback_data=f"zina:content_set:{lock_type}:0",
                 ),
             ]
@@ -787,11 +765,11 @@ def submenu_keyboard(
         rows = [
             [
                 InlineKeyboardButton(
-                    text=f"{'✅ مفعّل' if feature_state.get(key, default) else '🟢 تفعيل'} {label}",
+                    text=f"{'✅ تفعيل' if feature_state.get(key, default) else '🟢 تفعيل'} {label}",
                     callback_data=f"zina:feature_set:{key}:1",
                 ),
                 InlineKeyboardButton(
-                    text=f"{'⛔ تعطيل' if feature_state.get(key, default) else '✅ معطّل'} {label}",
+                    text=f"{'⛔ تعطيل' if feature_state.get(key, default) else '✅ تعطيل'} {label}",
                     callback_data=f"zina:feature_set:{key}:0",
                 ),
             ]
@@ -1589,6 +1567,9 @@ async def text_handler(m: Message):
         )
         pending_custom_command.pop((chat_id, uid), None)
         await m.reply(f"تم اعتماد الاسم البديل «{html.escape(alias)}» للأمر «{html.escape(old_command)}».")
+        from zina.owner_commands import show_updated_shortcuts
+
+        await show_updated_shortcuts(m)
         return
 
     reaction_state = pending_word_reaction.get((chat_id, uid))

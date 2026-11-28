@@ -344,6 +344,9 @@ class CommandTextMiddleware(BaseMiddleware):
                     f"✅ تم حفظ «{html.escape(alias)}» كاختصار للأمر «{html.escape(old_command)}». "
                     f"اكتب «{html.escape(alias)}» لاحقاً لتنفيذ الأمر."
                 )
+                from zina.owner_commands import show_updated_shortcuts
+
+                await show_updated_shortcuts(event)
                 return
 
         if event.chat.type != "private" and text:

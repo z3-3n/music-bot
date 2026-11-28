@@ -210,7 +210,7 @@ class ZinaCoreTests(unittest.TestCase):
             for callback in (f"zina:feature_set:{key}:0", f"zina:feature_set:{key}:1")
         }.issubset(callbacks))
         labels = [button.text for button in buttons]
-        self.assertIn("✅ مفعّل ردود الأعضاء", labels)
+        self.assertIn("✅ تفعيل ردود الأعضاء", labels)
         self.assertIn("🟢 تفعيل التشويش التلقائي", labels)
         self.assertIn("⛔ تعطيل الهمس", labels)
 

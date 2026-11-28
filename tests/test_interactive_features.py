@@ -149,14 +149,21 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row[2], "11")
         self.assertEqual(json.loads(row[3]), {"name": "مستخدم الاختبار", "username": "tester"})
 
-    async def test_help_text_has_real_line_breaks_between_sections(self):
+    async def test_help_opens_the_paginated_commands_menu(self):
         message = SimpleNamespace(answer=AsyncMock())
         await handlers.help_command(message)
+        message.answer.assert_awaited_once()
         text = message.answer.await_args.args[0]
-        self.assertIn("\n", text)
-        self.assertNotIn(r"\n", text)
-        self.assertIn("القناة).\n<b>القوانين والردود:", text)
-        self.assertIn("خصم نقاط\n<b>الألعاب:", text)
+        self.assertIn("دليل أوامر زينا", text)
+        keyboard = message.answer.await_args.kwargs["reply_markup"]
+        callbacks = {
+            button.callback_data
+            for row in keyboard.inline_keyboard
+            for button in row
+        }
+        self.assertIn("cmdmenu:section:moderation", callbacks)
+        self.assertIn("cmdmenu:page:1", callbacks)
+        self.assertNotIn("cmdmenu:section:developers", callbacks)
 
     async def test_whisper_uses_same_configured_groq_client_as_general_ai(self):
         from zina import extra
