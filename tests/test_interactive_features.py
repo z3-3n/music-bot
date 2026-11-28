@@ -187,6 +187,32 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("متوقف", message.answer.await_args.args[0])
         rate_allowed.assert_not_awaited()
 
+    async def test_random_whisper_falls_back_to_a_sanaani_card_when_groq_fails(self):
+        ai = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(
+                create=AsyncMock(side_effect=RuntimeError("temporary Groq failure"))
+            ))
+        )
+        message = self.message("اهمسلي")
+        with (
+            patch.object(whispers, "_AI", ai),
+            patch.object(whispers, "_ai_enabled_for_whispers", new=AsyncMock(return_value=True)),
+            patch.object(whispers, "_whispers_enabled", new=AsyncMock(return_value=True)),
+            patch.object(whispers, "_rate_allowed", new=AsyncMock(return_value=True)),
+        ):
+            await whispers.send_random_whisper(message)
+
+        self.assertIn("همستك السرية جاهزة", message.reply.await_args.args[0])
+        button = message.reply.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+        self.assertEqual(button.text, "👁️ رؤية الهمسة")
+        card_id = int(button.callback_data.rsplit(":", 1)[1])
+        row = await db.one(
+            "SELECT requester_id,text_content FROM random_whisper_cards WHERE id=?",
+            (card_id,),
+        )
+        self.assertEqual(row[0], 11)
+        self.assertIn(row[1], whispers._RANDOM_WHISPER_FALLBACKS)
+
     async def test_random_whisper_is_ai_generated_and_hidden_in_a_requester_only_alert(self):
         ai = SimpleNamespace(
             chat=SimpleNamespace(
@@ -209,9 +235,9 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
         ai.chat.completions.create.assert_awaited_once()
         message.bot.send_message.assert_not_awaited()
         reply = message.reply.await_args
-        self.assertIn("همسة ما يقدر يقرأها غيرك", reply.args[0])
+        self.assertIn("همستك السرية جاهزة", reply.args[0])
         button = reply.kwargs["reply_markup"].inline_keyboard[0][0]
-        self.assertEqual(button.text, "📩 اقرأ همستك السرية")
+        self.assertEqual(button.text, "👁️ رؤية الهمسة")
         card_id = int(button.callback_data.split(":")[-1])
         row = await db.one(
             "SELECT chat_id,requester_id,text_content FROM random_whisper_cards WHERE id=?",
@@ -227,7 +253,7 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
         )
         await whispers.whisper_callback(owner_query)
         owner_query.answer.assert_awaited_once_with(
-            "💌 همستك:\nيا زين ضحكتك، عاد قلبي من شافها قال ذلحين بنسكن صنعاء!",
+            "يا زين ضحكتك، عاد قلبي من شافها قال ذلحين بنسكن صنعاء!",
             show_alert=True,
         )
 
