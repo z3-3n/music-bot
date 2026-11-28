@@ -53,6 +53,11 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
                 created_at TEXT,PRIMARY KEY(chat_id,keyword)
             );
             CREATE TABLE stats(chat_id INTEGER,user_id INTEGER,messages INTEGER DEFAULT 0,PRIMARY KEY(chat_id,user_id));
+            CREATE TABLE game_sessions(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id INTEGER,game_name TEXT,question TEXT,
+                answer TEXT,created_by INTEGER,winner_id INTEGER,reward INTEGER,status TEXT,
+                expires_at REAL,created_at TEXT,completed_at TEXT
+            );
             INSERT INTO stats(chat_id,user_id,messages) VALUES(-100,11,9);
             INSERT INTO whispers(id,group_id,sender_id,recipient_id,state) VALUES(1,-100,11,22,'sent');
         """)
@@ -64,6 +69,8 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
             filter_columns = {row[1] for row in await db.all_rows("PRAGMA table_info(filters)")}
             special_columns = {row[1] for row in await db.all_rows("PRAGMA table_info(special_replies)")}
             stats_columns = {row[1] for row in await db.all_rows("PRAGMA table_info(stats)")}
+            game_columns = {row[1] for row in await db.all_rows("PRAGMA table_info(game_sessions)")}
+            self.assertTrue({"options_json", "message_id"}.issubset(game_columns))
             self.assertTrue({"group_name", "entities_json", "pending_entities_json"}.issubset(whisper_columns))
             self.assertTrue({"content_type", "media_file_id", "caption"}.issubset(filter_columns))
             self.assertIn("responses_per_trigger", special_columns)

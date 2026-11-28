@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import time
@@ -19,7 +20,9 @@ from zina.games import (
     GAME_ALIASES,
     GAME_PACK,
     SAFE_ENTERTAINMENT,
+    ActiveGameFilter,
     format_game_prompt,
+    game_answer_button,
     is_correct_answer,
     normalize_answer,
     start_game,
@@ -136,6 +139,125 @@ class GameExpiryTests(unittest.IsolatedAsyncioTestCase):
                     "SELECT status FROM game_sessions WHERE chat_id=-10077"
                 )).fetchall()
             self.assertEqual([row[0] for row in rows], ["cancelled"])
+
+
+    async def test_general_question_uses_four_choice_buttons_and_stores_the_answer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = f"{directory}/general-buttons.sqlite3"
+            async with aiosqlite.connect(db_path) as db:
+                await db.executescript(SCHEMA)
+            send = AsyncMock(return_value=SimpleNamespace(message_id=321))
+            message = self.message(send)
+            with (
+                patch("zina.games.DB_PATH", db_path),
+                patch("zina.games.is_feature_enabled", new=AsyncMock(return_value=True)),
+                patch("zina.games.random.choice", return_value=(
+                    "ما الغاز الذي تحتاجه النباتات في البناء الضوئي؟", "ثاني أكسيد الكربون"
+                )),
+                patch("zina.games.random.shuffle", side_effect=lambda options: None),
+            ):
+                await start_game(message, "سؤال")
+            send.assert_awaited_once()
+            self.assertIn("اختر الإجابة من الأزرار", send.await_args.args[0])
+            markup = send.await_args.kwargs["reply_markup"]
+            buttons = [button for row in markup.inline_keyboard for button in row]
+            self.assertEqual([button.text for button in buttons], [
+                "ثاني أكسيد الكربون", "الأكسجين", "النيتروجين", "الهيدروجين"
+            ])
+            self.assertEqual(
+                [button.callback_data for button in buttons],
+                ["gameanswer:1:0", "gameanswer:1:1", "gameanswer:1:2", "gameanswer:1:3"],
+            )
+            async with aiosqlite.connect(db_path) as db:
+                row = await (await db.execute(
+                    "SELECT answer,options_json,message_id FROM game_sessions WHERE id=1"
+                )).fetchone()
+            self.assertEqual(row[0], "ثاني أكسيد الكربون")
+            self.assertEqual(json.loads(row[1]), [button.text for button in buttons])
+            self.assertEqual(row[2], 321)
+
+    async def _create_general_button_game(self, db_path):
+        async with aiosqlite.connect(db_path) as db:
+            await db.executescript(SCHEMA)
+            await db.execute(
+                "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at,"
+                "options_json,message_id) VALUES(-10077,'عامة','سؤال؟','ثاني أكسيد الكربون',77,5,?,?,321)",
+                (time.time() + 60, json.dumps([
+                    "ثاني أكسيد الكربون", "الأكسجين", "النيتروجين", "الهيدروجين"
+                ], ensure_ascii=False)),
+            )
+            await db.commit()
+
+    @staticmethod
+    def _game_callback(option_id):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-10077, type="supergroup"),
+            message_id=321,
+            edit_text=AsyncMock(),
+            edit_reply_markup=AsyncMock(),
+            answer=AsyncMock(),
+        )
+        return SimpleNamespace(
+            data=f"gameanswer:1:{option_id}",
+            message=message,
+            from_user=SimpleNamespace(id=88, is_bot=False, full_name="المجيب"),
+            answer=AsyncMock(),
+        )
+
+    async def test_general_button_wrong_answer_reveals_correct_option(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = f"{directory}/general-wrong.sqlite3"
+            await self._create_general_button_game(db_path)
+            query = self._game_callback(1)
+            with (
+                patch("zina.games.DB_PATH", db_path),
+                patch("zina.games.is_feature_enabled", new=AsyncMock(return_value=True)),
+            ):
+                await game_answer_button(query)
+            query.message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+            query.message.answer.assert_awaited_once_with(
+                "خطأ ياتنح روح قوي معلوماتك اكثر وارجع تعال عندي اسأل😏😜\n"
+                "الإجابة الصحيحة هي: <b>ثاني أكسيد الكربون</b>"
+            )
+            async with aiosqlite.connect(db_path) as db:
+                row = await (await db.execute(
+                    "SELECT status,winner_id FROM game_sessions WHERE id=1"
+                )).fetchone()
+            self.assertEqual(row, ("completed", None))
+
+    async def test_general_button_correct_answer_awards_group_bank_points(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = f"{directory}/general-correct.sqlite3"
+            await self._create_general_button_game(db_path)
+            query = self._game_callback(0)
+            with (
+                patch("zina.games.DB_PATH", db_path),
+                patch("zina.games.is_feature_enabled", new=AsyncMock(return_value=True)),
+            ):
+                await game_answer_button(query)
+            query.message.edit_text.assert_awaited_once_with(
+                "✅ صحيح! أضيفت 5 نقاط إلى بنكك.", reply_markup=None
+            )
+            async with aiosqlite.connect(db_path) as db:
+                points = await (await db.execute(
+                    "SELECT points FROM points WHERE chat_id=-10077 AND user_id=88"
+                )).fetchone()
+            self.assertEqual(points, (5,))
+
+    async def test_text_answer_handler_does_not_consume_button_game_answers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = f"{directory}/general-filter.sqlite3"
+            await self._create_general_button_game(db_path)
+            message = SimpleNamespace(
+                text="ثاني أكسيد الكربون",
+                chat=SimpleNamespace(id=-10077, type="supergroup"),
+                from_user=SimpleNamespace(id=88, is_bot=False),
+            )
+            with (
+                patch("zina.games.DB_PATH", db_path),
+                patch("zina.games.is_feature_enabled", new=AsyncMock(return_value=True)),
+            ):
+                self.assertFalse(await ActiveGameFilter()(message))
 
 
 class SharedBankAndGamesTests(unittest.TestCase):
