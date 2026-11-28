@@ -1,5 +1,6 @@
 import asyncio
 import html
+import json
 import logging
 import random
 import re
@@ -9,7 +10,12 @@ import aiosqlite
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import BaseFilter
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from zina.bank import apply_points_in_transaction
 from zina.config import DB_PATH
@@ -111,6 +117,15 @@ GAME_PACK = {
     ],
 }
 
+GENERAL_BUTTON_OPTIONS = {
+    "ما أكبر كوكب في المجموعة الشمسية؟": ["المشتري", "زحل", "الأرض", "المريخ"],
+    "كم عدد قارات العالم؟": ["سبع", "خمس", "ست", "ثمان"],
+    "ما الغاز الذي تحتاجه النباتات في البناء الضوئي؟": [
+        "ثاني أكسيد الكربون", "الأكسجين", "النيتروجين", "الهيدروجين",
+    ],
+}
+WRONG_GENERAL_GAME_TEXT = "خطأ ياتنح روح قوي معلوماتك اكثر وارجع تعال عندي اسأل😏😜"
+
 GAME_ALIASES = {
     "حزورة": "لغز",
     "أسئلة": "عامة",
@@ -122,9 +137,27 @@ GAME_ALIASES = {
 }
 
 
-def format_game_prompt(game_name: str, question: str, reward: int, duration_label: str) -> str:
-    return (f"🎮 <b>لعبة {html.escape(game_name)}</b>\n{html.escape(question)}\n"
-            f"🏆 الجائزة: {reward} نقاط\n⏳ الوقت: {duration_label}\nأرسل الإجابة برسالة عادية.")
+def format_game_prompt(
+    game_name: str,
+    question: str,
+    reward: int,
+    duration_label: str,
+    *,
+    use_buttons: bool = False,
+) -> str:
+    answer_hint = "اختر الإجابة من الأزرار — لكل عضو محاولة واحدة." if use_buttons else "أرسل الإجابة برسالة عادية."
+    return (
+        f"🎮 <b>لعبة {html.escape(game_name)}</b>\n{html.escape(question)}\n"
+        f"🏆 الجائزة: {reward} نقاط\n⏳ الوقت: {duration_label}\n{answer_hint}"
+    )
+
+
+def general_game_keyboard(game_id: int, options: list[str]) -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(text=option, callback_data=f"gameanswer:{game_id}:{index}")
+        for index, option in enumerate(options)
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[buttons[:2], buttons[2:]])
 
 
 def normalize_answer(value: str) -> str:
@@ -150,13 +183,13 @@ class ActiveGameFilter(BaseFilter):
         if message.from_user.is_bot or message.text.strip().startswith((".", "/", "!")):
             return False
         row = await _active_game(message.chat.id)
-        return row is not None
+        return row is not None and row[1] == "[]"
 
 
 async def _active_game(chat_id: int):
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "SELECT id FROM game_sessions WHERE chat_id=? AND status='active' "
+            "SELECT id,options_json FROM game_sessions WHERE chat_id=? AND status='active' "
             "AND expires_at>? ORDER BY id DESC LIMIT 1",
             (chat_id, time.time()),
         )
@@ -176,6 +209,11 @@ async def start_game(m: Message, game_name: str):
         await m.answer("هذه اللعبة لم تُفعّل في حزمة الألعاب الحالية.")
         return
     question, answer = random.choice(questions)
+    options = GENERAL_BUTTON_OPTIONS.get(question)
+    if options:
+        options = list(options)
+        random.shuffle(options)
+    options_json = json.dumps(options, ensure_ascii=False) if options else "[]"
     duration = GAME_DURATIONS.get(canonical, GAME_DURATION_SECONDS)
     duration_label = f"{duration} ثانية" if duration < 60 else f"{duration // 60} دقائق"
     now = time.time()
@@ -188,10 +226,10 @@ async def start_game(m: Message, game_name: str):
                 (m.chat.id, now),
             )
             cursor = await db.execute(
-                "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at) "
-                "VALUES(?,?,?,?,?,?,?)",
+                "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at,options_json) "
+                "VALUES(?,?,?,?,?,?,?,?)",
                 (m.chat.id, canonical, question, answer, m.from_user.id,
-                 REWARD_POINTS, now + duration),
+                 REWARD_POINTS, now + duration, options_json),
             )
             session_id = cursor.lastrowid
             await db.commit()
@@ -199,7 +237,20 @@ async def start_game(m: Message, game_name: str):
         await m.answer("هناك لعبة نشطة حالياً في هذه المجموعة. أكملوا السؤال الحالي أولاً.")
         return
     try:
-        await m.answer(format_game_prompt(canonical, question, REWARD_POINTS, duration_label))
+        sent = await m.answer(
+            format_game_prompt(
+                canonical, question, REWARD_POINTS, duration_label,
+                use_buttons=bool(options),
+            ),
+            reply_markup=general_game_keyboard(session_id, options) if options else None,
+        )
+        if options and getattr(sent, "message_id", None):
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    "UPDATE game_sessions SET message_id=? WHERE id=? AND status='active'",
+                    (sent.message_id, session_id),
+                )
+                await db.commit()
     except TelegramAPIError:
         # Do not leave a hidden active session if Telegram rejected the prompt.
         async with aiosqlite.connect(DB_PATH) as db:
@@ -272,7 +323,7 @@ async def games_list_command(m: Message):
         return
     names = "، ".join(GAME_PACK.keys())
     aliases = "، ".join(f"{alias} ← {target}" for alias, target in GAME_ALIASES.items())
-    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.\nلعبة مستقلة: <b>سؤال ذكاء</b> — سؤال مولد بأزرار، وأول إجابة تحسمه.")
+    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.\nلعبة <b>عامة/سؤال</b> تستخدم أربعة أزرار، والإجابة الخاطئة تكشف الصحيح. لعبة مستقلة: <b>سؤال ذكاء</b> — سؤال مولد بأزرار، وأول إجابة تحسمه.")
 
 
 @router.message(F.text.regexp(
@@ -327,6 +378,115 @@ async def game_answer_handler(m: Message):
         f"🎉 إجابة صحيحة! الفائز: <a href=\"tg://user?id={m.from_user.id}\">{html.escape(m.from_user.full_name)}</a>\n"
         f"أضيف إلى رصيدك {int(session['reward'])} نقاط في بنك زينا."
     )
+
+
+@router.callback_query(F.data.startswith("gameanswer:"))
+async def game_answer_button(query: CallbackQuery):
+    try:
+        _, session_text, option_text = (query.data or "").split(":", 2)
+        session_id, option_id = int(session_text), int(option_text)
+    except (ValueError, AttributeError):
+        await query.answer("زر الإجابة غير صالح.", show_alert=True)
+        return
+    if not query.message or query.message.chat.type == "private" or not query.from_user or query.from_user.is_bot:
+        await query.answer("هذه الإجابة متاحة داخل المجموعة فقط.", show_alert=True)
+        return
+    if not await is_feature_enabled(query.message.chat.id, "games_enabled"):
+        await query.answer("الألعاب متوقفة في هذه المجموعة.", show_alert=True)
+        return
+
+    outcome = None
+    expired = False
+    now = time.time()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute(
+            "SELECT chat_id,message_id,answer,options_json,status,reward,expires_at "
+            "FROM game_sessions WHERE id=?",
+            (session_id,),
+        )
+        session = await cursor.fetchone()
+        if (
+            not session
+            or session["chat_id"] != query.message.chat.id
+            or (session["message_id"] and session["message_id"] != query.message.message_id)
+        ):
+            await db.rollback()
+            await query.answer("هذا الزر لا يخص هذه اللعبة.", show_alert=True)
+            return
+        if session["status"] != "active":
+            await db.rollback()
+            await query.answer("انتهت هذه اللعبة بالفعل.", show_alert=True)
+            return
+        if session["expires_at"] <= now:
+            await db.execute(
+                "UPDATE game_sessions SET status='expired' WHERE id=? AND status='active'",
+                (session_id,),
+            )
+            await db.commit()
+            expired = True
+        else:
+            try:
+                options = json.loads(session["options_json"] or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                options = []
+            if not isinstance(options, list) or not 0 <= option_id < len(options):
+                await db.rollback()
+                await query.answer("الخيار المحدد غير صالح.", show_alert=True)
+                return
+            correct = is_correct_answer(str(options[option_id]), session["answer"])
+            cursor = await db.execute(
+                "UPDATE game_sessions SET status='completed',winner_id=?,completed_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status='active'",
+                (query.from_user.id if correct else None, session_id),
+            )
+            if cursor.rowcount != 1:
+                await db.rollback()
+                await query.answer("سبق أن حُسمت هذه اللعبة.", show_alert=True)
+                return
+            if correct:
+                await apply_points_in_transaction(
+                    db,
+                    session["chat_id"],
+                    query.from_user.id,
+                    int(session["reward"]),
+                    f"الفوز بلعبة {session_id}",
+                    f"game:{session_id}:{query.from_user.id}",
+                )
+                outcome = "correct"
+            else:
+                outcome = "wrong"
+            await db.commit()
+
+    if expired:
+        try:
+            await query.message.edit_text("⌛ انتهى وقت اللعبة. ابدأ لعبة جديدة.", reply_markup=None)
+        except TelegramAPIError:
+            logger.info("Could not mark expired button game %s", session_id)
+        await query.answer("انتهى وقت اللعبة.", show_alert=True)
+        return
+    if outcome == "wrong":
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except TelegramAPIError:
+            logger.info("Could not remove resolved game buttons %s", session_id)
+        await query.answer("تم تسجيل إجابتك.")
+        await query.message.answer(
+            f"{WRONG_GENERAL_GAME_TEXT}\n"
+            f"الإجابة الصحيحة هي: <b>{html.escape(session['answer'])}</b>"
+        )
+        return
+    if outcome == "correct":
+        try:
+            await query.message.edit_text(
+                f"✅ صحيح! أضيفت {int(session['reward'])} نقاط إلى بنكك.",
+                reply_markup=None,
+            )
+        except TelegramAPIError:
+            logger.exception("Could not edit resolved button game %s", session_id)
+        await query.answer("✅ إجابة صحيحة!")
+
 
 # Interactive two-player XO. No wagering or point stakes.
 XO_WIN_LINES = (

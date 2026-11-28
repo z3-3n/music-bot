@@ -255,7 +255,9 @@ CREATE TABLE IF NOT EXISTS game_sessions(
  status TEXT NOT NULL DEFAULT 'active',
  expires_at REAL NOT NULL,
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- completed_at DATETIME
+ completed_at DATETIME,
+ options_json TEXT NOT NULL DEFAULT '[]',
+ message_id INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_game_per_group
  ON game_sessions(chat_id) WHERE status='active';
@@ -352,6 +354,10 @@ async def init_db():
             },
             "user_group_directory": {
                 "display_name": "TEXT",
+            },
+            "game_sessions": {
+                "options_json": "TEXT NOT NULL DEFAULT '[]'",
+                "message_id": "INTEGER",
             },
         }
         for table, columns in migrations.items():
