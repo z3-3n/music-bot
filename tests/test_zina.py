@@ -194,28 +194,25 @@ class ZinaCoreTests(unittest.TestCase):
         disabled_ai = submenu_keyboard("ai", (1, 1, 0), ai_enabled=False)
         enabled_labels = [button.text for row in enabled_ai.inline_keyboard for button in row]
         disabled_labels = [button.text for row in disabled_ai.inline_keyboard for button in row]
-        self.assertIn("🟠 إيقاف الذكاء الاصطناعي", enabled_labels)
-        self.assertIn("🩵 تشغيل الذكاء الاصطناعي", disabled_labels)
-        self.assertEqual(sum(label.startswith(("🟠 إيقاف", "🩵 تشغيل")) and "الذكاء الاصطناعي" in label for label in enabled_labels), 1)
+        self.assertIn("✅ الذكاء يعمل", enabled_labels)
+        self.assertIn("▶️ تشغيل الذكاء", disabled_labels)
+        self.assertIn("⛔ إيقاف الذكاء", enabled_labels)
 
     def test_feature_settings_submenu_lists_every_group_toggle_with_correct_state(self):
         feature_state = {key: default for key, _label, default in FEATURE_PANEL_SETTINGS}
         feature_state["member_replies"] = True
         keyboard = submenu_keyboard("features", (1, 0, 0), feature_state=feature_state)
         buttons = [button for row in keyboard.inline_keyboard for button in row]
-        callbacks = {
-            button.callback_data
-            for button in buttons
-            if button.callback_data and button.callback_data.startswith("zina:feature_toggle:")
-        }
-        self.assertEqual(
-            callbacks,
-            {f"zina:feature_toggle:{key}" for key, _label, _default in FEATURE_PANEL_SETTINGS},
-        )
+        callbacks = {button.callback_data for button in buttons if button.callback_data}
+        self.assertTrue({
+            callback
+            for key, _label, _default in FEATURE_PANEL_SETTINGS
+            for callback in (f"zina:feature_set:{key}:0", f"zina:feature_set:{key}:1")
+        }.issubset(callbacks))
         labels = [button.text for button in buttons]
-        self.assertIn("🟠 إيقاف ردود الأعضاء", labels)
-        self.assertIn("🩵 تشغيل التشويش التلقائي", labels)
-        self.assertIn("🟠 إيقاف الهمسات", labels)
+        self.assertIn("✅ مفعّل ردود الأعضاء", labels)
+        self.assertIn("🟢 تفعيل التشويش التلقائي", labels)
+        self.assertIn("⛔ تعطيل الهمس", labels)
 
     def test_owner_alerts_submenu_shows_current_state(self):
         enabled = submenu_keyboard("alerts", (1, 1, 0), alert_enabled=True)

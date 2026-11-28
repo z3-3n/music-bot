@@ -10,16 +10,25 @@ from aiogram.filters import BaseFilter
 from aiogram.types import Message
 from groq import AsyncGroq
 
+from zina.ai_memory import (
+    CONCISE_MAX_TOKENS,
+    DETAILED_MAX_TOKENS,
+    limit_concise_answer,
+    requests_detailed_answer,
+)
 from zina.ai_memory import MAX_HISTORY_MESSAGES as AI_HISTORY_LIMIT
 from zina.ai_memory import WEEK_SECONDS as AI_MEMORY_SECONDS
 from zina.ai_memory import build_messages as _ai_messages
 from zina.ai_memory import is_followup_question as _is_ai_followup
 from zina.db import all_rows, execute, one
+from zina.group_controls import is_feature_enabled
 from zina.roles import BASIC_POWER, GLOBAL_DEVELOPER_POWER, power
 
 router = Router()
 logger = logging.getLogger(__name__)
-AI_TOGGLE_PATTERN = re.compile(r"^\.(تشغيل الذكاء|ايقاف الذكاء)( لل[كک]ل| للجميع)?$")
+AI_TOGGLE_PATTERN = re.compile(
+    r"^\.(تشغيل الذكاء(?: الاصطناعي)?|(?:إيقاف|ايقاف) الذكاء(?: الاصطناعي)?)( لل[كک]ل| للجميع)?$"
+)
 _ai_key = os.getenv("GROQ_API_KEY", "").strip()
 _ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
@@ -29,6 +38,9 @@ async def ai_toggle(m: Message):
     command = m.text.strip()
     enabled = int(command.startswith(".تشغيل"))
     is_global = bool(re.search(r" لل[كک]ل$| للجميع$", command))
+    if m.chat.type == "private" and not is_global:
+        await m.reply("إعداد الذكاء لهذه المجموعة متاح من داخل المجموعة.")
+        return
     user_power = await power(m.bot, m.chat.id, m.from_user.id) if m.from_user else 0
     if is_global:
         if user_power < GLOBAL_DEVELOPER_POWER:
@@ -38,8 +50,6 @@ async def ai_toggle(m: Message):
         await m.reply("تشغيل الذكاء لهذه المجموعة لمالك المجموعة والأساسي وما فوق.")
         return
     target_chat = 0 if is_global else m.chat.id
-    if is_global:
-        await execute("DELETE FROM ai_settings WHERE chat_id != 0")
     await execute(
         "INSERT INTO ai_settings(chat_id,enabled) VALUES(?,?) "
         "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled",
@@ -98,14 +108,17 @@ async def _answer_with_ai(m: Message, prompt: str):
         await m.reply("الذكاء متوقف حالياً.")
         return
     history, first_question = await _ai_history(m.chat.id, m.from_user.id)
+    detailed = requests_detailed_answer(prompt)
     try:
         res = await _ai.chat.completions.create(
             model=_ai_model,
             messages=_ai_messages(history, first_question, prompt),
-            max_tokens=900,
+            max_tokens=DETAILED_MAX_TOKENS if detailed else CONCISE_MAX_TOKENS,
             temperature=0.55,
         )
         answer = (res.choices[0].message.content or "لم أتمكن من صياغة رد.").strip()
+        if not detailed:
+            answer = limit_concise_answer(answer)
         await _save_ai_turn(m.chat.id, m.from_user.id, prompt, answer)
         await m.reply(html.escape(answer[:3900]))
     except Exception:
@@ -227,4 +240,7 @@ async def music(m: Message):
     query=m.text[8:].strip()
     if not query:
         return
-    await m.reply("🎵 للبحث عن المقطع: "+html.escape(query)+"\nتشغيل الصوت مباشرة داخل مكالمة المجموعة غير مدعوم عبر Telegram Bot API؛ يحتاج خادماً صوتياً منفصلاً وحساباً/مكتبة MTProto.")
+    if not await is_feature_enabled(m.chat.id, "music_enabled"):
+        await m.reply("ميزة الموسيقى متوقفة لهذه المجموعة.")
+        return
+    await m.reply("🎵 طلب المقطع: "+html.escape(query)+"\nالبحث/التشغيل المباشر للموسيقى غير متاح في إصدار Telegram Bot API الحالي؛ تفعيل هذا الإعداد يسمح بالأمر فقط ولا يشغّل صوتاً داخل المكالمة.")

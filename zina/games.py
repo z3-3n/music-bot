@@ -14,6 +14,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from zina.bank import apply_points_in_transaction
 from zina.config import DB_PATH
 from zina.db import execute, one
+from zina.group_controls import is_feature_enabled
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -144,6 +145,8 @@ class ActiveGameFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
         if not message.text or message.chat.type == "private" or not message.from_user:
             return False
+        if not await is_feature_enabled(message.chat.id, "games_enabled"):
+            return False
         if message.from_user.is_bot or message.text.strip().startswith((".", "/", "!")):
             return False
         row = await _active_game(message.chat.id)
@@ -163,6 +166,9 @@ async def _active_game(chat_id: int):
 async def start_game(m: Message, game_name: str):
     if m.chat.type == "private" or not m.from_user:
         await m.answer("الألعاب تعمل داخل المجموعات.")
+        return
+    if not await is_feature_enabled(m.chat.id, "games_enabled"):
+        await m.answer("الألعاب متوقفة في هذه المجموعة.")
         return
     canonical = GAME_ALIASES.get(game_name, game_name)
     questions = GAME_PACK.get(canonical)
@@ -244,6 +250,9 @@ SAFE_ENTERTAINMENT = {
 
 @router.message(F.text.in_(set(SAFE_ENTERTAINMENT)))
 async def safe_entertainment_command(m: Message):
+    if m.chat.type != "private" and not await is_feature_enabled(m.chat.id, "games_enabled"):
+        await m.reply("الألعاب متوقفة في هذه المجموعة.")
+        return
     command = m.text.strip()
     prompt = random.choice(SAFE_ENTERTAINMENT[command])
     labels = {
@@ -258,9 +267,12 @@ async def safe_entertainment_command(m: Message):
 
 @router.message(F.text.in_({".الألعاب", ".العاب", ".قائمة الألعاب"}))
 async def games_list_command(m: Message):
+    if m.chat.type != "private" and not await is_feature_enabled(m.chat.id, "games_enabled"):
+        await m.reply("الألعاب متوقفة في هذه المجموعة.")
+        return
     names = "، ".join(GAME_PACK.keys())
     aliases = "، ".join(f"{alias} ← {target}" for alias, target in GAME_ALIASES.items())
-    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.")
+    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.\nلعبة مستقلة: <b>سؤال ذكاء</b> — سؤال مولد بأزرار، وأول إجابة تحسمه.")
 
 
 @router.message(F.text.regexp(

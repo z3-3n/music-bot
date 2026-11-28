@@ -6,68 +6,22 @@ from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import BaseFilter
 from aiogram.methods import SendMediaGroup, SendPhoto
-from aiogram.types import BufferedInputFile, InputFile, Message
-from PIL import Image, ImageFilter, UnidentifiedImageError
+from aiogram.types import BufferedInputFile, Message
 
 from zina.db import execute, one
 from zina.roles import ROLE_POWER, power
 
 router = Router()
 logger = logging.getLogger(__name__)
-BLURRED_FILENAME = "zeena-blurred.jpg"
-
-
-def _blur_bytes(data: bytes) -> bytes:
-    with Image.open(BytesIO(data)) as original:
-        image = original.convert("RGB")
-        image.thumbnail((1280, 1280))
-        radius = max(10, min(image.size) / 14)
-        blurred = image.filter(ImageFilter.GaussianBlur(radius=radius))
-        output = BytesIO()
-        blurred.save(output, format="JPEG", quality=88, optimize=True)
-        return output.getvalue()
-
-
-async def _blur_image(bot, file_id):
-    downloaded = BytesIO()
-    await bot.download(file_id, destination=downloaded)
-    return BytesIO(_blur_bytes(downloaded.getvalue()))
 
 
 async def outgoing_photo_upload(message: Message, file_id: str):
-    """Return the original photo or a blurred upload when group auto-blur is enabled."""
-    if message.chat.type == "private":
-        return file_id
-    setting = await one(
-        "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='auto_blur'",
-        (message.chat.id,),
-    )
-    if not setting or not setting[0]:
-        return file_id
-    output = await _blur_image(message.bot, file_id)
-    return BufferedInputFile(output.getvalue(), filename=BLURRED_FILENAME)
-
-
-async def _blur_outgoing_source(bot, source):
-    """Download/consume an aiogram photo source and return a blurred upload."""
-    if getattr(source, "filename", None) == BLURRED_FILENAME:
-        return source
-    if isinstance(source, str):
-        downloaded = BytesIO()
-        await bot.download(source, destination=downloaded)
-        data = downloaded.getvalue()
-    elif isinstance(source, InputFile):
-        downloaded = BytesIO()
-        async for chunk in source.read(bot):
-            downloaded.write(chunk)
-        data = downloaded.getvalue()
-    else:
-        return source
-    return BufferedInputFile(_blur_bytes(data), filename=BLURRED_FILENAME)
+    """Pass the original photo through; the request middleware adds Telegram's spoiler overlay."""
+    return file_id
 
 
 class OutgoingPhotoBlurMiddleware(BaseRequestMiddleware):
-    """Apply a group's auto-blur setting to every outgoing Telegram photo upload."""
+    """Use Telegram's native tap-to-reveal spoiler on outgoing group photos."""
 
     async def __call__(self, make_request, bot, method):
         if not isinstance(method, (SendPhoto, SendMediaGroup)):
@@ -78,10 +32,10 @@ class OutgoingPhotoBlurMiddleware(BaseRequestMiddleware):
             return await make_request(bot, method)
         if chat_id >= 0:
             return await make_request(bot, method)
-        if isinstance(method, SendPhoto) and getattr(method.photo, "filename", None) == BLURRED_FILENAME:
+        if isinstance(method, SendPhoto) and method.has_spoiler:
             return await make_request(bot, method)
         if isinstance(method, SendMediaGroup) and all(
-            item.type != "photo" or getattr(item.media, "filename", None) == BLURRED_FILENAME
+            item.type != "photo" or item.has_spoiler
             for item in method.media
         ):
             return await make_request(bot, method)
@@ -94,24 +48,18 @@ class OutgoingPhotoBlurMiddleware(BaseRequestMiddleware):
             if not setting or not setting[0]:
                 return await make_request(bot, method)
             if isinstance(method, SendPhoto):
-                photo = await _blur_outgoing_source(bot, method.photo)
-                if photo is not method.photo:
-                    method = method.model_copy(update={"photo": photo})
+                method = method.model_copy(update={"has_spoiler": True})
             else:
-                transformed = []
-                changed = False
-                for item in method.media:
-                    if item.type == "photo":
-                        photo = await _blur_outgoing_source(bot, item.media)
-                        if photo is not item.media:
-                            item = item.model_copy(update={"media": photo})
-                            changed = True
-                    transformed.append(item)
-                if changed:
-                    method = method.model_copy(update={"media": transformed})
+                media = [
+                    item.model_copy(update={"has_spoiler": True})
+                    if item.type == "photo" and not item.has_spoiler
+                    else item
+                    for item in method.media
+                ]
+                method = method.model_copy(update={"media": media})
         except Exception:
-            # Never send an unblurred image when the group explicitly enabled auto-blur.
-            logger.exception("Auto-blur failed for outgoing photo in chat %s", chat_id)
+            # Fail closed: do not silently send an unspoilered photo when auto-blur is enabled.
+            logger.exception("Could not apply Telegram spoiler to outgoing photo in chat %s", chat_id)
             raise
         return await make_request(bot, method)
 
@@ -125,6 +73,21 @@ def _image_file_id(message: Message):
     if document and (document.mime_type or "").startswith("image/"):
         return document.file_id
     return None
+
+
+async def _spoiler_photo_input(message: Message):
+    """Return an image input that can be sent as a Telegram spoiler photo."""
+    if message.photo:
+        return max(message.photo, key=lambda item: item.width * item.height).file_id
+    document = message.document
+    if not document or not (document.mime_type or "").startswith("image/"):
+        return None
+    downloaded = BytesIO()
+    await message.bot.download(document.file_id, destination=downloaded)
+    return BufferedInputFile(
+        downloaded.getvalue(),
+        filename=document.file_name or "zeena-spoiler-image",
+    )
 
 
 async def _set_auto_blur(message: Message, enabled: bool):
@@ -154,11 +117,14 @@ async def blur_replied_photo(message: Message):
         await _set_auto_blur(message, True)
         return
     try:
-        output = await _blur_image(message.bot, file_id)
-        photo_file = BufferedInputFile(output.getvalue(), filename=BLURRED_FILENAME)
-        await message.answer_photo(photo_file, caption="🌀 تم تطبيق التشويش بواسطة زينا.")
-    except (TelegramAPIError, UnidentifiedImageError, OSError, ValueError):
-        await message.answer("تعذر معالجة الصورة. جرّب صورة أصغر أو أعد إرسالها.")
+        photo = await _spoiler_photo_input(source)
+        await message.answer_photo(
+            photo,
+            caption="🌀 اضغط على الصورة لإظهارها.",
+            has_spoiler=True,
+        )
+    except TelegramAPIError:
+        await message.answer("تعذر إرسال الصورة المخفية. جرّب مرة أخرى.")
 
 
 @router.message(F.text.in_({".تعطيل التشويش", "تعطيل التشويش"}))
@@ -179,12 +145,15 @@ class AutoBlurFilter(BaseFilter):
 
 @router.message(AutoBlurFilter())
 async def auto_blur_photos(message: Message):
+    file_id = _image_file_id(message)
+    if not file_id:
+        return
     try:
-        file_id = _image_file_id(message)
-        if not file_id:
-            return
-        output = await _blur_image(message.bot, file_id)
-        photo_file = BufferedInputFile(output.getvalue(), filename=BLURRED_FILENAME)
-        await message.reply_photo(photo_file, caption="🌀 تم تشويش الصورة تلقائياً.")
-    except (TelegramAPIError, UnidentifiedImageError, OSError, ValueError):
-        await message.reply("تعذر تطبيق التشويش على هذه الصورة.")
+        photo = await _spoiler_photo_input(message)
+        await message.reply_photo(
+            photo,
+            caption="🌀 اضغط على الصورة لإظهارها.",
+            has_spoiler=True,
+        )
+    except TelegramAPIError:
+        await message.reply("تعذر إرسال الصورة المخفية.")

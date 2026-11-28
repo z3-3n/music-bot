@@ -13,6 +13,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from zina.blur_commands import outgoing_photo_upload
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
+from zina.group_controls import is_feature_enabled
 from zina.member_targets import resolve_member_target
 from zina.reply_templates import render_reply_template
 from zina.roles import ROLE_POWER, get_role, power
@@ -288,6 +289,9 @@ async def custom_emoji_id_command(message: Message):
 
 @router.message(F.text.in_({".ايدي", "ايدي", ".ا", "ا"}))
 async def text_id_command(m: Message):
+    if m.chat.type != "private" and not await is_feature_enabled(m.chat.id, "id_enabled"):
+        await m.reply("ميزة الآيدي معطلة في هذه المجموعة.")
+        return
     user = await resolve_member_target(m) or m.from_user
     if not user:
         return

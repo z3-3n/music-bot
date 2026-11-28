@@ -14,6 +14,7 @@ from aiogram.types import (
 
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
+from zina.group_controls import is_feature_enabled
 from zina.roles import ROLE_POWER, power
 
 router = Router()
@@ -56,6 +57,8 @@ def _extract_reply_payload(message: Message):
 
 
 async def _member_replies_enabled(chat_id: int) -> bool:
+    if not await is_feature_enabled(chat_id, "responses_enabled"):
+        return False
     row = await one(
         "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='member_replies'",
         (chat_id,),

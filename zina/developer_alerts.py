@@ -16,6 +16,7 @@ from aiogram.types import (
 
 from zina.config import OWNER_IDS
 from zina.db import execute, one
+from zina.group_controls import is_feature_enabled
 from zina.roles import BASIC_POWER, power
 
 router = Router(name="developer_alerts")
@@ -365,8 +366,15 @@ class OwnerMentionFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
         if not message.from_user or message.chat.type == "private":
             return False
+        chat_id = getattr(message.chat, "id", None)
+        if chat_id is not None and not await is_feature_enabled(chat_id, "owner_mention_monitor"):
+            return False
         text = message.text or message.caption or ""
         if not text:
+            return False
+        # ``اهمسلي`` is a bot command; an optional legacy @username argument
+        # must not be mistaken for a callout to a ZEENA owner.
+        if re.match(r"^\.?اهمسلي(?:\s|$)", text.strip(), re.IGNORECASE):
             return False
         entities = (message.entities or []) + (message.caption_entities or [])
         if any(

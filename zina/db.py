@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS content_locks(
  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(chat_id,content_type)
 );
+CREATE TABLE IF NOT EXISTS protection_prefs(
+ chat_id INTEGER PRIMARY KEY,
+ punishment TEXT NOT NULL DEFAULT 'restrict' CHECK(punishment IN ('restrict','kick')),
+ updated_by INTEGER,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS ai_settings(chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS ai_messages(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,6 +113,16 @@ CREATE INDEX IF NOT EXISTS idx_whispers_sender_state
  ON whispers(sender_id,state,id DESC);
 CREATE INDEX IF NOT EXISTS idx_whispers_recipient_state
  ON whispers(recipient_id,state,id DESC);
+CREATE TABLE IF NOT EXISTS random_whisper_cards(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ chat_id INTEGER NOT NULL,
+ requester_id INTEGER NOT NULL,
+ text_content TEXT NOT NULL,
+ expires_at REAL NOT NULL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_random_whisper_cards_expiry
+ ON random_whisper_cards(expires_at);
 CREATE TABLE IF NOT EXISTS whisper_input_sessions(
  user_id INTEGER PRIMARY KEY,
  whisper_id INTEGER NOT NULL,
@@ -245,6 +261,33 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_game_per_group
  ON game_sessions(chat_id) WHERE status='active';
 CREATE INDEX IF NOT EXISTS idx_game_sessions_chat_status
  ON game_sessions(chat_id,status,expires_at);
+CREATE TABLE IF NOT EXISTS ai_quiz_sessions(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ chat_id INTEGER NOT NULL,
+ message_id INTEGER,
+ created_by INTEGER NOT NULL,
+ question TEXT,
+ options_json TEXT,
+ correct_option_id INTEGER,
+ status TEXT NOT NULL DEFAULT 'generating'
+   CHECK(status IN ('generating','active','completed','expired','failed','cancelled')),
+ winner_id INTEGER,
+ created_at REAL NOT NULL,
+ expires_at REAL NOT NULL,
+ completed_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_ai_quiz_per_group
+ ON ai_quiz_sessions(chat_id) WHERE status IN ('generating','active');
+CREATE INDEX IF NOT EXISTS idx_ai_quiz_sessions_expiry
+ ON ai_quiz_sessions(status,expires_at);
+CREATE TABLE IF NOT EXISTS ai_quiz_answers(
+ quiz_id INTEGER NOT NULL REFERENCES ai_quiz_sessions(id) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL,
+ option_id INTEGER NOT NULL,
+ is_correct INTEGER NOT NULL,
+ answered_at REAL NOT NULL,
+ PRIMARY KEY(quiz_id,user_id)
+);
 CREATE TABLE IF NOT EXISTS xo_games(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id INTEGER NOT NULL,
