@@ -57,6 +57,16 @@ CREATE TABLE IF NOT EXISTS ai_messages(
 );
 CREATE INDEX IF NOT EXISTS idx_ai_messages_owner_time
  ON ai_messages(chat_id,user_id,created_at,id);
+CREATE TABLE IF NOT EXISTS ai_chat_messages(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+ content TEXT NOT NULL,
+ created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_owner_time
+ ON ai_chat_messages(chat_id,user_id,created_at,id);
 CREATE TABLE IF NOT EXISTS member_replies(
  chat_id INTEGER NOT NULL,
  user_id INTEGER NOT NULL,
