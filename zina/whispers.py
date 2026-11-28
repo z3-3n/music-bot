@@ -2,7 +2,6 @@
 import html
 import json
 import logging
-import os
 import re
 import time
 from collections import defaultdict, deque
@@ -17,17 +16,14 @@ from aiogram.types import (
     Message,
     MessageEntity,
 )
-from groq import AsyncGroq
 
+from zina.ai_quiz import _AI, _AI_MODEL
 from zina.db import all_rows, execute, one
 from zina.member_targets import resolve_member_target
 from zina.roles import ROLE_POWER, power
 
 router = Router(name="whispers")
 logger = logging.getLogger(__name__)
-_AI_KEY = os.getenv("GROQ_API_KEY", "").strip()
-_AI = AsyncGroq(api_key=_AI_KEY, timeout=20.0, max_retries=0) if _AI_KEY else None
-_AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 _RANDOM_WHISPER_TTL = 5 * 60
 _whisper_rate = defaultdict(lambda: deque(maxlen=4))
 _INPUT_STATES = ("awaiting_text", "awaiting_media", "editing_text", "editing_media")
