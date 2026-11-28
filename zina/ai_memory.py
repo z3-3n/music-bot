@@ -116,8 +116,7 @@ def build_messages(history, first_question, prompt):
 
 
 async def cleanup_expired_messages():
-    """Delete conversation messages older than the seven-day retention window."""
-    await execute(
-        "DELETE FROM ai_messages WHERE created_at<?",
-        (time.time() - WEEK_SECONDS,),
-    )
+    """Delete expired seven-day AI threads and one-day companion chat history."""
+    now = time.time()
+    await execute("DELETE FROM ai_messages WHERE created_at<?", (now - WEEK_SECONDS,))
+    await execute("DELETE FROM ai_chat_messages WHERE created_at<?", (now - 24 * 60 * 60,))

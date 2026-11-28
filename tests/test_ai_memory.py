@@ -1,8 +1,12 @@
 import sqlite3
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import zina.db as db_module
 from zina.ai_memory import (
     CONCISE_MAX_TOKENS,
     DETAILED_MAX_TOKENS,
@@ -128,6 +132,101 @@ class AISettingsTests(unittest.IsolatedAsyncioTestCase):
     async def test_ai_is_enabled_defaults_on_without_any_saved_setting(self):
         with patch("zina.extra.one", new=AsyncMock(return_value=None)):
             self.assertTrue(await _ai_is_enabled(-1001))
+
+
+class AICompanionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_patch = patch.object(db_module, "DB_PATH", str(Path(self.tmp.name) / "companion.sqlite3"))
+        self.db_patch.start()
+        from zina.db import init_db
+        await init_db()
+
+    async def asyncTearDown(self):
+        self.db_patch.stop()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def message(text, user_id, *, reply_to_message=None):
+        return SimpleNamespace(
+            text=text,
+            chat=SimpleNamespace(id=-100500, type="supergroup"),
+            from_user=SimpleNamespace(id=user_id, is_bot=False, full_name=f"User {user_id}"),
+            reply_to_message=reply_to_message,
+            bot=SimpleNamespace(id=9000),
+            reply=AsyncMock(),
+        )
+
+    async def test_companion_triggers_on_zina_call_or_reply_to_zeena(self):
+        from zina.extra import AICompanionFilter
+
+        companion = AICompanionFilter()
+        called = self.message("يا زينا كيف حالك؟", 10)
+        replied = self.message(
+            "ردي علي", 10,
+            reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=9000, is_bot=True)),
+        )
+        unrelated = self.message("حديث عادي", 10)
+        self.assertTrue(await companion(called))
+        self.assertTrue(await companion(replied))
+        self.assertFalse(await companion(unrelated))
+
+    async def test_one_day_memory_is_partitioned_by_group_and_user(self):
+        from zina.extra import ai_companion_reply
+
+        responses = [
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="يا حلوك، كلامك يشرح القلب."))]),
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="يا مرحبا، قولي لي كيف أساعدك."))]),
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="من صنعاء؟ يا سلام على صنعاء وأهلها."))]),
+        ]
+        create = AsyncMock(side_effect=responses)
+        fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        first = self.message("زينا تحبيني؟", 11)
+        second = self.message("يا زينا اسمي ايش؟", 22)
+        followup = self.message("زينا من صنعاء؟", 11)
+        with (
+            patch("zina.extra._ai", fake_ai),
+            patch("zina.extra._ai_is_enabled", new=AsyncMock(return_value=True)),
+        ):
+            await ai_companion_reply(first)
+            await ai_companion_reply(second)
+            await ai_companion_reply(followup)
+
+        self.assertEqual(create.await_count, 3)
+        first_system = create.await_args_list[0].kwargs["messages"][0]["content"]
+        self.assertIn("مؤنثة", first_system)
+        self.assertIn("صنعانية", first_system)
+        second_messages = create.await_args_list[1].kwargs["messages"]
+        self.assertFalse(any("تحبيني" in item["content"] for item in second_messages))
+        self.assertTrue(any("اسمي ايش" in item["content"] for item in second_messages))
+        followup_messages = create.await_args_list[2].kwargs["messages"]
+        self.assertTrue(any("تحبيني" in item["content"] for item in followup_messages))
+        rows = await db_module.all_rows(
+            "SELECT chat_id,user_id,role,content FROM ai_chat_messages ORDER BY id"
+        )
+        self.assertEqual({(row[0], row[1]) for row in rows}, {(-100500, 11), (-100500, 22)})
+
+    async def test_companion_discards_history_older_than_one_day(self):
+        from zina.db import execute
+        from zina.extra import _companion_history
+
+        await execute(
+            "INSERT INTO ai_chat_messages(chat_id,user_id,role,content,created_at) VALUES(-100500,11,'user','قديم',?)",
+            (time.time() - 25 * 60 * 60,),
+        )
+        await execute(
+            "INSERT INTO ai_chat_messages(chat_id,user_id,role,content,created_at) VALUES(-100500,22,'user','عضو آخر',?)",
+            (time.time(),),
+        )
+        self.assertEqual(await _companion_history(-100500, 11), [])
+        self.assertEqual(
+            await db_module.one("SELECT COUNT(*) FROM ai_chat_messages WHERE user_id=11"),
+            (0,),
+        )
+        self.assertEqual(
+            await db_module.one("SELECT content FROM ai_chat_messages WHERE user_id=22"),
+            ("عضو آخر",),
+        )
 
 
 if __name__ == "__main__":

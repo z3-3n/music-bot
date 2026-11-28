@@ -1,3 +1,4 @@
+import asyncio
 import html
 import logging
 import os
@@ -60,6 +61,11 @@ async def ai_toggle(m: Message):
 
 
 AI_QUESTION_PATTERN = re.compile(r"^\.?سؤال(?:\+|\s+)\s*(.+)$", re.DOTALL)
+ZINA_CALL_PATTERN = re.compile(r"(?<!\w)(?:يا\s+)?زينا(?!\w)")
+AFFECTION_TRIGGER_PATTERN = re.compile(r"(?:تحب(?:يني|ني)|احبك|أحبك|تشتاقي|تغاري)", re.IGNORECASE)
+COMPANION_MEMORY_SECONDS = 24 * 60 * 60
+COMPANION_HISTORY_MESSAGES = 16
+_companion_locks: dict[tuple[int, int], asyncio.Lock] = {}
 async def _ai_is_enabled(chat_id: int) -> bool:
     group_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=?", (chat_id,))
     global_setting = await one("SELECT enabled FROM ai_settings WHERE chat_id=0")
@@ -132,6 +138,105 @@ async def ai_question(m: Message):
     prompt = match.group(1).strip() if match else ""
     if prompt:
         await _answer_with_ai(m, prompt)
+
+
+async def _companion_history(chat_id: int, user_id: int):
+    cutoff = time.time() - COMPANION_MEMORY_SECONDS
+    await execute(
+        "DELETE FROM ai_chat_messages WHERE chat_id=? AND user_id=? AND created_at<?",
+        (chat_id, user_id, cutoff),
+    )
+    rows = await all_rows(
+        "SELECT role,content FROM ai_chat_messages WHERE chat_id=? AND user_id=? "
+        "AND created_at>=? ORDER BY id DESC LIMIT ?",
+        (chat_id, user_id, cutoff, COMPANION_HISTORY_MESSAGES),
+    )
+    return [{"role": role, "content": content} for role, content in reversed(rows)]
+
+
+async def _save_companion_turn(chat_id: int, user_id: int, prompt: str, answer: str):
+    now = time.time()
+    await execute(
+        "INSERT INTO ai_chat_messages(chat_id,user_id,role,content,created_at) "
+        "VALUES(?,?,'user',?,?)",
+        (chat_id, user_id, prompt, now),
+    )
+    await execute(
+        "INSERT INTO ai_chat_messages(chat_id,user_id,role,content,created_at) "
+        "VALUES(?,?,'assistant',?,?)",
+        (chat_id, user_id, answer, now + 0.000001),
+    )
+
+
+def _is_reply_to_zeena(message: Message) -> bool:
+    reply = message.reply_to_message
+    return bool(
+        reply
+        and reply.from_user
+        and reply.from_user.is_bot
+        and reply.from_user.id == message.bot.id
+    )
+
+
+class AICompanionFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if (
+            not message.from_user
+            or message.from_user.is_bot
+            or not message.text
+            or message.chat.type not in {"private", "group", "supergroup"}
+        ):
+            return False
+        text = message.text.strip()
+        if text.startswith((".", "/", "!")):
+            return False
+        return bool(ZINA_CALL_PATTERN.search(text) or _is_reply_to_zeena(message))
+
+
+@router.message(AICompanionFilter())
+async def ai_companion_reply(message: Message):
+    if not _ai:
+        await message.reply("الذكاء الاصطناعي غير مربوط بعد. أضف GROQ_API_KEY في متغيرات الاستضافة.")
+        return
+    if not await _ai_is_enabled(message.chat.id):
+        await message.reply("الذكاء الاصطناعي متوقف في هذه المجموعة حالياً.")
+        return
+    key = (message.chat.id, message.from_user.id)
+    lock = _companion_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        history = await _companion_history(*key)
+        if AFFECTION_TRIGGER_PATTERN.search(message.text):
+            style = random.choice((
+                "ردّي بحنان ودلال لطيف وعبارات صنعانية ودودة.",
+                "ردّي بزبج/قصف صنعاني خفيف ومضحك من دون تجريح أو إهانة.",
+            ))
+        else:
+            style = "اختاري النبرة المناسبة لموضوع الرسالة؛ كوني ودودة، خفيفة الظل، ومفيدة عند السؤال."
+        system = (
+            "أنت زينا، شخصية بوت مؤنثة تتحدث مع أعضاء المجموعة بالعربية باللهجة الصنعانية اليمنية. "
+            "استخدمي صيغة المؤنث عندما تتكلمين عن نفسك، وخلي ردك طبيعياً ودافئاً ومختصراً (جملة إلى ثلاث). "
+            "جاوبي على كلام الشخص نفسه، وواكبي مزحه وسياق حديثه ولا تخلطي بين الأشخاص. "
+            "أنت بوت ولست إنسانة حقيقية؛ لا تدّعي حياة أو مشاعر بشرية حقيقية. "
+            "لا تستخدمي محتوى جنسياً أو شتائم جارحة أو تنمراً. " + style
+        )
+        messages = [{"role": "system", "content": system}, *history,
+                    {"role": "user", "content": message.text.strip()[:3000]}]
+        try:
+            response = await _ai.chat.completions.create(
+                model=_ai_model,
+                messages=messages,
+                max_tokens=450,
+                temperature=0.8,
+            )
+            answer = (response.choices[0].message.content or "").strip()
+            if not answer:
+                await message.reply("عاد ما عرفت ايش أقول 😅 جرب ناديني بكلام ثاني.")
+                return
+            await _save_companion_turn(*key, message.text.strip()[:3000], answer)
+            await message.reply(html.escape(answer[:3500]))
+        except Exception:
+            logger.exception("AI companion reply failed for chat %s and user %s", *key)
+            await message.reply("ما قدرت أرد عليك بالذكاء الآن، جرب بعد شوي.")
 
 
 class AIFollowupFilter(BaseFilter):
