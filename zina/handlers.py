@@ -66,7 +66,17 @@ _available_reaction_cache = {}
 _invalid_reaction_cache = {}
 _REACTION_AVAILABILITY_TTL = 300.0
 _INVALID_REACTION_TTL = 300.0
-_GENERAL_REACTION_KEYWORDS = {"عام", "للجميع", "كل الرسائل"}
+DEFAULT_WORD_REACTIONS = (
+    ("بوت", "❤️"),
+    ("زينا", "❤️"),
+    ("اسود", "❤️‍🔥"),
+    ("أسود", "❤️‍🔥"),
+    ("المطور", "❤️‍🔥"),
+    ("ههههه", "🤣"),
+    ("وو", "🤣"),
+    ("هه", "🤣"),
+    ("متت", "🤣"),
+)
 BOT_CHANNEL_URL = "https://t.me/P3_3g"
 BOT_CALL_PATTERN = re.compile(r"^[.!؟،\s]*(?:يا\s+)?بوت[.!؟،\s]*$", re.IGNORECASE)
 ZEENA_PROFILE_PATTERN = re.compile(r"^[.!؟،\s]*زينا[.!؟،\s]*$", re.IGNORECASE)
@@ -74,7 +84,7 @@ FEATURE_PANEL_SETTINGS = (
     ("protection_master", "الحماية الرئيسية", True),
     ("id_enabled", "بطاقة الآيدي", True),
     ("responses_enabled", "الردود", True),
-    ("group_replies", "الردود العامة", True),
+    ("group_replies", "الردود العامة", False),
     ("whispers", "الهمس", True),
     ("role_promotion", "رفع الرتب", True),
     ("kick_commands", "أوامر الطرد", True),
@@ -112,9 +122,15 @@ async def _word_reactions_for_chat(chat_id: int):
     now = time.monotonic()
     if cached and now - cached[0] < _WORD_REACTION_CACHE_TTL:
         return cached[1]
+    defaults = ",".join("(?,?,?,?)" for _ in DEFAULT_WORD_REACTIONS)
+    values = tuple(
+        value
+        for keyword, emoji in DEFAULT_WORD_REACTIONS
+        for value in (chat_id, keyword, emoji, 0)
+    )
     await execute(
-        "INSERT OR IGNORE INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES(?,?,?,?)",
-        (chat_id, "زينا", "❤️", 0),
+        "INSERT OR IGNORE INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES " + defaults,
+        values,
     )
     rows = await all_rows(
         "SELECT keyword,emoji FROM word_reactions WHERE chat_id=?", (chat_id,)
@@ -135,21 +151,19 @@ def _normalize_word_reaction_text(value: str) -> str:
     return " ".join("".join(cleaned).split()).lstrip("#").strip()
 
 
-def _select_word_reaction(text: str, reaction_rows) -> str:
+def _select_word_reaction(text: str, reaction_rows) -> str | None:
     normalized_text = _normalize_word_reaction_text(text)
     matches = []
-    general_emoji = None
     for keyword, emoji in reaction_rows:
         normalized_keyword = _normalize_word_reaction_text(keyword)
-        if normalized_keyword in _GENERAL_REACTION_KEYWORDS:
-            general_emoji = emoji
-        elif normalized_keyword and normalized_keyword in normalized_text:
+        # Ignore legacy global rules: they made every group message react.
+        if normalized_keyword in {"عام", "للجميع", "كل الرسائل"}:
+            continue
+        if normalized_keyword and normalized_keyword in normalized_text:
             matches.append((len(normalized_keyword), emoji))
     if matches:
         return max(matches, key=lambda match: match[0])[1]
-    if general_emoji:
-        return general_emoji
-    return "❤️" if "بوت" in normalized_text else "🖤"
+    return "❤️" if BOT_CALL_PATTERN.fullmatch(normalized_text) else None
 
 
 async def _available_reaction_emojis(bot, chat_id: int):
@@ -1331,8 +1345,15 @@ async def settings_callback(q: CallbackQuery):
         if response_type == "normal":
             rows.extend([
                 [InlineKeyboardButton(text="➕ إضافة رد عادي", callback_data=_panel_callback(q.from_user.id, "add_reply"))],
+                [InlineKeyboardButton(text="📋 عرض الردود المضافة", callback_data=f"orlist:{q.from_user.id}:normal:{chat_id}:0")],
                 [InlineKeyboardButton(text="🗑 حذف رد عادي", callback_data=_panel_callback(q.from_user.id, "delete_reply"))],
             ])
+        elif response_type == "special":
+            rows.append([InlineKeyboardButton(text="📋 عرض الردود المميزة", callback_data=f"orlist:{q.from_user.id}:special:{chat_id}:0")])
+        elif response_type == "markdown":
+            rows.append([InlineKeyboardButton(text="📋 عرض ردود الماركداون", callback_data=f"orlist:{q.from_user.id}:markdown:{chat_id}:0")])
+        elif response_type == "personal":
+            rows.append([InlineKeyboardButton(text="📋 عرض ردود الأعضاء", callback_data=f"mrlist:{q.from_user.id}:{chat_id}:0")])
         rows.append([InlineKeyboardButton(text="⬅️ أنواع الردود", callback_data=_panel_callback(q.from_user.id, "responses"))])
         await q.message.edit_text(help_text[response_type], reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
         await q.answer()
@@ -1849,9 +1870,10 @@ async def text_handler(m: Message):
                 return
         reaction_rows = await _word_reactions_for_chat(chat_id)
         selected_emoji = _select_word_reaction(text, reaction_rows)
-        # Await the API call so exact-keyword messages that also trigger a saved
-        # reply do not return before the reaction request has been attempted.
-        await _apply_message_reaction(m.bot, chat_id, m.message_id, selected_emoji)
+        # Only apply a reaction when a configured keyword, explicit group-wide
+        # reaction, or direct bot call matched; ordinary messages stay untouched.
+        if selected_emoji:
+            await _apply_message_reaction(m.bot, chat_id, m.message_id, selected_emoji)
         await record_message_activity(chat_id, uid, m.message_id)
 
     if text == ".قفل امر" or text.startswith(".قفل امر "):
@@ -1905,7 +1927,7 @@ async def text_handler(m: Message):
         await m.reply("تم فتح الأمر للجميع.")
         return
 
-    if text == ".اضف امر":
+    if text in {".اضف امر", ".اضف امر عام"}:
         if not await require_owner_basic(m):
             return
         pending_custom_command[(chat_id, uid)] = ("old", "", time.monotonic() + 300)
@@ -1916,9 +1938,13 @@ async def text_handler(m: Message):
         if not m.from_user or not await _can_manage_word_reactions(m.bot, chat_id, uid):
             await m.reply("إعداد تفاعلات الكلمات لصاحب المجموعة والمطورين فقط.")
             return
-        keyword = after(text, ".ضع تفاعل").strip().lstrip("#").strip()
+        keyword = after(text, ".ضع تفاعل").strip()
+        mode = keyword.split(maxsplit=1)
+        if mode and mode[0].casefold() == "عام":
+            keyword = mode[1] if len(mode) > 1 else ""
+        keyword = keyword.lstrip("#").strip()
         if not keyword or len(keyword) > 50:
-            await m.reply("الصيغة: ضع تفاعل الكلمة")
+            await m.reply("الصيغة: ضع تفاعل #الكلمة أو ضع تفاعل عام #الكلمة")
             return
         pending_word_reaction[(chat_id, uid)] = (keyword, time.monotonic() + 300)
         await m.reply(f"أرسل الإيموجي المتاح الذي تريد وضعه كتفاعل للكلمة «{html.escape(keyword)}».")
@@ -2186,8 +2212,6 @@ async def text_handler(m: Message):
         await m.reply("تم حذف الرد إن كان موجوداً.")
         return
     if not text.startswith("."):
-        if not await is_feature_enabled(chat_id, "group_replies"):
-            return
         if await is_feature_enabled(chat_id, "responses_enabled"):
             markdown_row = await one(
                 "SELECT answer FROM markdown_replies WHERE chat_id=? AND keyword=?",
@@ -2239,7 +2263,10 @@ async def text_handler(m: Message):
                             ))
                     return
 
-        if m.chat.type in {"group", "supergroup"}:
+        if (
+            m.chat.type in {"group", "supergroup"}
+            and await is_feature_enabled(chat_id, "group_replies")
+        ):
             from zina.extra import answer_general_ai
 
             await answer_general_ai(m, text)

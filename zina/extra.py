@@ -119,11 +119,6 @@ async def _save_ai_turn(chat_id: int, user_id: int, prompt: str, answer: str):
 async def _answer_with_ai(m: Message, prompt: str):
     if not m.from_user or m.from_user.is_bot:
         return
-    if (
-        getattr(m.chat, "type", None) in {"group", "supergroup"}
-        and not await is_feature_enabled(m.chat.id, "group_replies")
-    ):
-        return
     if not _ai:
         await m.reply("الذكاء الاصطناعي غير مربوط بعد. أضف GROQ_API_KEY في متغيرات السيرفر.")
         return
@@ -216,10 +211,6 @@ class AICompanionFilter(BaseFilter):
 async def _answer_companion_ai(message: Message, prompt: str, *, announce_disabled=False):
     if not message.from_user or message.from_user.is_bot:
         return
-    if message.chat.type in {"group", "supergroup"} and not await is_feature_enabled(
-        message.chat.id, "group_replies"
-    ):
-        return
     if not _ai:
         logger.warning("AI reply skipped: GROQ_API_KEY is not configured")
         if announce_disabled:
@@ -284,6 +275,7 @@ async def answer_general_ai(message: Message, prompt: str):
         or message.from_user.is_bot
         or not prompt.strip()
         or prompt.lstrip().startswith((".", "/", "!"))
+        or not await is_feature_enabled(message.chat.id, "group_replies")
     ):
         return
     await _answer_companion_ai(message, prompt)

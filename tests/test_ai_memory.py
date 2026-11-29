@@ -258,8 +258,8 @@ class AICompanionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(await db_module.one("SELECT COUNT(*) FROM ai_messages"), (0,))
 
-    async def test_disabling_group_replies_suppresses_ai_but_does_not_touch_question_memory(self):
-        from zina.extra import _answer_with_ai, ai_companion_reply, answer_general_ai
+    async def test_disabling_group_replies_suppresses_only_unaddressed_group_ai(self):
+        from zina.extra import answer_general_ai
 
         create = AsyncMock()
         fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
@@ -270,15 +270,9 @@ class AICompanionTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.extra.is_feature_enabled", new=AsyncMock(return_value=False)),
         ):
             await answer_general_ai(message, message.text)
-            self.assertFalse(message.reply.await_count)
-            companion = self.message("يا زينا كيفك؟", 32)
-            await ai_companion_reply(companion)
-            explicit_question = self.message("سؤال+ ما عاصمة اليمن؟", 32)
-            await _answer_with_ai(explicit_question, "ما عاصمة اليمن؟")
 
         create.assert_not_awaited()
-        companion.reply.assert_not_awaited()
-        explicit_question.reply.assert_not_awaited()
+        message.reply.assert_not_awaited()
 
     async def test_text_handler_routes_unmatched_group_text_to_general_ai(self):
         from zina import handlers

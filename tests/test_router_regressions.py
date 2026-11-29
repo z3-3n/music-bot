@@ -447,10 +447,14 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             await settings_callback(query)
         query.message.edit_text.assert_awaited_once()
         self.assertIn("الردود المميزة", query.message.edit_text.await_args.args[0])
-        self.assertEqual(
-            query.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data,
-            "zina:55:responses",
-        )
+        buttons = [
+            button
+            for row in query.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+            for button in row
+        ]
+        callbacks = {button.callback_data for button in buttons}
+        self.assertIn("orlist:55:special:-10055:0", callbacks)
+        self.assertIn("zina:55:responses", callbacks)
         query.message.answer.assert_not_awaited()
 
     async def test_settings_explanation_edits_existing_message_and_hides_group_owner_rank(self):
