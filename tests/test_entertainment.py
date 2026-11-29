@@ -60,6 +60,35 @@ class EntertainmentCatalogTests(unittest.TestCase):
         self.assertIn("الاوامر المضافة", KNOWN_COMMANDS)
         self.assertTrue({"الأوامر", "الاوامر", "اوامر"}.issubset(COMMAND_LIST_ALIASES))
         self.assertIn("اضف امر", KNOWN_COMMANDS)
+        self.assertIn("حذف امر", KNOWN_COMMANDS)
+
+    def test_general_reaction_and_alias_commands_keep_their_arguments(self):
+        import asyncio
+
+        async def check_commands():
+            from zina.command_locks import CommandTextMiddleware
+
+            bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+            dispatch = AsyncMock(side_effect=lambda event, _data: event.text)
+            try:
+                with patch("zina.command_locks.record_group_message", new=AsyncMock()):
+                    for text, expected in (
+                        ("ضع تفاعل عام #الكلمة", ".ضع تفاعل عام #الكلمة"),
+                        ("اضف امر عام", ".اضف امر عام"),
+                        ("حذف امر اختصار", ".حذف امر اختصار"),
+                    ):
+                        message = Message(
+                            message_id=1,
+                            date=datetime.now(UTC),
+                            chat=Chat(id=-100123, type="supergroup"),
+                            from_user=User(id=55, is_bot=False, first_name="Owner"),
+                            text=text,
+                        ).as_(bot)
+                        self.assertEqual(await CommandTextMiddleware()(dispatch, message, {}), expected)
+            finally:
+                await bot.session.close()
+
+        asyncio.run(check_commands())
 
     def test_bot_name_prefix_is_removed_only_for_recognized_commands(self):
         self.assertEqual(strip_zeena_command_prefix("زينا ضع تفاعل اسود"), "ضع تفاعل اسود")

@@ -29,13 +29,32 @@ class WordReactionMatchingTests(unittest.TestCase):
             [("بوت", "🔥")],
         )
         self.assertEqual(selected, "🔥")
+        self.assertEqual(handlers._select_word_reaction("يا بوت", []), "❤️")
+        self.assertIsNone(handlers._select_word_reaction("هذا البوت في المجموعة", []))
+
+    def test_ordinary_messages_do_not_get_a_default_reaction(self):
+        self.assertIsNone(handlers._select_word_reaction("كلام عادي بدون كلمة مفعلة", []))
+
+    def test_requested_builtin_triggers_work_in_sentences_and_alone(self):
+        expected = {
+            "بوت": "❤️", "زينا": "❤️", "اسود": "❤️‍🔥", "أسود": "❤️‍🔥",
+            "المطور": "❤️‍🔥", "ههههه": "🤣", "وو": "🤣", "هه": "🤣", "متت": "🤣",
+        }
+        self.assertEqual(dict(handlers.DEFAULT_WORD_REACTIONS), expected)
+        for keyword, emoji in expected.items():
+            with self.subTest(keyword=keyword):
+                self.assertEqual(handlers._select_word_reaction(keyword, handlers.DEFAULT_WORD_REACTIONS), emoji)
+                self.assertEqual(
+                    handlers._select_word_reaction(f"هذه جملة فيها {keyword} تماماً", handlers.DEFAULT_WORD_REACTIONS),
+                    emoji,
+                )
 
     def test_exact_keyword_matches_when_it_is_the_entire_message(self):
         self.assertEqual(handlers._select_word_reaction("اسود", [("اسود", "🖤")]), "🖤")
 
-    def test_general_reaction_is_fallback_and_specific_keyword_wins(self):
-        rows = [("عام", "✨"), ("اسود", "🖤")]
-        self.assertEqual(handlers._select_word_reaction("كلام عادي", rows), "✨")
+    def test_legacy_global_reaction_rules_are_ignored_but_specific_keywords_still_work(self):
+        rows = [("عام", "❤️"), ("للجميع", "❤️"), ("كل الرسائل", "❤️"), ("اسود", "🖤")]
+        self.assertIsNone(handlers._select_word_reaction("كلام عادي", rows))
         self.assertEqual(handlers._select_word_reaction("اسود", rows), "🖤")
 
 
@@ -194,6 +213,51 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
             "SELECT keyword FROM special_replies WHERE chat_id=?", (-100789,)
         )
 
+    async def test_ordinary_group_message_does_not_receive_a_default_reaction(self):
+        message = self.message("رسالة عادية لا تحتوي كلمة تفاعل")
+        with (
+            patch.object(handlers, "ensure_group", new=AsyncMock()),
+            patch.object(handlers, "one", new=AsyncMock(return_value=None)),
+            patch.object(handlers, "protection_is_enabled", new=AsyncMock(return_value=False)),
+            patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[])),
+            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()) as apply_reaction,
+            patch.object(handlers, "record_message_activity", new=AsyncMock()),
+            patch.object(handlers, "is_feature_enabled", new=AsyncMock(return_value=False)),
+            patch.object(handlers, "all_rows", new=AsyncMock(return_value=[])),
+            patch("zina.extra.answer_general_ai", new=AsyncMock()) as general_ai,
+        ):
+            await handlers.text_handler(message)
+        apply_reaction.assert_not_awaited()
+        general_ai.assert_not_awaited()
+
+    async def test_saved_markdown_replies_work_when_group_ai_replies_are_off(self):
+        message = self.message("ترحيب")
+
+        async def lookup(sql, params=()):
+            if "SELECT answer FROM markdown_replies" in sql:
+                return ("**أهلاً**",)
+            return None
+
+        async def feature_enabled(_chat_id, feature):
+            return feature == "responses_enabled"
+
+        with (
+            patch.object(handlers, "ensure_group", new=AsyncMock()),
+            patch.object(handlers, "one", new=AsyncMock(side_effect=lookup)),
+            patch.object(handlers, "protection_is_enabled", new=AsyncMock(return_value=False)),
+            patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[])),
+            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()),
+            patch.object(handlers, "record_message_activity", new=AsyncMock()),
+            patch.object(handlers, "is_feature_enabled", new=AsyncMock(side_effect=feature_enabled)),
+            patch.object(handlers, "render_reply_template", new=AsyncMock(return_value="<b>أهلاً</b>")) as render,
+            patch.object(handlers, "all_rows", new=AsyncMock(return_value=[])),
+            patch("zina.extra.answer_general_ai", new=AsyncMock()) as general_ai,
+        ):
+            await handlers.text_handler(message)
+        render.assert_awaited_once_with(message.bot, message.chat.id, message.from_user, "**أهلاً**", markdown=True)
+        message.reply.assert_awaited_once_with("<b>أهلاً</b>")
+        general_ai.assert_not_awaited()
+
     async def test_configured_keyword_reacts_when_it_appears_in_a_sentence(self):
         message = self.message("اليوم الجو لطيف جداً في صنعاء")
         with (
@@ -225,23 +289,24 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
         apply_reaction.assert_awaited_once_with(message.bot, -100789, 51, "🔥")
         send_reply.assert_awaited_once()
 
-    async def test_setup_command_accepts_and_normalizes_leading_hash(self):
-        message = self.message(".ضع تفاعل #الجو")
-        key = (message.chat.id, message.from_user.id)
+    async def test_setup_commands_accept_hash_with_plain_and_general_forms(self):
         with (
             patch.dict(handlers.pending_word_reaction, {}, clear=True),
             patch.object(handlers, "ensure_group", new=AsyncMock()),
             patch.object(handlers, "one", new=AsyncMock(return_value=None)),
             patch.object(handlers, "all_rows", new=AsyncMock(return_value=[])),
             patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[])),
-
             patch.object(handlers, "_apply_message_reaction", new=AsyncMock()),
             patch.object(handlers, "record_message_activity", new=AsyncMock()),
             patch.object(handlers, "_can_manage_word_reactions", new=AsyncMock(return_value=True)),
         ):
-            await handlers.text_handler(message)
-            self.assertEqual(handlers.pending_word_reaction[key][0], "الجو")
-        message.reply.assert_awaited_once()
+            for command in (".ضع تفاعل #الجو", ".ضع تفاعل عام #الجو"):
+                message = self.message(command)
+                key = (message.chat.id, message.from_user.id)
+                await handlers.text_handler(message)
+                self.assertEqual(handlers.pending_word_reaction[key][0], "الجو")
+                message.reply.assert_awaited_once()
+                handlers.pending_word_reaction.pop(key, None)
 
 
 if __name__ == "__main__":

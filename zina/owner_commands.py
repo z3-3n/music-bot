@@ -20,9 +20,11 @@ router = Router()
 logger = logging.getLogger(__name__)
 OWNER_BASIC_POWER = ROLE_POWER["مالك اساسي"]
 
-SPECIAL_REPLY_ADD_PATTERN = r"^\.اضف رد مميز(?:\s|$)"
-NORMAL_REPLY_ADD_PATTERN = r"^\.اضف رد(?:\s|$)"
-NORMAL_REPLY_DELETE_PATTERN = r"^\.(?:حذف رد|مسح رد)(?:\s|$)"
+SPECIAL_REPLY_ADD_PATTERN = r"^\.?اضف رد مميز(?:\s|$)"
+NORMAL_REPLY_ADD_PATTERN = r"^\.?اضف رد(?!\s+(?:مميز|ماركداون))(?:\s|$)"
+NORMAL_REPLY_DELETE_PATTERN = r"^\.?(?:حذف رد|مسح رد)(?:\s|$)"
+MARKDOWN_REPLY_ADD_PATTERN = r"^\.?اضف رد ماركداون(?:\s|$)"
+MARKDOWN_REPLY_DELETE_PATTERN = r"^\.?(?:مسح|حذف) رد ماركداون(?:\s|$)"
 PURGE_PATTERN = r"^\.(?:امسح|مسح)(?:\s+(\d+))?$"
 
 ACTIVE_MEMBERS_LIMIT_PATTERN = r"^\.ضع عدد المتفاعلين\s+(\d+)$"
@@ -32,6 +34,14 @@ COMMAND_LIST_ALIASES = {
     ".الأوامر", "الأوامر", "الاوامر", "اوامر",
     ".الأوامر المضافة", "الأوامر المضافة", "الاوامر المضافة",
 }
+
+
+def _strip_general_reply_mode(value: str) -> str:
+    parts = (value or "").strip().split(maxsplit=1)
+    if parts and parts[0].casefold() == "عام":
+        return parts[1].strip() if len(parts) > 1 else ""
+    return (value or "").strip()
+
 
 pending_normal_replies = {}
 pending_special_replies = {}
@@ -61,10 +71,10 @@ COMMAND_MENU_SECTIONS = {
 أقفال المحتوى تشمل الأنواع التي يدعمها Telegram Bot API ويطبقها middleware؛ تظهر جميعها في لوحة أقفال المحتوى داخل <code>/panel</code>.
 تتوفر أيضاً تنبيهات المالك عبر <code>تفعيل الانذارات</code>/<code>تعطيل الانذارات</code> للمخولين، ومراقبة المناداة بحسب إعداد المجموعة.
 القصص والتفليش البصري لا يتيحهما Bot API كنوع قابل للفحص؛ السيلفي يندرج تحت الصور."""),
-    "replies": ("الردود", """الرد العادي: <code>اضف رد</code> ثم الكلمة والرد، أو <code>اضف رد الكلمة = الرد</code>؛ <code>الردود</code> للعرض و<code>حذف رد الكلمة</code> للحذف.
-الردود المميزة لها تدفقها المستقل: <code>اضف رد مميز</code> ثم اتبع أزرار الإضافة/الإنهاء؛ <code>الردود المميزة</code> للعرض.
+    "replies": ("الردود", """الرد العادي: <code>اضف رد</code> ثم الكلمة والرد، أو <code>اضف رد الكلمة = الرد</code>؛ <code>اضف رد عام</code> اسم بديل لنفس رد المجموعة. <code>الردود</code> للعرض و<code>حذف رد الكلمة</code> للحذف.
+الردود المميزة لها تدفقها المستقل: <code>اضف رد مميز</code> ثم اتبع أزرار الإضافة/الإنهاء؛ <code>اضف رد مميز عام</code> اسم بديل، و<code>الردود المميزة</code> للعرض.
 الرد الشخصي: <code>اضف ردي</code>، <code>إعدادات ردي</code>، <code>ردود الاعضاء</code>، مع إعدادات مستقلة لرد العضو.
-توجد كذلك ردود الماركداون (<code>اضف رد ماركداون</code>/<code>ردود الماركداون</code>) واختصارات المجموعة (<code>اضف امر</code>/<code>الأوامر المضافة</code>). لكل نوع مساره وإعداداته؛ لا تخلط بينها."""),
+توجد كذلك ردود الماركداون (<code>اضف رد ماركداون</code>/<code>ردود الماركداون</code>) واختصارات المجموعة (<code>اضف امر</code> أو <code>اضف امر عام</code>/<code>الأوامر المضافة</code>). لكل نوع مساره وإعداداته؛ لا تخلط بينها."""),
     "ai": ("الذكاء الاصطناعي", """<code>سؤال+</code> ثم السؤال لمحادثة مستمرة؛ يستخدم نظام Groq وسياق المجموعة وذاكرتها الأسبوعية وشخصية زينا الحالية.
 <code>سؤال ذكاء</code> لعبة أسئلة مستقلة بأزرار وليست محادثة عامة.
 <code>تفعيل/تعطيل الردود العامة</code> يتحكم بالرد على الرسائل العادية وفق إعداد المجموعة وشروط الرد القائمة. <code>تشغيل الذكاء</code>/<code>ايقاف الذكاء</code> يتحكمان بالمزايا الموجودة. Groq يتطلب مفتاحه؛ لا تستبدل هذه الأنظمة بردود المجموعة أو الهمسات."""),
@@ -83,8 +93,8 @@ COMMAND_MENU_SECTIONS = {
 <code>قوانين</code> لعرض القوانين وتعديلها من اللوحة؛ <code>أرسل خاص @username أو الآيدي ثم النص</code> للمخولين، و<code>صيح</code> لتنبيه عضو بالخاص.
 <code>من ضافني</code> و<code>جهاتي</code> يعرضان سجل الأعضاء المتاح. «زينا» و«بوت» يستجيبان ضمن السلوك الموجود."""),
     "shortcuts": ("الاختصارات", """يعرض هذا القسم اختصارات ZEENA المدمجة والاختصارات التي أُضيفت لهذه المجموعة؛ تُقرأ الاختصارات المضافة مباشرة من قاعدة البيانات عند فتح القائمة.
-لإضافة اختصار: <code>اضف امر</code>، أرسل الأمر الأصلي ثم الاسم الجديد. الإضافة للمالك الأساسي والرتب الأعلى؛ وبعد الحفظ تظهر القائمة المحدثة تلقائياً.
-<code>مسح امر اسم_الاختصار</code> يحذف اختصار المجموعة. الأمثلة تشمل «ا»، «اا»، «مت»، «ت»، «ث»، «ما»، «اس»، و«كت»."""),
+لإضافة اختصار عام داخل المجموعة: <code>اضف امر</code> أو <code>اضف امر عام</code>، أرسل الأمر الأصلي ثم الاسم الجديد. الإضافة للمالك الأساسي والرتب الأعلى؛ وبعد الحفظ تظهر القائمة المحدثة تلقائياً.
+<code>مسح امر اسم_الاختصار</code> أو <code>حذف امر اسم_الاختصار</code> يحذف اختصار المجموعة. الأمثلة تشمل «ا»، «اا»، «مت»، «ت»، «ث»، «ما»، «اس»، و«كت»."""),
     "channels": ("القنوات", """يوجد تعامل مع تحديثات عضوية القنوات/المجموعات ورسائل الترحيب في المسارات الحالية.
 لم يظهر أمر مستقل لإدارة قائمة قنوات أو تعديل إعداداتها؛ لا نعرض زر إجراء غير موجود. إعدادات قناة Telegram تختلف عن إعدادات المجموعة."""),
     "profile": ("الملف الشخصي", """<code>زينا</code> لعرض ملف البوت، <code>ايدي</code>/<code>ا</code> لبطاقة الآيدي، <code>اسمي</code> و<code>لقبي</code>، <code>البايو</code>/<code>نبذتي</code>، و<code>افتار</code>.
@@ -396,7 +406,10 @@ async def require_owner_basic(message: Message) -> bool:
 async def add_special_reply(message: Message):
     if not await require_owner_basic(message):
         return
-    payload = (message.text or "").split(maxsplit=3)
+    payload = (message.text or "").lstrip(".").split(maxsplit=3)
+    if len(payload) >= 4:
+        scoped_payload = _strip_general_reply_mode(payload[3])
+        payload = payload[:3] + ([scoped_payload] if scoped_payload else [])
     if len(payload) >= 4 and "=" in payload[3]:
         keyword, answer = (part.strip() for part in payload[3].split("=", 1))
         if not keyword or not answer or len(keyword) > 80 or len(answer) > 1500:
@@ -625,6 +638,21 @@ async def _reply_list_page(chat_id: int, kind: str, page: int, owner_id: int):
                 for item in items[:2]
             ]
             lines.append(f"• <code>{html.escape(keyword)}</code> — {len(items)} ردود: {html.escape(' / '.join(samples))}")
+    elif kind == "markdown":
+        total_row = await one("SELECT COUNT(*) FROM markdown_replies WHERE chat_id=?", (chat_id,))
+        total = total_row[0] if total_row else 0
+        page_size = 20
+        rows = await all_rows(
+            "SELECT keyword,answer FROM markdown_replies WHERE chat_id=? "
+            "ORDER BY keyword COLLATE NOCASE LIMIT ? OFFSET ?",
+            (chat_id, page_size, page * page_size),
+        )
+        page_count = max(1, (total + page_size - 1) // page_size)
+        lines = [f"📝 <b>ردود الماركداون</b> ({total}) · صفحة {page + 1}/{page_count}"]
+        lines.extend(
+            f"• <code>{html.escape(keyword)}</code> = {html.escape(answer[:90])}"
+            for keyword, answer in rows
+        )
     else:
         return "نوع القائمة غير معروف.", None
     page_count = max(1, (total + page_size - 1) // page_size)
@@ -663,7 +691,7 @@ async def list_special_replies(message: Message):
     await message.reply(text, reply_markup=keyboard)
 
 
-@router.message(F.text.regexp(r"^\.مسح امر(?:\s|$)"))
+@router.message(F.text.regexp(r"^\.?(?:مسح|حذف) امر(?:\s|$)"))
 async def delete_custom_alias(message: Message):
     if not await require_owner_basic(message):
         return
@@ -693,9 +721,10 @@ async def list_custom_aliases(message: Message):
 async def add_normal_reply(message: Message):
     if not await require_owner_basic(message):
         return
-    payload = (message.text or "").split(maxsplit=2)
-    if len(payload) >= 3 and "=" in payload[2]:
-        keyword, answer = (part.strip() for part in payload[2].split("=", 1))
+    payload = (message.text or "").lstrip(".").split(maxsplit=2)
+    response_spec = _strip_general_reply_mode(payload[2]) if len(payload) >= 3 else ""
+    if response_spec and "=" in response_spec:
+        keyword, answer = (part.strip() for part in response_spec.split("=", 1))
         if not keyword or not answer or len(keyword) > 80 or len(answer) > 1500:
             await message.reply("تحقق من الكلمة والرد؛ الحد 80 حرفاً للكلمة و1500 للرد.")
             return
@@ -791,7 +820,7 @@ async def list_normal_replies(message: Message):
 
 
 
-@router.message(F.text.regexp(r"^\.اضف رد ماركداون(?:\s|$)"))
+@router.message(F.text.regexp(MARKDOWN_REPLY_ADD_PATTERN))
 async def add_markdown_reply(message: Message):
     if not await require_owner_basic(message):
         return
@@ -811,7 +840,7 @@ async def add_markdown_reply(message: Message):
     await message.reply("✅ تم حفظ رد الماركداون.")
 
 
-@router.message(F.text.regexp(r"^\.مسح رد ماركداون(?:\s|$)"))
+@router.message(F.text.regexp(MARKDOWN_REPLY_DELETE_PATTERN))
 async def delete_markdown_reply(message: Message):
     if not await require_owner_basic(message):
         return
@@ -831,16 +860,8 @@ async def list_markdown_replies(message: Message):
     if message.chat.type == "private":
         await message.reply("قائمة ردود الماركداون تظهر داخل المجموعة.")
         return
-    rows = await all_rows(
-        "SELECT keyword,answer FROM markdown_replies WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
-        (message.chat.id,),
-    )
-    if not rows:
-        await message.reply("لا توجد ردود ماركداون محفوظة.")
-        return
-    lines = ["📝 <b>ردود الماركداون</b>"]
-    lines.extend(f"• <code>{html.escape(k)}</code> = {html.escape(a[:160])}" for k, a in rows[:50])
-    await message.reply("\n".join(lines))
+    text, keyboard = await _reply_list_page(message.chat.id, "markdown", 0, message.from_user.id)
+    await message.reply(text, reply_markup=keyboard)
 
 
 @router.message(F.text.regexp(PURGE_PATTERN))

@@ -35,6 +35,19 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
         base.update(kwargs)
         return SimpleNamespace(**base)
 
+    async def test_default_word_reactions_seed_the_requested_group_triggers(self):
+        from zina.handlers import DEFAULT_WORD_REACTIONS, _word_reactions_for_chat
+
+        with patch.dict(handlers._word_reaction_cache, {}, clear=True):
+            rows = await _word_reactions_for_chat(-100123)
+        saved = dict(rows)
+        for keyword, emoji in DEFAULT_WORD_REACTIONS:
+            self.assertEqual(saved[keyword], emoji)
+        self.assertEqual(
+            await db.one("SELECT COUNT(*) FROM word_reactions WHERE chat_id=?", (-100123,)),
+            (len(DEFAULT_WORD_REACTIONS),),
+        )
+
     async def test_additive_migrations_upgrade_existing_reply_and_whisper_tables(self):
         old_path = Path(self.tmp.name) / "legacy.sqlite3"
         connection = sqlite3.connect(old_path)
@@ -97,10 +110,71 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
         start.reply.assert_awaited_once()
         self.assertIn("اسم الرد", start.reply.await_args.args[0])
 
-    async def test_special_reply_add_command_pattern_matches_dot_command(self):
+    async def test_special_reply_add_command_pattern_accepts_plain_and_dotted_commands(self):
         self.assertRegex(".اضف رد مميز تحية", owner_commands.SPECIAL_REPLY_ADD_PATTERN)
-        self.assertRegex(".اضف رد مميز", owner_commands.SPECIAL_REPLY_ADD_PATTERN)
-        self.assertNotRegex("اضف رد مميز تحية", owner_commands.SPECIAL_REPLY_ADD_PATTERN)
+        self.assertRegex("اضف رد مميز", owner_commands.SPECIAL_REPLY_ADD_PATTERN)
+
+    async def test_general_reply_commands_start_the_existing_add_flows(self):
+        normal = self.message("اضف رد عام")
+        special = self.message("اضف رد مميز عام")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)):
+            await owner_commands.add_normal_reply(normal)
+            await owner_commands.add_special_reply(special)
+        self.assertEqual(owner_commands.pending_normal_replies[(-100123, 11)]["stage"], "keyword")
+        self.assertEqual(owner_commands.pending_special_replies[(-100123, 11)]["stage"], "keyword")
+        owner_commands.pending_normal_replies.clear()
+        owner_commands.pending_special_replies.clear()
+
+    async def test_general_normal_and_special_reply_commands_strip_the_scope_word(self):
+        normal = self.message("اضف رد عام سلام = أهلاً")
+        special = self.message("اضف رد مميز عام تحية = مرحباً")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)):
+            await owner_commands.add_normal_reply(normal)
+            await owner_commands.add_special_reply(special)
+
+        self.assertEqual(
+            await db.one("SELECT keyword,answer FROM filters WHERE chat_id=?", (-100123,)),
+            ("سلام", "أهلاً"),
+        )
+        self.assertEqual(
+            await db.one("SELECT keyword,answer FROM special_replies WHERE chat_id=?", (-100123,)),
+            ("تحية", "مرحباً"),
+        )
+
+    async def test_delete_custom_alias_accepts_delete_and_clear_forms(self):
+        await db.execute(
+            "INSERT INTO command_aliases(chat_id,alias,command,created_by) VALUES(?,?,?,?)",
+            (-100123, "اختصار", "الأوامر", 11),
+        )
+        message = self.message("حذف امر اختصار")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)):
+            await owner_commands.delete_custom_alias(message)
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM command_aliases WHERE chat_id=?", (-100123,)), (0,))
+        self.assertIn("حذف الاختصار", message.reply.await_args.args[0])
+
+    async def test_markdown_reply_add_and_list_accept_plain_commands(self):
+        command = self.message("اضف رد ماركداون ترحيب = **أهلاً**")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)):
+            await owner_commands.add_markdown_reply(command)
+        self.assertEqual(
+            await db.one(
+                "SELECT keyword,answer FROM markdown_replies WHERE chat_id=?",
+                (-100123,),
+            ),
+            ("ترحيب", "**أهلاً**"),
+        )
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM filters WHERE chat_id=?", (-100123,)), (0,))
+        self.assertRegex("اضف رد ماركداون ترحيب = **أهلاً**", owner_commands.MARKDOWN_REPLY_ADD_PATTERN)
+        self.assertRegex("مسح رد ماركداون ترحيب", owner_commands.MARKDOWN_REPLY_DELETE_PATTERN)
+        self.assertNotRegex("اضف رد ماركداون ترحيب = **أهلاً**", owner_commands.NORMAL_REPLY_ADD_PATTERN)
+        listed, _keyboard = await owner_commands._reply_list_page(-100123, "markdown", 0, 11)
+        self.assertIn("ترحيب", listed)
+        self.assertIn("**أهلاً**", listed)
+
+        delete = self.message("مسح رد ماركداون ترحيب")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)):
+            await owner_commands.delete_markdown_reply(delete)
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM markdown_replies WHERE chat_id=?", (-100123,)), (0,))
 
     async def test_special_replies_keep_up_to_ten_and_offer_per_message_count(self):
         command = self.message(".اضف رد مميز تحية")

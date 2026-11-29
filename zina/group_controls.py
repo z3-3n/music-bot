@@ -80,7 +80,7 @@ FEATURE_DEFAULTS = {
     "protection_master": True,
     "id_enabled": True,
     "responses_enabled": True,
-    "group_replies": True,
+    "group_replies": False,
     "whispers": True,
     "role_promotion": True,
     "kick_commands": True,
