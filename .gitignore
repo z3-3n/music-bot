@@ -1,0 +1,11 @@
+# أسرار
+.env
+
+# بايثون
+__pycache__/
+*.pyc
+*.pyo
+
+# مؤقت
+.cache/
+.DS_Store
