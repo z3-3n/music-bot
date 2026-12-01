@@ -1,0 +1,18 @@
+# أسرار — لا ترفعها أبداً
+.env
+cookies.txt
+*.session
+*.session-journal
+sessions/
+
+# ملفات التشغيل
+downloads/
+warnings.json
+*.tmp
+*.broken
+
+# بايثون
+__pycache__/
+*.pyc
+.venv/
+venv/
