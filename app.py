@@ -165,7 +165,7 @@ def ensure_ffmpeg() -> bool:
         log.info("⬇️ ffmpeg غير موجود بالنظام — جاري تجهيز نسخة static-ffmpeg ...")
         static_ffmpeg.add_paths(weak=True)
     except Exception as exc:  # noqa: BLE001
-        log.error("تعذّر تجهيز ffmpeg تلقائياً: %s", exc)
+        log.error("ffmpeg غير موجود ومكتبة static-ffmpeg غير مثبّتة (%s)", exc)
     ok = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
     if not ok:
         log.error("❌ ffmpeg/ffprobe غير متوفر — التشغيل في المكالمة ما راح يشتغل.")
@@ -1958,7 +1958,7 @@ async def main() -> None:
 
     await asyncio.to_thread(ensure_ffmpeg)
     if not DENO_PATH:
-        log.warning("⚠️ deno غير موجود — بعض روابط يوتيوب ممكن تفشل. ثبّت الحزمة: pip install deno")
+        log.info("ℹ️ deno غير مثبّت (توفير مساحة) — لو يوتيوب رفض مقاطع، فعّل deno في requirements.txt")
     clear_downloads()
 
     await bot.start()

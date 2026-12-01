@@ -121,11 +121,19 @@ python -c "from pyrogram import Client; c=Client('gen', api_id=int(input('API_ID
    أو ارفع ملف `.env` في مجلد السيرفر (من File Manager) — **مو على GitHub**.
 4. اضغط **Start**.
 
-> 💡 **ffmpeg:** البوت يحتاج `ffmpeg` و `ffprobe`. إذا الاستضافة ما فيها، البوت ينزّل نسخة جاهزة تلقائياً (`static-ffmpeg`) أول تشغيل.
+> 💡 **المساحة:** المكتبات تاخذ حوالي **230MB** بعد التثبيت (أكبرها `ntgcalls` حق المكالمات ~135MB).
+> ملف `.config/pip/pip.conf` في الريبو يمنع pip من حفظ كاش في مجلد السيرفر عشان ما تمتلي المساحة.
 >
-> 💡 **deno:** يوتيوب صار يحتاج JS runtime، وحزمة `deno` تنزل تلقائياً من `requirements.txt`.
+> 💡 **ffmpeg:** موجود جاهز في صورة Python 3.13 حق الاستضافة.
+>
+> 💡 **deno (اختياري):** يحسّن دعم يوتيوب، بس ياخذ +130MB. فعّله في `requirements.txt` إذا عندك مساحة ويوتيوب صار يرفض مقاطع.
 >
 > ⚠️ إذا كانت مثبّتة عندك حزمة `pyrogram` القديمة من قبل، احذفها (`pip uninstall pyrogram`) لأنها تتعارض مع `pyrogrammod`.
+
+### 🧹 إذا طلع `No space left on device`
+1. Stop ← من **Files** احذف مجلد **`.cache`** ومجلد **`.local`** (المكتبات تنزل من جديد نظيفة).
+2. احذف مجلد `downloads` إذا موجود.
+3. Start.
 
 ### 🍪 إذا يوتيوب طلب "Sign in to confirm you're not a bot"
 سيرفرات الاستضافة أحياناً يحظرها يوتيوب. صدّر كوكيز يوتيوب من متصفحك بصيغة Netscape (إضافة مثل *Get cookies.txt LOCALLY*) وارفع الملف باسم `cookies.txt` جنب `app.py` (ملف `cookies.txt` موجود في `.gitignore` فما ينرفع على GitHub).
@@ -153,6 +161,8 @@ favorites.json    ← مفضلة الأعضاء (حسب ايدي العضو)
 README.md         ← هذا الملف
 ```
 ملفات تنشأ وقت التشغيل (ومستثناة من Git): `downloads/` ، `sessions/` ، `warnings.json` ، `.env` ، `cookies.txt`.
+
+`.config/pip/pip.conf` ← يمنع كاش pip (توفير مساحة على السيرفر).
 
 ### شكل `favorites.json`
 ```json
