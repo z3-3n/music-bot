@@ -1,0 +1,18 @@
+# ── تلجرام (PyrogramMod = نسخة محدّثة من Pyrogram ومتوافقة مع PyTgCalls 3)
+# ⚠️ لا تثبّت حزمة "pyrogram" القديمة مع هذي (نفس اسم المكتبة وتتعارض)
+pyrogrammod>=2.4.1
+TgCrypto-pyrofork>=1.2.8
+
+# ── المكالمات الصوتية
+py-tgcalls>=3.0.1
+
+# ── تحميل الصوت من يوتيوب (+ deno عشان روابط يوتيوب الحديثة)
+yt-dlp[default]>=2026.11.23
+deno>=2.9.8
+
+# ── ffmpeg/ffprobe تلقائي إذا الاستضافة ما فيها ffmpeg
+static-ffmpeg>=3.0
+
+# ── أدوات
+aiohttp>=3.9.3
+python-dotenv>=1.0.1
