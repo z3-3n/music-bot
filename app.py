@@ -1054,7 +1054,7 @@ async def deliver_audio(chat_id: int, track: Track, reply_to: int | None, status
             performer=short(track.performer, 60) or None,
             title=short(track.title, 60),
             reply_to_message_id=reply_to,
-            reply_markup=track_markup(track, with_play=True),
+            reply_markup=None if chat_id > 0 else track_markup(track, with_play=True),
         )
         if sent and sent.audio:  # نحفظ file_id عشان المرات الجاية ما نحمّل من يوتيوب
             track.file_id = sent.audio.file_id
@@ -1141,18 +1141,19 @@ def fav_page(user_id: int, name: str, page: int, delete_mode: bool = False):
     if nav:
         rows.append(nav)
     if delete_mode:
-        rows.append([btn("✅ تم (رجوع)", f"fl:{user_id}:{page}:0")])
+        rows.append([btn("✅ تم (رجوع للقائمة)", f"fl:{user_id}:{page}:0")])
     else:
-        rows.append(
-            [
-                btn("▶️ تشغيل الكل", f"fa:{user_id}"),
-                btn("🗑 مسح اغنية", f"fl:{user_id}:{page}:1"),
-            ]
-        )
-    header = "🗑 <b>اضغط على الأغنية اللي تبي تمسحها</b>" if delete_mode else "❤️ <b>مفضلاتي</b>"
+        rows.append([btn("🗑 مسح اغنية", f"fl:{user_id}:{page}:1")])
+        rows.append([btn(f"▶️ تشغيل الكل ({len(items)})", f"fa:{user_id}")])
+    if delete_mode:
+        header = "🗑 <b>اضغط على الأغنية اللي تبي تمسحها من مفضلتك</b>"
+        hint = ""
+    else:
+        header = "❤️ <b>مفضلاتي</b>"
+        hint = "\n🎵 اضغط أي أغنية تنضاف لقائمة الانتظار (وتشتغل فوراً لو ما فيه شي شغال)"
     text = (
         f"{header}\n👤 {mention(user_id, name)} — {len(items)} أغنية\n"
-        f"📄 صفحة {page + 1} من {pages}"
+        f"📄 صفحة {page + 1} من {pages}{hint}"
     )
     return text, InlineKeyboardMarkup(rows)
 
@@ -1254,9 +1255,10 @@ HELP_TEXT = """🎵 <b>بوت الموسيقى — الأوامر</b>
 • <code>يوت</code> + اسم أو تلميح — بحث ذكي بالـ AI ويرسل لك الأغنية
 • <code>بحث</code> + كلمة — 5 نتائج بأزرار مع التالي/السابق
 
-<b>❤️ المفضلة:</b>
+<b>❤️ المفضلة (داخل القروب):</b>
 • زر ❤️ مفضلة تحت أي أغنية يحفظها لك أنت بس
-• <code>/مفضلاتي</code> — أغانيك المحفوظة
+• <code>/مفضلاتي</code> — أغانيك بأزرار، اضغط أي أغنية تنضاف لقائمة الانتظار
+• تحت القائمة: التالي/السابق • 🗑 مسح اغنية • ▶️ تشغيل الكل
 
 <b>🛡 الحماية:</b> السب = تنبيه ← ميوت ← طرد
 • للمشرفين: <code>/تحذيرات</code> و <code>/سماح</code> بالرد على العضو"""
@@ -1391,9 +1393,28 @@ async def cmd_queue(client: Client, m: Message):
     await m.reply_text(text, disable_web_page_preview=True)
 
 
+FAV_GROUP_ONLY = (
+    "❤️ المفضلة كلها تشتغل داخل القروب:\n"
+    "• زر ❤️ مفضلة تحت الأغنية يحفظها لك\n"
+    "• اكتب /مفضلاتي بالقروب تطلع لك أغانيك بأزرار\n"
+    "• تضغط أي أغنية تنضاف لقائمة الانتظار، وتحت القائمة زر ▶️ تشغيل الكل"
+)
+
+
+def add_to_group_markup() -> InlineKeyboardMarkup | None:
+    if not BOT_USERNAME:
+        return None
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("➕ أضفني لقروبك", url=f"https://t.me/{BOT_USERNAME}?startgroup=true")]]
+    )
+
+
 @bot.on_message(command("favorites", "fav", "favs", "مفضلاتي", "مفضلتي", "المفضلة"))
 async def cmd_favorites(client: Client, m: Message):
     if not m.from_user:
+        return
+    if is_private(m):
+        await m.reply_text(FAV_GROUP_ONLY, reply_markup=add_to_group_markup())
         return
     text, markup = fav_page(m.from_user.id, user_name(m.from_user), 0)
     await m.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
@@ -1560,6 +1581,9 @@ async def on_callback(client: Client, cq: CallbackQuery):
 
         # ── ❤️ إضافة للمفضلة (لكل عضو لحاله)
         if kind == "fv" and len(parts) == 2:
+            if message and is_private(message):
+                await answer(cq, "❤️ الإضافة للمفضلة تكون من داخل القروب.", True)
+                return
             track = TRACKS.get(parts[1])
             if not track:
                 await answer(cq, "⌛ الزر قديم (البوت أعاد التشغيل). اطلب الأغنية من جديد.", True)
@@ -1596,6 +1620,9 @@ async def on_callback(client: Client, cq: CallbackQuery):
 
         # ── قائمة المفضلة: صفحات / وضع المسح
         if kind in ("fl", "fp", "fd", "fa"):
+            if not message or is_private(message):
+                await answer(cq, "❤️ التحكم بالمفضلة يكون من داخل القروب، اكتب /مفضلاتي هناك.", True)
+                return
             owner = int(parts[1]) if len(parts) > 1 and parts[1].lstrip("-").isdigit() else 0
             if user.id != owner:
                 await answer(cq, "🔒 هذي مفضلات عضو ثاني. اكتب /مفضلاتي عشان تشوف مفضلاتك.", True)
@@ -1625,17 +1652,18 @@ async def on_callback(client: Client, cq: CallbackQuery):
                     await answer(cq, "❔ الأغنية مو موجودة، افتح /مفضلاتي من جديد.", True)
                     return
                 track = register(Track.from_fav(items[index], name, owner))
-                await answer(cq, f"▶️ {short(track.title, 60)}")
-                status = await message.reply_text("⏳ جاري التجهيز ...")
-                await play_track_here(message, track, status)
+                st = STATES.get(message.chat.id)
+                busy = bool(st and st.current)
+                await answer(cq, f"{'➕ للانتظار' if busy else '▶️ تشغيل'}: {short(track.title, 60)}")
+                status = await message.reply_text(
+                    f"⏳ {mention(owner, name)} — جاري تجهيز: <b>{esc(short(track.title, 60))}</b>"
+                )
+                await enqueue(message.chat.id, track, status)
                 return
 
             if kind == "fa":
                 if not items:
                     await answer(cq, "💔 مفضلتك فاضية.", True)
-                    return
-                if is_private(message):
-                    await answer(cq, "🎧 (تشغيل الكل) يشتغل بالمكالمة الصوتية بالقروبات.", True)
                     return
                 tracks = [register(Track.from_fav(item, name, owner)) for item in items]
                 await answer(cq, f"▶️ تشغيل {len(tracks)} أغنية ...")
