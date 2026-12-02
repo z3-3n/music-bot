@@ -1961,11 +1961,19 @@ async def main() -> None:
         log.info("ℹ️ deno غير مثبّت (توفير مساحة) — لو يوتيوب رفض مقاطع، فعّل deno في requirements.txt")
     clear_downloads()
 
-    await bot.start()
+    try:
+        await bot.start()
+    except Exception as exc:
+        exc._stage = "bot"
+        raise
     me = await bot.get_me()
     BOT_USERNAME = me.username or ""
 
-    await calls.start()  # يشغّل حساب المساعد كمان
+    try:
+        await calls.start()  # يشغّل حساب المساعد كمان
+    except Exception as exc:
+        exc._stage = "assistant"
+        raise
     assistant_me = await assistant.get_me()
     ASSISTANT_ID = assistant_me.id
     ASSISTANT_USERNAME = assistant_me.username or ""
@@ -2004,8 +2012,40 @@ async def main() -> None:
             pass
 
 
+def explain_startup_error(exc: Exception) -> str | None:
+    """يحوّل أخطاء تسجيل الدخول الشائعة لرسائل عربية واضحة."""
+    from pyrogram import errors as e
+
+    stage = getattr(exc, "_stage", "")
+    if stage == "bot":
+        if isinstance(exc, e.UserDeactivated):
+            return ("❌ البوت محذوف أو محظور من تلجرام (USER_DEACTIVATED).\n"
+                    "   الحل: سوّ بوت جديد من @BotFather بأمر /newbot وحط التوكن الجديد في BOT_TOKEN داخل ملف .env")
+        if isinstance(exc, (e.AccessTokenInvalid, e.AccessTokenExpired)):
+            return ("❌ توكن البوت غلط أو انتهى (BOT_TOKEN).\n"
+                    "   الحل: من @BotFather ← /mybots ← البوت ← API Token ← انسخ التوكن وحطه في .env")
+    if stage == "assistant":
+        if isinstance(exc, (e.UserDeactivated, e.UserDeactivatedBan)):
+            return ("❌ حساب المساعد (صاحب SESSION_STRING) محذوف أو محظور من تلجرام.\n"
+                    "   الحل: استخدم حساب ثاني واستخرج له SESSION_STRING جديد (الطريقة في README)")
+        if isinstance(exc, (e.AuthKeyUnregistered, e.SessionRevoked, e.SessionExpired, e.AuthKeyDuplicated)):
+            return ("❌ SESSION_STRING انتهى أو انحذف (سجّلت خروج من الجهاز؟).\n"
+                    "   الحل: استخرج SESSION_STRING جديد وحطه في .env")
+    if isinstance(exc, (e.ApiIdInvalid, e.ApiIdPublishedFlood)):
+        return "❌ API_ID أو API_HASH غلط. خذهم من https://my.telegram.org ← API development tools"
+    if isinstance(exc, e.Unauthorized):
+        return f"❌ تلجرام رفض تسجيل الدخول ({'البوت' if stage == 'bot' else 'حساب المساعد'}): {exc}"
+    return None
+
+
 if __name__ == "__main__":
     try:
         LOOP.run_until_complete(main())
     except KeyboardInterrupt:
         pass
+    except Exception as exc:  # noqa: BLE001
+        message = explain_startup_error(exc)
+        if not message:
+            raise
+        log.critical("\n\n%s\n", message)
+        sys.exit(1)
