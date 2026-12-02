@@ -140,6 +140,18 @@ class DispatcherRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.spawned, ["_play_flow"])
         self.assertEqual(self.replies, ["🔎 جاري البحث ..."])
 
+    async def test_play_only_at_start_or_after_bot_name(self):
+        for text in ("شغل فيروز", "تشغيل فيروز", "زينا شغل فيروز", "زينا تشغيل فيروز",
+                     "يا زينا شغل فيروز", "زينا، تشغيل فيروز", "/play فيروز"):
+            self.spawned.clear()
+            await self.feed(text)
+            self.assertEqual(self.spawned, ["_play_flow"], text)
+        self.spawned.clear()
+        for text in ("ابي احد شغل فيروز", "ممكن تشغيل فيروز", "زينا ابي شغل فيروز",
+                     "شغلني الموضوع", "تشغيلها صعب", "الحين شغل"):
+            await self.feed(text)
+        self.assertEqual(self.spawned, [])
+
     async def test_bare_play_without_args_is_silent(self):
         await self.feed("شغل")
         self.assertEqual((self.spawned, self.replies), ([], []))
