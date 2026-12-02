@@ -64,6 +64,8 @@ from pytgcalls.types import (  # noqa: E402
     AudioQuality,
     ChatUpdate,
     GroupCallConfig,
+    GroupCallParticipant,
+    UpdatedGroupCallParticipant,
     MediaStream,
     StreamEnded,
 )
@@ -345,6 +347,7 @@ class Track:
     requester: str = ""
     requester_id: int = 0
     path: str = ""           # المسار المحلي بعد التحميل
+    source: str = ""         # مصدر بديل (مثلاً SoundCloud لو يوتيوب حاظر السيرفر)
     uid: str = field(default_factory=lambda: secrets.token_hex(4))
 
     @property
@@ -441,43 +444,116 @@ def ytdl_search(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
     return items
 
 
-def ytdl_download(url: str) -> tuple[dict, str]:
-    """تحميل الصوت فقط. يرجّع (المعلومات, المسار)."""
+YT_BLOCK_MARKERS = ("Sign in to confirm", "not a bot", "confirm your age", "HTTP Error 403", "Requested format is not available")
+YT_ALT_CLIENTS = (["android_vr", "tv_simply"], ["web_safari", "mweb"])
+SC_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"  # بدون مقاطع الـ 30 ثانية
+
+
+def _is_youtube(url: str) -> bool:
+    return bool(re.search(r"(youtube\.com|youtu\.be)/", url or "")) or not URL_RE.match(url or "")
+
+
+def _is_blocked(exc: Exception) -> bool:
+    text = str(exc)
+    return any(marker in text for marker in YT_BLOCK_MARKERS)
+
+
+def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", **extra) -> tuple[dict, str]:
     opts = _ydl_opts(
-        format="bestaudio[ext=m4a]/bestaudio/best",
+        format=fmt,
         outtmpl=str(DOWNLOADS_DIR / "%(extractor_key)s_%(id)s.%(ext)s"),
         default_search="ytsearch",
+        **extra,
     )
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+        if not info:
+            raise BotError("ما لقيت المقطع.")
+        if info.get("entries") is not None:
+            entries = [e for e in info["entries"] if e]
+            if not entries:
+                raise BotError("ما لقيت نتائج.")
+            info = entries[0]
+        if info.get("is_live"):
+            raise BotError("البث المباشر غير مدعوم.")
+        duration = int(info.get("duration") or 0)
+        if MAX_DURATION and duration > MAX_DURATION:
+            raise BotError(
+                f"مدة المقطع ({fmt_time(duration)}) أطول من الحد المسموح ({fmt_time(MAX_DURATION)})."
+            )
+        filename = ydl.prepare_filename(info)
+        if not os.path.exists(filename):
+            info = ydl.process_ie_result(info, download=True)
+            downloads = info.get("requested_downloads") or []
+            filename = downloads[0].get("filepath") if downloads else ydl.prepare_filename(info)
+        if not filename or not os.path.exists(filename):
+            raise BotError("فشل التحميل.")
+        return info, filename
+
+
+def soundcloud_download(query: str) -> tuple[dict, str] | None:
+    """بديل يوتيوب: يدوّر الأغنية في ساوندكلاود (ما فيه حماية ضد السيرفرات)."""
+    query = re.sub(r"[\(\[].*?[\)\]]", " ", query or "")  # نشيل (Official Video) [HD] ...
+    query = re.sub(r"(?i)\b(official|video|audio|lyrics|clip|hd|4k|mv)\b|فيديو|كليب|حصري|اوديو", " ", query)
+    query = " ".join(query.split())[:100]
+    if not query:
+        return None
     try:
-        with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if not info:
-                raise BotError("ما لقيت المقطع.")
-            if info.get("entries") is not None:
-                entries = [e for e in info["entries"] if e]
-                if not entries:
-                    raise BotError("ما لقيت نتائج.")
-                info = entries[0]
-            if info.get("is_live"):
-                raise BotError("البث المباشر غير مدعوم.")
-            duration = int(info.get("duration") or 0)
-            if MAX_DURATION and duration > MAX_DURATION:
-                raise BotError(
-                    f"مدة المقطع ({fmt_time(duration)}) أطول من الحد المسموح ({fmt_time(MAX_DURATION)})."
-                )
-            filename = ydl.prepare_filename(info)
-            if not os.path.exists(filename):
-                info = ydl.process_ie_result(info, download=True)
-                downloads = info.get("requested_downloads") or []
-                filename = downloads[0].get("filepath") if downloads else ydl.prepare_filename(info)
-            if not filename or not os.path.exists(filename):
-                raise BotError("فشل التحميل.")
-            return info, filename
+        with YoutubeDL(_ydl_opts(extract_flat="in_playlist", skip_download=True)) as ydl:
+            result = ydl.extract_info(f"scsearch6:{query}", download=False) or {}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("SoundCloud search: %s", exc)
+        return None
+    for entry in result.get("entries") or []:
+        url = (entry or {}).get("url") or (entry or {}).get("webpage_url")
+        if not url:
+            continue
+        try:
+            info, path = _download_once(url, SC_FORMAT)
+        except BotError:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            log.debug("SoundCloud item skipped: %s", exc)
+            continue
+        info["_source"] = "SoundCloud"
+        return info, path
+    return None
+
+
+def ytdl_download(url: str, fallback_query: str = "") -> tuple[dict, str]:
+    """تحميل الصوت فقط. يرجّع (المعلومات, المسار).
+    لو يوتيوب حظر السيرفر: يجرّب عملاء يوتيوب ثانيين ← بعدها ساوندكلاود."""
+    try:
+        return _download_once(url)
     except BotError:
         raise
     except Exception as exc:  # noqa: BLE001
-        log.warning("yt-dlp: %s", exc)
-        raise BotError(_yt_error_text(exc)) from exc
+        first_error = exc
+        log.warning("yt-dlp: %s", str(exc)[:300])
+
+    if _is_youtube(url) and _is_blocked(first_error):
+        for clients in YT_ALT_CLIENTS:
+            try:
+                info, path = _download_once(url, extractor_args={"youtube": {"player_client": clients}})
+                log.info("✅ نجح التحميل من يوتيوب بالعملاء %s", clients)
+                return info, path
+            except BotError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log.debug("YouTube clients %s failed: %s", clients, str(exc)[:200])
+
+        query = fallback_query or ("" if URL_RE.match(url) else url)
+        if query:
+            log.info("🔁 يوتيوب حاظر السيرفر — جاري البحث في SoundCloud عن: %s", query)
+            found = soundcloud_download(query)
+            if found:
+                return found
+        raise BotError(
+            "يوتيوب حاظر السيرفر حالياً وما لقيت الأغنية في SoundCloud. "
+            "جرّب اسم ثاني، أو أضف ملف cookies.txt (الطريقة في README)."
+        ) from first_error
+
+    raise BotError(_yt_error_text(first_error)) from first_error
 
 
 async def prepare(track: Track) -> str:
@@ -503,8 +579,14 @@ async def prepare(track: Track) -> str:
     if not track.url:
         raise BotError("ما فيه مصدر للأغنية.")
 
-    info, path = await asyncio.to_thread(ytdl_download, track.url)
+    fallback = "" if track.title == track.url else track.title
+    info, path = await asyncio.to_thread(ytdl_download, track.url, fallback)
     track.path = path
+    if info.get("_source"):
+        track.source = info["_source"]
+        track.title = info.get("title") or track.title
+        track.duration = int(info.get("duration") or 0) or track.duration
+        track.performer = info.get("uploader") or track.performer
     track.url = info.get("webpage_url") or track.url
     if not track.title or track.title == track.url:
         track.title = info.get("title") or track.title
@@ -643,6 +725,7 @@ class ChatState:
         self.ignore_end_until = 0.0  # تجاهل حدث انتهاء البث القديم عند التبديل
         self.panel: Message | None = None
         self.lock = asyncio.Lock()
+        self.drops: list[float] = []  # أوقات خروج المساعد المفاجئ من المكالمة
 
     def mark_started(self, offset: float = 0) -> None:
         self.offset = float(offset)
@@ -715,6 +798,7 @@ def panel_text(st: ChatState) -> str:
         f"🎵 <b>{track.html_title()}</b>",
         f"⏱ المدة: {fmt_time(track.duration)}",
         f"👤 بطلب: {mention(track.requester_id, track.requester)}",
+        *([f"🎧 المصدر: {track.source}"] if track.source else []),
         f"🔁 التكرار: {LOOP_NAMES[st.loop_mode]}  •  📜 بالانتظار: {len(st.queue)}",
     ]
     return "\n".join(lines)
@@ -1261,7 +1345,9 @@ HELP_TEXT = """🎵 <b>بوت الموسيقى — الأوامر</b>
 • تحت القائمة: التالي/السابق • 🗑 مسح اغنية • ▶️ تشغيل الكل
 
 <b>🛡 الحماية:</b> السب = تنبيه ← ميوت ← طرد
-• للمشرفين: <code>/تحذيرات</code> و <code>/سماح</code> بالرد على العضو"""
+• للمشرفين: <code>/تحذيرات</code> و <code>/سماح</code> بالرد على العضو
+
+<b>🆔</b> <code>/ايدي</code> — يعطيك ايدي القروب (لقروب السجل)"""
 
 
 @bot.on_message(command("start", "help", "مساعدة", "الاوامر", "اوامر"))
@@ -1804,6 +1890,36 @@ def set_warn(chat_id: int, user_id: int, value: int) -> None:
     WARNINGS.save()
 
 
+LOG_CHAT_OK = False
+
+
+async def resolve_log_chat() -> None:
+    """يتأكد من قروب السجل. لو الايدي ناقص -100 يجرّبه تلقائياً."""
+    global LOG_CHAT_ID, LOG_CHAT_OK
+    if not LOG_CHAT_ID:
+        log.info("ℹ️ LOG_CHAT_ID فاضي — سجل الحماية متوقف. اكتب /ايدي في قروب السجل وحط الرقم في .env")
+        return
+    candidates = [LOG_CHAT_ID]
+    raw = str(abs(LOG_CHAT_ID))
+    if not raw.startswith("100"):
+        candidates.append(int(f"-100{raw}"))
+    for chat_id in candidates:
+        try:
+            chat = await bot.get_chat(chat_id)
+        except RPCError:
+            continue
+        if chat_id != LOG_CHAT_ID:
+            log.warning("ℹ️ الايدي الصحيح لقروب السجل هو %s — عدّل LOG_CHAT_ID في .env", chat_id)
+        LOG_CHAT_ID, LOG_CHAT_OK = chat_id, True
+        log.info("✅ قروب السجل: %s (%s)", chat.title, chat_id)
+        return
+    log.warning(
+        "⚠️ ما قدرت أوصل لقروب السجل %s. تأكد إن البوت عضو فيه (ومشرف)، "
+        "واكتب /ايدي داخل القروب عشان تاخذ الرقم الصحيح.",
+        LOG_CHAT_ID,
+    )
+
+
 async def send_log(text: str) -> None:
     if not LOG_CHAT_ID:
         return
@@ -1811,6 +1927,19 @@ async def send_log(text: str) -> None:
         await bot.send_message(LOG_CHAT_ID, text, disable_web_page_preview=True)
     except RPCError as exc:
         log.warning("تعذّر الإرسال لقروب السجل (%s): %s", LOG_CHAT_ID, exc)
+
+
+@bot.on_message(command("id", "ايدي", "الايدي"))
+async def cmd_id(_, m: Message):
+    lines = [f"🆔 ايدي هذي المحادثة: <code>{m.chat.id}</code>"]
+    if m.from_user:
+        lines.append(f"👤 ايديك: <code>{m.from_user.id}</code>")
+    if m.reply_to_message and m.reply_to_message.from_user:
+        target = m.reply_to_message.from_user
+        lines.append(f"↩️ ايدي {mention(target.id, user_name(target))}: <code>{target.id}</code>")
+    if not is_private(m):
+        lines.append("\n💡 لقروب السجل: انسخ ايدي المحادثة وحطه في <code>LOG_CHAT_ID</code> داخل ملف .env")
+    await m.reply_text("\n".join(lines))
 
 
 async def moderate(client: Client, m: Message):
@@ -1952,6 +2081,76 @@ async def on_left_call(_, update: ChatUpdate):
         ASSISTANT_READY.discard(update.chat_id)
 
 
+DROP_HELP = (
+    "⏹ حساب المساعد طلع من المكالمة أكثر من مرة، فوقفت التشغيل.\n\n"
+    "<b>الأسباب الشائعة:</b>\n"
+    "• حساب المساعد هو نفس حسابك وأنت داخل المكالمة من جوالك — تلجرام يسمح بدخول "
+    "<b>جهاز واحد بس</b> لكل حساب، فيطرد واحد منكم. الحل: استخدم رقم ثاني للمساعد.\n"
+    "• مشرف طرد حساب المساعد من المكالمة.\n"
+    "• مشكلة في اتصال السيرفر."
+)
+
+
+async def handle_call_drop(chat_id: int, kicked: bool = False) -> None:
+    """المساعد طلع من المكالمة فجأة: نرجّعه ونكمل من نفس المكان، ولو تكرر نوقف ونشرح السبب."""
+    st = STATES.get(chat_id)
+    if not st or not st.current or st.lock.locked():
+        return
+    async with st.lock:
+        if not st.current or time.monotonic() < st.ignore_end_until:
+            return
+        now = time.monotonic()
+        st.drops = [t for t in st.drops if now - t < 120] + [now]
+        log.warning("⚠️ حساب المساعد طلع من مكالمة %s (kicked=%s, مرات=%d)", chat_id, kicked, len(st.drops))
+        if kicked:
+            await reset_state(st, "⏹ مشرف طرد حساب المساعد من المكالمة — توقف التشغيل.")
+            return
+        if len(st.drops) > 2:
+            await reset_state(st, DROP_HELP)
+            return
+        position = st.position()
+        try:
+            await stream(st, st.current, seek=position)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rejoin failed: %s", exc)
+            await reset_state(st, DROP_HELP)
+            return
+        st.mark_started(position)
+    await refresh_panel(st)
+    await notify(chat_id, f"🔄 حساب المساعد طلع من المكالمة — رجّعته وكمّلت من {fmt_clock(position)}")
+
+
+@calls.on_update(call_filters.call_participant(GroupCallParticipant.Action.LEFT | GroupCallParticipant.Action.KICKED))
+async def on_participant_left(_, update: UpdatedGroupCallParticipant):
+    if not ASSISTANT_ID or update.participant.user_id != ASSISTANT_ID:
+        return
+    kicked = bool(update.action & GroupCallParticipant.Action.KICKED)
+    await asyncio.sleep(1)
+    await handle_call_drop(update.chat_id, kicked)
+
+
+async def call_watchdog() -> None:
+    """كل 6 ثواني: يتأكد إن المساعد فعلاً داخل المكالمة في كل قروب شغّال فيه (لو انقطع الاتصال بصمت)."""
+    while True:
+        await asyncio.sleep(6)
+        try:
+            active = await calls.group_calls
+        except Exception as exc:  # noqa: BLE001
+            log.debug("watchdog: %s", exc)
+            continue
+        for chat_id, st in list(STATES.items()):
+            if (
+                st.current
+                and not st.lock.locked()
+                and time.monotonic() > st.ignore_end_until + 4
+                and chat_id not in active
+            ):
+                try:
+                    await handle_call_drop(chat_id)
+                except Exception:  # noqa: BLE001
+                    log.exception("watchdog drop handling")
+
+
 # ═══════════════════════════ التشغيل الرئيسي ═══════════════════════════
 async def main() -> None:
     global ASSISTANT_ID, ASSISTANT_USERNAME, BOT_USERNAME
@@ -1961,11 +2160,19 @@ async def main() -> None:
         log.info("ℹ️ deno غير مثبّت (توفير مساحة) — لو يوتيوب رفض مقاطع، فعّل deno في requirements.txt")
     clear_downloads()
 
-    await bot.start()
+    try:
+        await bot.start()
+    except Exception as exc:
+        exc._stage = "bot"
+        raise
     me = await bot.get_me()
     BOT_USERNAME = me.username or ""
 
-    await calls.start()  # يشغّل حساب المساعد كمان
+    try:
+        await calls.start()  # يشغّل حساب المساعد كمان
+    except Exception as exc:
+        exc._stage = "assistant"
+        raise
     assistant_me = await assistant.get_me()
     ASSISTANT_ID = assistant_me.id
     ASSISTANT_USERNAME = assistant_me.username or ""
@@ -1989,12 +2196,16 @@ async def main() -> None:
         log.warning("set_bot_commands: %s", exc)
 
     log.info("✅ البوت شغال: @%s | المساعد: %s (%s)", BOT_USERNAME, ASSISTANT_USERNAME or "-", ASSISTANT_ID)
-    log.info("Groq: %s | Log chat: %s | deno: %s", "✅" if GROQ_API_KEY else "❌", LOG_CHAT_ID or "-", DENO_PATH or "-")
-    await send_log(f"✅ <b>البوت اشتغل</b> — @{BOT_USERNAME}")
+    log.info("Groq (البحث الذكي): %s", "شغال" if GROQ_API_KEY else "متوقف - GROQ_API_KEY فاضي")
+    await resolve_log_chat()
+    watchdog = asyncio.create_task(call_watchdog())
+    if LOG_CHAT_OK:
+        await send_log(f"✅ <b>البوت اشتغل</b> — @{BOT_USERNAME}")
 
     await idle()
 
     log.info("⏹ جاري الإيقاف ...")
+    watchdog.cancel()
     for chat_id in list(STATES):
         await leave(chat_id)
     for client in (bot, assistant):
@@ -2004,8 +2215,40 @@ async def main() -> None:
             pass
 
 
+def explain_startup_error(exc: Exception) -> str | None:
+    """يحوّل أخطاء تسجيل الدخول الشائعة لرسائل عربية واضحة."""
+    from pyrogram import errors as e
+
+    stage = getattr(exc, "_stage", "")
+    if stage == "bot":
+        if isinstance(exc, e.UserDeactivated):
+            return ("❌ البوت محذوف أو محظور من تلجرام (USER_DEACTIVATED).\n"
+                    "   الحل: سوّ بوت جديد من @BotFather بأمر /newbot وحط التوكن الجديد في BOT_TOKEN داخل ملف .env")
+        if isinstance(exc, (e.AccessTokenInvalid, e.AccessTokenExpired)):
+            return ("❌ توكن البوت غلط أو انتهى (BOT_TOKEN).\n"
+                    "   الحل: من @BotFather ← /mybots ← البوت ← API Token ← انسخ التوكن وحطه في .env")
+    if stage == "assistant":
+        if isinstance(exc, (e.UserDeactivated, e.UserDeactivatedBan)):
+            return ("❌ حساب المساعد (صاحب SESSION_STRING) محذوف أو محظور من تلجرام.\n"
+                    "   الحل: استخدم حساب ثاني واستخرج له SESSION_STRING جديد (الطريقة في README)")
+        if isinstance(exc, (e.AuthKeyUnregistered, e.SessionRevoked, e.SessionExpired, e.AuthKeyDuplicated)):
+            return ("❌ SESSION_STRING انتهى أو انحذف (سجّلت خروج من الجهاز؟).\n"
+                    "   الحل: استخرج SESSION_STRING جديد وحطه في .env")
+    if isinstance(exc, (e.ApiIdInvalid, e.ApiIdPublishedFlood)):
+        return "❌ API_ID أو API_HASH غلط. خذهم من https://my.telegram.org ← API development tools"
+    if isinstance(exc, e.Unauthorized):
+        return f"❌ تلجرام رفض تسجيل الدخول ({'البوت' if stage == 'bot' else 'حساب المساعد'}): {exc}"
+    return None
+
+
 if __name__ == "__main__":
     try:
         LOOP.run_until_complete(main())
     except KeyboardInterrupt:
         pass
+    except Exception as exc:  # noqa: BLE001
+        message = explain_startup_error(exc)
+        if not message:
+            raise
+        log.critical("\n\n%s\n", message)
+        sys.exit(1)
