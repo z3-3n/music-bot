@@ -388,12 +388,4 @@ async def leaderboard(m: Message):
     names = await linked_member_names([user_id for user_id, _points in rows])
     await m.reply("🏆 <b>المتصدرون عالمياً</b>\n"+"\n".join(f"{i}. {names[u]} — {p}" for i,(u,p) in enumerate(rows,1)))
 
-@router.message(F.text.startswith(".موسيقى "))
-async def music(m: Message):
-    query=m.text[8:].strip()
-    if not query:
-        return
-    if not await is_feature_enabled(m.chat.id, "music_enabled"):
-        await m.reply("ميزة الموسيقى متوقفة لهذه المجموعة.")
-        return
-    await m.reply("🎵 طلب المقطع: "+html.escape(query)+"\nالبحث/التشغيل المباشر للموسيقى غير متاح في إصدار Telegram Bot API الحالي؛ تفعيل هذا الإعداد يسمح بالأمر فقط ولا يشغّل صوتاً داخل المكالمة.")
+# أمر «موسيقى» صار في zina/music (تشغيل حقيقي بالمكالمات الصوتية).

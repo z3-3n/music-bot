@@ -68,7 +68,7 @@ FEATURE_LABELS = {
     "who_added_me": "معرفة من أضافني",
     "self_kick": "اطردني",
     "games_enabled": "الألعاب",
-    "music_enabled": "الموسيقى (الرد النصي فقط)",
+    "music_enabled": "الموسيقى (التشغيل بالمكالمات)",
     "owner_mention_monitor": "مراقب مناداة المالك",
 }
 CONTENT_CONTROL_COMMANDS = {

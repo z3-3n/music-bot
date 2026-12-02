@@ -45,6 +45,8 @@ from zina.handlers import router as core_router
 from zina.handlers import welcome_router
 from zina.media_commands import router as media_router
 from zina.member_replies import router as member_replies_router
+from zina.music import router as music_router
+from zina.music import start_music, stop_music
 from zina.owner_commands import router as owner_router
 from zina.polls import router as polls_router
 from zina.profile_commands import router as profile_router
@@ -146,6 +148,8 @@ async def main():
     dp.include_router(extra_router)
     dp.include_router(profile_router)
     dp.include_router(blur_router)
+    # الموسيقى قبل الراوتر العام (core) لأن فيه معالج نصوص عام.
+    dp.include_router(music_router)
     dp.include_router(core_router)
     asyncio.create_task(giveaway_worker(bot))
     asyncio.create_task(competition_worker(bot))
@@ -153,12 +157,20 @@ async def main():
     command_sync_task = asyncio.create_task(
         _set_bot_commands(bot), name="telegram-command-sync"
     )
+    # حساب مساعد الموسيقى يشتغل بالخلفية: لو فشل أو ناقص، زينا يكمل عادي بدون موسيقى.
+    music_task = asyncio.create_task(start_music(bot), name="music-assistant")
     logger.info("ZEENA is starting")
     try:
         await _run_polling_with_retry(dp, bot)
     finally:
         command_sync_task.cancel()
         await asyncio.gather(command_sync_task, return_exceptions=True)
+        music_task.cancel()
+        await asyncio.gather(music_task, return_exceptions=True)
+        try:
+            await stop_music()
+        except Exception:  # noqa: BLE001
+            logger.exception("music shutdown failed")
         await bot.session.close()
 
 
