@@ -1261,7 +1261,9 @@ HELP_TEXT = """🎵 <b>بوت الموسيقى — الأوامر</b>
 • تحت القائمة: التالي/السابق • 🗑 مسح اغنية • ▶️ تشغيل الكل
 
 <b>🛡 الحماية:</b> السب = تنبيه ← ميوت ← طرد
-• للمشرفين: <code>/تحذيرات</code> و <code>/سماح</code> بالرد على العضو"""
+• للمشرفين: <code>/تحذيرات</code> و <code>/سماح</code> بالرد على العضو
+
+<b>🆔</b> <code>/ايدي</code> — يعطيك ايدي القروب (لقروب السجل)"""
 
 
 @bot.on_message(command("start", "help", "مساعدة", "الاوامر", "اوامر"))
@@ -1804,6 +1806,36 @@ def set_warn(chat_id: int, user_id: int, value: int) -> None:
     WARNINGS.save()
 
 
+LOG_CHAT_OK = False
+
+
+async def resolve_log_chat() -> None:
+    """يتأكد من قروب السجل. لو الايدي ناقص -100 يجرّبه تلقائياً."""
+    global LOG_CHAT_ID, LOG_CHAT_OK
+    if not LOG_CHAT_ID:
+        log.info("ℹ️ LOG_CHAT_ID فاضي — سجل الحماية متوقف. اكتب /ايدي في قروب السجل وحط الرقم في .env")
+        return
+    candidates = [LOG_CHAT_ID]
+    raw = str(abs(LOG_CHAT_ID))
+    if not raw.startswith("100"):
+        candidates.append(int(f"-100{raw}"))
+    for chat_id in candidates:
+        try:
+            chat = await bot.get_chat(chat_id)
+        except RPCError:
+            continue
+        if chat_id != LOG_CHAT_ID:
+            log.warning("ℹ️ الايدي الصحيح لقروب السجل هو %s — عدّل LOG_CHAT_ID في .env", chat_id)
+        LOG_CHAT_ID, LOG_CHAT_OK = chat_id, True
+        log.info("✅ قروب السجل: %s (%s)", chat.title, chat_id)
+        return
+    log.warning(
+        "⚠️ ما قدرت أوصل لقروب السجل %s. تأكد إن البوت عضو فيه (ومشرف)، "
+        "واكتب /ايدي داخل القروب عشان تاخذ الرقم الصحيح.",
+        LOG_CHAT_ID,
+    )
+
+
 async def send_log(text: str) -> None:
     if not LOG_CHAT_ID:
         return
@@ -1811,6 +1843,19 @@ async def send_log(text: str) -> None:
         await bot.send_message(LOG_CHAT_ID, text, disable_web_page_preview=True)
     except RPCError as exc:
         log.warning("تعذّر الإرسال لقروب السجل (%s): %s", LOG_CHAT_ID, exc)
+
+
+@bot.on_message(command("id", "ايدي", "الايدي"))
+async def cmd_id(_, m: Message):
+    lines = [f"🆔 ايدي هذي المحادثة: <code>{m.chat.id}</code>"]
+    if m.from_user:
+        lines.append(f"👤 ايديك: <code>{m.from_user.id}</code>")
+    if m.reply_to_message and m.reply_to_message.from_user:
+        target = m.reply_to_message.from_user
+        lines.append(f"↩️ ايدي {mention(target.id, user_name(target))}: <code>{target.id}</code>")
+    if not is_private(m):
+        lines.append("\n💡 لقروب السجل: انسخ ايدي المحادثة وحطه في <code>LOG_CHAT_ID</code> داخل ملف .env")
+    await m.reply_text("\n".join(lines))
 
 
 async def moderate(client: Client, m: Message):
@@ -1997,8 +2042,10 @@ async def main() -> None:
         log.warning("set_bot_commands: %s", exc)
 
     log.info("✅ البوت شغال: @%s | المساعد: %s (%s)", BOT_USERNAME, ASSISTANT_USERNAME or "-", ASSISTANT_ID)
-    log.info("Groq: %s | Log chat: %s | deno: %s", "✅" if GROQ_API_KEY else "❌", LOG_CHAT_ID or "-", DENO_PATH or "-")
-    await send_log(f"✅ <b>البوت اشتغل</b> — @{BOT_USERNAME}")
+    log.info("Groq (البحث الذكي): %s", "شغال" if GROQ_API_KEY else "متوقف - GROQ_API_KEY فاضي")
+    await resolve_log_chat()
+    if LOG_CHAT_OK:
+        await send_log(f"✅ <b>البوت اشتغل</b> — @{BOT_USERNAME}")
 
     await idle()
 
