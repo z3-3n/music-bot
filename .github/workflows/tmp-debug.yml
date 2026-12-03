@@ -8,9 +8,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -q -r requirements.txt
+      - run: python -m compileall -q .
+      - run: pip install -r requirements.txt
       - run: |
-          python -m unittest discover -s tests > out.txt 2>&1 || true
+          python -m unittest discover -s tests -v > out.txt 2>&1 || true
+          grep -E " \.\.\. (FAIL|ERROR)" out.txt | sed 's/^/::error title=names::/' || true
           grep -nE "^(FAIL|ERROR):" out.txt | head -8 > heads.txt || true
           python - <<'PY'
           import re
