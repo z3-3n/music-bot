@@ -266,12 +266,12 @@ async def _is_saved_reply_trigger(chat_id: int, message_text: str) -> bool:
     ):
         return True
     if await one(
-        "SELECT 1 FROM filters WHERE chat_id=? AND keyword=?",
+        "SELECT 1 FROM filters WHERE chat_id IN (?,0) AND keyword=?",
         (chat_id, value.lower()),
     ):
         return True
     rows = await all_rows(
-        "SELECT keyword FROM special_replies WHERE chat_id=?",
+        "SELECT keyword FROM special_replies WHERE chat_id IN (?,0)",
         (chat_id,),
     )
     folded = value.casefold()
@@ -2235,7 +2235,9 @@ async def text_handler(m: Message):
                 await m.reply(rendered)
                 return
             row = await one(
-                "SELECT answer,content_type,media_file_id,caption FROM filters WHERE chat_id=? AND keyword=?",
+                # The group's own reply wins over an all-groups (chat_id=0) reply.
+                "SELECT answer,content_type,media_file_id,caption FROM filters "
+                "WHERE chat_id IN (?,0) AND keyword=? ORDER BY chat_id=0 LIMIT 1",
                 (chat_id, text.lower()),
             )
             if row:
@@ -2243,7 +2245,7 @@ async def text_handler(m: Message):
                 return
             special_rows = await all_rows(
                 "SELECT keyword,answer,responses_per_trigger FROM special_replies "
-                "WHERE chat_id=? ORDER BY LENGTH(keyword) DESC",
+                "WHERE chat_id IN (?,0) ORDER BY chat_id=0, LENGTH(keyword) DESC",
                 (chat_id,),
             )
             lowered = text.casefold()

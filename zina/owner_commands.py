@@ -36,6 +36,28 @@ COMMAND_LIST_ALIASES = {
 }
 
 
+# Replies created with «عام» by the bot developers are stored under this
+# pseudo chat id and answered in every group (the group's own reply wins).
+GLOBAL_REPLY_CHAT_ID = 0
+GLOBAL_REPLY_POWER = ROLE_POWER["مطور"]
+
+
+def _is_general_reply_mode(value: str) -> bool:
+    parts = (value or "").strip().split(maxsplit=1)
+    return bool(parts) and parts[0].casefold() == "عام"
+
+
+async def _reply_scope(message: Message, general: bool):
+    """Return (chat_id to store under, note) for a reply being added."""
+    if not general:
+        return message.chat.id, ""
+    if await power(message.bot, message.chat.id, message.from_user.id) >= GLOBAL_REPLY_POWER:
+        return GLOBAL_REPLY_CHAT_ID, " 🌐 (عام لكل المجموعات)"
+    return message.chat.id, (
+        "\nملاحظة: الرد العام لكل المجموعات للمطورين فقط، فحفظته لهذه المجموعة."
+    )
+
+
 def _strip_general_reply_mode(value: str) -> str:
     parts = (value or "").strip().split(maxsplit=1)
     if parts and parts[0].casefold() == "عام":
@@ -71,8 +93,8 @@ COMMAND_MENU_SECTIONS = {
 أقفال المحتوى تشمل الأنواع التي يدعمها Telegram Bot API ويطبقها middleware؛ تظهر جميعها في لوحة أقفال المحتوى داخل <code>/panel</code>.
 تتوفر أيضاً تنبيهات المالك عبر <code>تفعيل الانذارات</code>/<code>تعطيل الانذارات</code> للمخولين، ومراقبة المناداة بحسب إعداد المجموعة.
 القصص والتفليش البصري لا يتيحهما Bot API كنوع قابل للفحص؛ السيلفي يندرج تحت الصور."""),
-    "replies": ("الردود", """الرد العادي: <code>اضف رد</code> ثم الكلمة والرد، أو <code>اضف رد الكلمة = الرد</code>؛ <code>اضف رد عام</code> اسم بديل لنفس رد المجموعة. <code>الردود</code> للعرض و<code>حذف رد الكلمة</code> للحذف.
-الردود المميزة لها تدفقها المستقل: <code>اضف رد مميز</code> ثم اتبع أزرار الإضافة/الإنهاء؛ <code>اضف رد مميز عام</code> اسم بديل، و<code>الردود المميزة</code> للعرض.
+    "replies": ("الردود", """الرد العادي: <code>اضف رد</code> ثم الكلمة والرد، أو <code>اضف رد الكلمة = الرد</code>؛ <code>اضف رد عام</code> من المطورين يجعل الرد يشتغل في كل المجموعات 🌐 (ولغيرهم يحفظ للمجموعة). <code>الردود</code> للعرض و<code>حذف رد الكلمة</code> للحذف.
+الردود المميزة لها تدفقها المستقل: <code>اضف رد مميز</code> ثم اتبع أزرار الإضافة/الإنهاء؛ <code>اضف رد مميز عام</code> من المطورين يشتغل في كل المجموعات 🌐 (وحذفه: <code>مسح رد مميز عام الكلمة</code>)، و<code>الردود المميزة</code> للعرض.
 الرد الشخصي: <code>اضف ردي</code>، <code>إعدادات ردي</code>، <code>ردود الاعضاء</code>، مع إعدادات مستقلة لرد العضو.
 توجد كذلك ردود الماركداون (<code>اضف رد ماركداون</code>/<code>ردود الماركداون</code>) واختصارات المجموعة (<code>اضف امر</code> أو <code>اضف امر عام</code>/<code>الأوامر المضافة</code>). لكل نوع مساره وإعداداته؛ لا تخلط بينها."""),
     "ai": ("الذكاء الاصطناعي", """<code>سؤال+</code> ثم السؤال لمحادثة مستمرة؛ يستخدم نظام Groq وسياق المجموعة وذاكرتها الأسبوعية وشخصية زينا الحالية.
@@ -408,6 +430,8 @@ async def add_special_reply(message: Message):
     if not await require_owner_basic(message):
         return
     payload = (message.text or "").lstrip(".").split(maxsplit=3)
+    general = len(payload) >= 4 and _is_general_reply_mode(payload[3])
+    target, scope_note = await _reply_scope(message, general)
     if len(payload) >= 4:
         scoped_payload = _strip_general_reply_mode(payload[3])
         payload = payload[:3] + ([scoped_payload] if scoped_payload else [])
@@ -419,9 +443,9 @@ async def add_special_reply(message: Message):
         await execute(
             "INSERT INTO special_replies(chat_id,keyword,answer,created_by) VALUES(?,?,?,?) "
             "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,created_by=excluded.created_by",
-            (message.chat.id, keyword.casefold(), answer, message.from_user.id),
+            (target, keyword.casefold(), answer, message.from_user.id),
         )
-        await message.reply("✅ تم حفظ الرد المميز.")
+        await message.reply("✅ تم حفظ الرد المميز." + scope_note)
         return
     if len(payload) >= 4:
         keyword = payload[3].strip()
@@ -430,7 +454,7 @@ async def add_special_reply(message: Message):
             return
         old = await one(
             "SELECT answer FROM special_replies WHERE chat_id=? AND keyword=?",
-            (message.chat.id, keyword.casefold()),
+            (target, keyword.casefold()),
         )
         items = _decode_special_items(old[0]) if old else []
         if len(items) >= 10:
@@ -438,14 +462,16 @@ async def add_special_reply(message: Message):
             return
         pending_special_replies[(message.chat.id, message.from_user.id)] = {
             "stage": "content", "keyword": keyword, "items": items,
-            "expires": time.monotonic() + 600,
+            "expires": time.monotonic() + 600, "target": target,
         }
-        await message.reply("أرسل الرد التالي نصاً أو وسائط." if items else "أرسل الرد الأول نصاً أو وسائط.")
+        await message.reply(
+            ("أرسل الرد التالي نصاً أو وسائط." if items else "أرسل الرد الأول نصاً أو وسائط.") + scope_note
+        )
         return
     pending_special_replies[(message.chat.id, message.from_user.id)] = {
-        "stage": "keyword", "items": [], "expires": time.monotonic() + 600,
+        "stage": "keyword", "items": [], "expires": time.monotonic() + 600, "target": target,
     }
-    await message.reply("أرسل كلمة الرد المميز التي تريد مطابقتها داخل الرسائل.")
+    await message.reply("أرسل كلمة الرد المميز التي تريد مطابقتها داخل الرسائل." + scope_note)
 
 
 def _special_reply_keyboard(chat_id, user_id):
@@ -487,7 +513,7 @@ async def continue_special_reply(message: Message):
             return
         old = await one(
             "SELECT answer FROM special_replies WHERE chat_id=? AND keyword=?",
-            (message.chat.id, keyword.casefold()),
+            (state.get("target", message.chat.id), keyword.casefold()),
         )
         items = _decode_special_items(old[0]) if old else []
         if len(items) >= 10:
@@ -579,11 +605,13 @@ async def special_reply_flow_callback(query: CallbackQuery):
             "INSERT INTO special_replies(chat_id,keyword,answer,created_by,responses_per_trigger) "
             "VALUES(?,?,?,?,?) ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,"
             "created_by=excluded.created_by,responses_per_trigger=excluded.responses_per_trigger",
-            (chat_id, state["keyword"].casefold(), json.dumps(value, ensure_ascii=False), user_id, count),
+            (state.get("target", chat_id), state["keyword"].casefold(),
+             json.dumps(value, ensure_ascii=False), user_id, count),
         )
         pending_special_replies.pop(key, None)
+        scope = " في كل المجموعات 🌐" if state.get("target") == GLOBAL_REPLY_CHAT_ID else ""
         await query.message.edit_text(
-            f"✅ تم حفظ {len(state['items'])} ردود للكلمة «{html.escape(state['keyword'])}». "
+            f"✅ تم حفظ {len(state['items'])} ردود للكلمة «{html.escape(state['keyword'])}»{scope}. "
             f"سيُرسل {count} لكل رسالة تطابقها."
         )
         await query.answer("تم حفظ الردود المميزة.")
@@ -599,6 +627,8 @@ async def delete_special_reply(message: Message):
     if len(parts) < 4 or not parts[3].strip():
         await message.reply("الصيغة: مسح رد مميز الكلمة")
         return
+    if await _delete_global_reply(message, "special_replies", parts[3]):
+        return
     cur = await execute(
         "DELETE FROM special_replies WHERE chat_id=? AND keyword=?",
         (message.chat.id, parts[3].strip().casefold()),
@@ -606,39 +636,64 @@ async def delete_special_reply(message: Message):
     await message.reply("🗑 تم حذف الرد المميز." if cur.rowcount else "لم أجد رداً مميزاً بهذه الكلمة.")
 
 
+async def _delete_global_reply(message: Message, table: str, spec: str) -> bool:
+    """Developers delete an all-groups reply with «... عام الكلمة»."""
+    if table not in ("special_replies", "filters") or not _is_general_reply_mode(spec):
+        return False
+    keyword = _strip_general_reply_mode(spec)
+    if not keyword or await power(message.bot, message.chat.id, message.from_user.id) < GLOBAL_REPLY_POWER:
+        return False
+    cur = await execute(
+        f"DELETE FROM {table} WHERE chat_id=? AND keyword=?",
+        (GLOBAL_REPLY_CHAT_ID, keyword.casefold()),
+    )
+    if not cur.rowcount:
+        return False
+    await message.reply("🗑 تم حذف الرد العام من كل المجموعات.")
+    return True
+
+
 async def _reply_list_page(chat_id: int, kind: str, page: int, owner_id: int):
     if kind == "normal":
-        total_row = await one("SELECT COUNT(*) FROM filters WHERE chat_id=?", (chat_id,))
+        total_row = await one(
+            "SELECT COUNT(*) FROM filters WHERE chat_id IN (?,?)", (chat_id, GLOBAL_REPLY_CHAT_ID)
+        )
         total = total_row[0] if total_row else 0
         page_size = 20
         rows = await all_rows(
-            "SELECT keyword,answer,content_type,caption FROM filters WHERE chat_id=? "
-            "ORDER BY keyword COLLATE NOCASE LIMIT ? OFFSET ?",
-            (chat_id, page_size, page * page_size),
+            "SELECT keyword,answer,content_type,caption,chat_id FROM filters WHERE chat_id IN (?,?) "
+            "ORDER BY chat_id=? DESC, keyword COLLATE NOCASE LIMIT ? OFFSET ?",
+            (chat_id, GLOBAL_REPLY_CHAT_ID, chat_id, page_size, page * page_size),
         )
         heading = "💬 <b>الردود العادية</b>"
         lines = [f"{heading} ({total}) · صفحة {page + 1}/{max(1, (total + page_size - 1) // page_size)}"]
-        for keyword, answer, content_type, caption in rows:
+        for keyword, answer, content_type, caption, owner_chat in rows:
             sample = answer if content_type == "text" else caption or f"[{content_type}]"
-            lines.append(f"• <code>{html.escape(keyword)}</code> = {html.escape((sample or '')[:90])}")
+            mark = "🌐 " if owner_chat == GLOBAL_REPLY_CHAT_ID else "• "
+            lines.append(f"{mark}<code>{html.escape(keyword)}</code> = {html.escape((sample or '')[:90])}")
     elif kind == "special":
-        total_row = await one("SELECT COUNT(*) FROM special_replies WHERE chat_id=?", (chat_id,))
+        total_row = await one(
+            "SELECT COUNT(*) FROM special_replies WHERE chat_id IN (?,?)", (chat_id, GLOBAL_REPLY_CHAT_ID)
+        )
         total = total_row[0] if total_row else 0
         page_size = 20
         rows = await all_rows(
-            "SELECT keyword,answer FROM special_replies WHERE chat_id=? "
-            "ORDER BY keyword COLLATE NOCASE LIMIT ? OFFSET ?",
-            (chat_id, page_size, page * page_size),
+            "SELECT keyword,answer,chat_id FROM special_replies WHERE chat_id IN (?,?) "
+            "ORDER BY chat_id=? DESC, keyword COLLATE NOCASE LIMIT ? OFFSET ?",
+            (chat_id, GLOBAL_REPLY_CHAT_ID, chat_id, page_size, page * page_size),
         )
         page_count = max(1, (total + page_size - 1) // page_size)
         lines = [f"✨ <b>الردود المميزة</b> ({total}) · صفحة {page + 1}/{page_count}"]
-        for keyword, answer in rows:
+        if any(row[2] == GLOBAL_REPLY_CHAT_ID for row in rows):
+            lines.append("🌐 = رد عام يشتغل في كل المجموعات")
+        for keyword, answer, owner_chat in rows:
             items = _decode_special_items(answer)
             samples = [
                 (item.get("answer") or item.get("caption") or f"[{item.get('content_type', 'وسائط')}]")[:35]
                 for item in items[:2]
             ]
-            lines.append(f"• <code>{html.escape(keyword)}</code> — {len(items)} ردود: {html.escape(' / '.join(samples))}")
+            mark = "🌐 " if owner_chat == GLOBAL_REPLY_CHAT_ID else "• "
+            lines.append(f"{mark}<code>{html.escape(keyword)}</code> — {len(items)} ردود: {html.escape(' / '.join(samples))}")
     elif kind == "markdown":
         total_row = await one("SELECT COUNT(*) FROM markdown_replies WHERE chat_id=?", (chat_id,))
         total = total_row[0] if total_row else 0
@@ -723,6 +778,8 @@ async def add_normal_reply(message: Message):
     if not await require_owner_basic(message):
         return
     payload = (message.text or "").lstrip(".").split(maxsplit=2)
+    general = len(payload) >= 3 and _is_general_reply_mode(payload[2])
+    target, scope_note = await _reply_scope(message, general)
     response_spec = _strip_general_reply_mode(payload[2]) if len(payload) >= 3 else ""
     if response_spec and "=" in response_spec:
         keyword, answer = (part.strip() for part in response_spec.split("=", 1))
@@ -733,14 +790,14 @@ async def add_normal_reply(message: Message):
             "INSERT INTO filters(chat_id,keyword,answer,content_type) VALUES(?,?,?,'text') "
             "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,"
             "content_type='text',media_file_id=NULL,caption=''",
-            (message.chat.id, keyword.casefold(), answer),
+            (target, keyword.casefold(), answer),
         )
-        await message.reply("✅ تم حفظ الرد العادي.")
+        await message.reply("✅ تم حفظ الرد العادي." + scope_note)
         return
     pending_normal_replies[(message.chat.id, message.from_user.id)] = {
-        "stage": "keyword", "expires": time.monotonic() + 300,
+        "stage": "keyword", "expires": time.monotonic() + 300, "target": target,
     }
-    await message.reply("عيوني، وش تبي اسم الرد؟ أرسل الكلمة أو الجملة.")
+    await message.reply("عيوني، وش تبي اسم الرد؟ أرسل الكلمة أو الجملة." + scope_note)
 
 
 class PendingNormalReplyFilter(BaseFilter):
@@ -790,10 +847,12 @@ async def continue_normal_reply(message: Message):
         "INSERT INTO filters(chat_id,keyword,answer,content_type,media_file_id,caption) VALUES(?,?,?,?,?,?) "
         "ON CONFLICT(chat_id,keyword) DO UPDATE SET answer=excluded.answer,content_type=excluded.content_type,"
         "media_file_id=excluded.media_file_id,caption=excluded.caption",
-        (message.chat.id, state["keyword"].casefold(), answer, content_type, media_file_id or None, caption),
+        (state.get("target", message.chat.id), state["keyword"].casefold(), answer,
+         content_type, media_file_id or None, caption),
     )
     pending_normal_replies.pop(key, None)
-    await message.reply(f"✅ تم حفظ الرد «{html.escape(state['keyword'])}».")
+    scope = " لكل المجموعات 🌐" if state.get("target") == GLOBAL_REPLY_CHAT_ID else ""
+    await message.reply(f"✅ تم حفظ الرد «{html.escape(state['keyword'])}»{scope}.")
 
 
 @router.message(F.text.regexp(NORMAL_REPLY_DELETE_PATTERN))
@@ -803,6 +862,8 @@ async def delete_normal_reply(message: Message):
     parts = (message.text or "").split(maxsplit=2)
     if len(parts) < 3 or not parts[2].strip():
         await message.reply("الصيغة: حذف رد الكلمة")
+        return
+    if await _delete_global_reply(message, "filters", parts[2]):
         return
     cur = await execute(
         "DELETE FROM filters WHERE chat_id=? AND keyword=?",

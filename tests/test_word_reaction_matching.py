@@ -210,7 +210,7 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertTrue(await handlers._is_saved_reply_trigger(-100789, "a sentence inside here"))
         all_rows.assert_awaited_once_with(
-            "SELECT keyword FROM special_replies WHERE chat_id=?", (-100789,)
+            "SELECT keyword FROM special_replies WHERE chat_id IN (?,0)", (-100789,)
         )
 
     async def test_ordinary_group_message_does_not_receive_a_default_reaction(self):
