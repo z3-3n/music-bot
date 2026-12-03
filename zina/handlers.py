@@ -93,6 +93,7 @@ FEATURE_PANEL_SETTINGS = (
     ("games_enabled", "الألعاب", True),
     ("music_enabled", "الموسيقى (التشغيل بالمكالمات)", True),
     ("owner_mention_monitor", "المراقب", True),
+    ("call_swear_monitor", "سب المكالمات", False),
     ("member_replies", "ردود الأعضاء", False),
     ("auto_blur", "التشويش التلقائي", False),
     ("fun_ranks", "رتب التسلية", True),
@@ -1504,10 +1505,20 @@ async def welcome_channel_member(update: ChatMemberUpdated):
 @router.message(F.video_chat_started)
 async def video_chat_started_notice(m: Message):
     await m.answer("🎙️ بدأت المحادثة الصوتية في المجموعة. حيّاكم الله!")
+    try:  # مراقب السب بالمكالمات (إذا مفعّل لهذا القروب) يدخل المكالمة فوراً
+        from zina.music.voice_guard import on_video_chat_started
+        on_video_chat_started(m.chat.id)
+    except Exception:
+        logger.exception("voice guard start hook failed")
 
 
 @router.message(F.video_chat_ended)
 async def video_chat_ended_notice(m: Message):
+    try:
+        from zina.music.voice_guard import on_video_chat_ended
+        on_video_chat_ended(m.chat.id)
+    except Exception:
+        logger.exception("voice guard end hook failed")
     duration = getattr(m.video_chat_ended, "duration", 0) or 0
     minutes, seconds = divmod(duration, 60)
     elapsed = f" واستمرت {minutes} دقيقة و{seconds} ثانية" if duration else ""

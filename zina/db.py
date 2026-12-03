@@ -326,6 +326,11 @@ CREATE TABLE IF NOT EXISTS xo_games(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_xo_game_per_group
  ON xo_games(chat_id) WHERE status IN ('waiting','active');
+CREATE TABLE IF NOT EXISTS member_gender(
+ user_id INTEGER PRIMARY KEY,
+ gender TEXT NOT NULL CHECK(gender IN ('m','f')),
+ updated_at REAL NOT NULL
+);
 """
 
 _ENSURED_GROUPS: set[tuple[str, int]] = set()

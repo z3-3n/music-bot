@@ -52,6 +52,8 @@ TEXT_CONTROLS = {
     "إيقاف الموسيقى": ("music_enabled", False),
     "ايقاف الموسيقى": ("music_enabled", False),
     "ايقاف الألعاب": ("games_enabled", False),
+    "تفعيل سب المكالمات": ("call_swear_monitor", True),
+    "تعطيل سب المكالمات": ("call_swear_monitor", False),
     "تشغيل المراقب": ("owner_mention_monitor", True),
     "إيقاف المراقب": ("owner_mention_monitor", False),
     "ايقاف المراقب": ("owner_mention_monitor", False),
@@ -70,6 +72,7 @@ FEATURE_LABELS = {
     "games_enabled": "الألعاب",
     "music_enabled": "الموسيقى (التشغيل بالمكالمات)",
     "owner_mention_monitor": "مراقب مناداة المالك",
+    "call_swear_monitor": "مراقبة السب بالمكالمات",
 }
 CONTENT_CONTROL_COMMANDS = {
     f"{action} {label}": (content_type, enabled)
@@ -90,6 +93,7 @@ FEATURE_DEFAULTS = {
     "music_enabled": True,
     "anti_links": False,
     "owner_mention_monitor": True,
+    "call_swear_monitor": False,
 }
 
 
@@ -180,9 +184,16 @@ async def group_control_command(message: Message):
             "INSERT OR IGNORE INTO groups_cfg(chat_id) VALUES(?)", (message.chat.id,)
         )
     await set_feature_enabled(message.chat.id, feature, enabled, message.from_user.id)
+    extra = ""
+    if feature == "call_swear_monitor":
+        try:
+            from zina.music.voice_guard import on_toggle
+            extra = "\n\n" + on_toggle(message.chat.id, enabled)
+        except Exception:
+            logger.exception("voice guard toggle hook failed")
     await message.reply(
         f"{'✅ تم التفعيل' if enabled else '⛔ تم التعطيل'}: "
-        f"<b>{FEATURE_LABELS[feature]}</b> لهذه المجموعة.",
+        f"<b>{FEATURE_LABELS[feature]}</b> لهذه المجموعة.{extra}",
         reply_markup=_toggle_keyboard(message.chat.id, feature, enabled, message.from_user.id),
     )
 

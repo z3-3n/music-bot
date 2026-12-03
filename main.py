@@ -39,6 +39,7 @@ from zina.db import init_db
 from zina.developer_alerts import router as developer_alerts_router
 from zina.developers import router as developers_router
 from zina.extra import router as extra_router
+from zina.gender import router as gender_router
 from zina.games import router as games_router
 from zina.group_controls import router as group_controls_router
 from zina.handlers import router as core_router
@@ -145,6 +146,8 @@ async def main():
     dp.include_router(ai_quiz_router)
     dp.include_router(polls_router)
     dp.include_router(community_router)
+    # «انا ولد/انا بنت» قبل الذكاء العام عشان «زينا انا بنت» ما تروح للذكاء.
+    dp.include_router(gender_router)
     dp.include_router(extra_router)
     dp.include_router(profile_router)
     dp.include_router(blur_router)

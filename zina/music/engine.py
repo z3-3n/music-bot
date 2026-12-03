@@ -111,6 +111,17 @@ ENABLED = False
 DISABLED_REASON = "الموسيقى لسا ما اشتغلت."
 DENO_PATH: str | None = None
 _WATCHDOG: asyncio.Task | None = None
+# مراقب سب المكالمات (voice_guard) يستبدل هذي:
+KEEP_IN_CALL = lambda chat_id: False  # noqa: E731 — لو True: المساعد يبقى بالمكالمة بعد ما تخلص الأغاني
+CALL_RESET_HOOKS: list = []            # تنادى لما المساعد يطلع/ينقطع من مكالمة
+
+
+def _call_reset(chat_id: int) -> None:
+    for hook in list(CALL_RESET_HOOKS):
+        try:
+            hook(chat_id)
+        except Exception:  # noqa: BLE001
+            log.exception("call reset hook")
 
 
 class MusicError(Exception):
@@ -988,15 +999,22 @@ async def start_track(st: ChatState, track: Track, status: Message | None = None
     return "ok"
 
 
-async def leave(chat_id: int) -> None:
+async def leave(chat_id: int, force: bool = False) -> None:
     if not CALLS:
         return
+    if not force and KEEP_IN_CALL(chat_id):
+        try:  # نوقف الصوت بس، والمساعد يبقى يراقب السب
+            await CALLS.play(chat_id, None)
+            return
+        except Exception as exc:  # noqa: BLE001
+            log.debug("stop audio (keep in call): %s", exc)
     try:
         await CALLS.leave_call(chat_id)
     except (NotInCallError, NoActiveGroupCall):
         pass
     except Exception as exc:  # noqa: BLE001
         log.debug("leave_call: %s", exc)
+    _call_reset(chat_id)
 
 
 async def reset_state(st: ChatState, text: str, do_leave: bool = True) -> None:
@@ -1224,6 +1242,7 @@ async def on_stream_end(_, update) -> None:
 
 
 async def on_left_call(_, update) -> None:
+    _call_reset(update.chat_id)
     st = STATES.get(update.chat_id)
     if st and st.current:
         await reset_state(st, "⏹ المكالمة انقفلت أو انطرد حساب المساعد — توقف التشغيل.", do_leave=False)
@@ -1249,6 +1268,7 @@ async def handle_call_drop(chat_id: int, kicked: bool = False) -> None:
             await reset_state(st, DROP_HELP)
             return
         position = st.position()
+        _call_reset(chat_id)  # الاتصال الجديد يحتاج يرجع يسمع (مراقبة السب)
         try:
             await stream(st, st.current, seek=position)
         except Exception as exc:  # noqa: BLE001
@@ -1353,6 +1373,12 @@ async def start_music(bot: Bot) -> bool:
     ASSISTANT_USERNAME = me.username or ""
     ENABLED = True
     _WATCHDOG = asyncio.create_task(call_watchdog(), name="music-watchdog")
+    try:
+        from zina.music import voice_guard
+
+        await voice_guard.start()
+    except Exception:  # noqa: BLE001
+        log.exception("🎙 مراقبة سب المكالمات ما اشتغلت")
     log.info("🎵 الموسيقى شغالة — المساعد: %s (%s) | Groq: %s | deno: %s",
              ASSISTANT_USERNAME or "-", ASSISTANT_ID, "شغال" if CFG["groq_key"] else "متوقف",
              "موجود" if DENO_PATH else "غير موجود")
@@ -1364,8 +1390,15 @@ async def stop_music() -> None:
     ENABLED = False
     if _WATCHDOG:
         _WATCHDOG.cancel()
-    for chat_id in list(STATES):
-        await leave(chat_id)
+    try:
+        from zina.music import voice_guard
+
+        listening = set(voice_guard.LISTENING)
+        await voice_guard.stop_all()
+    except Exception:  # noqa: BLE001
+        listening = set()
+    for chat_id in set(STATES) | listening:
+        await leave(chat_id, force=True)
     if ASSISTANT:
         try:
             await ASSISTANT.stop()

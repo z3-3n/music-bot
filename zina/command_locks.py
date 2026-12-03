@@ -9,6 +9,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 
 from zina.db import all_rows, execute, record_group_message
+from zina.profanity import find_insult
 from zina.protection import apply_protection_punishment, protection_is_enabled
 from zina.roles import ROLE_POWER, can_manage_group, has_bot_role, power
 
@@ -145,6 +146,9 @@ def message_content_types(message: Message) -> set[str]:
     for lock_type, pattern in _TEXT_LOCK_PATTERNS.items():
         if text and pattern.search(text):
             found.add(lock_type)
+    # قائمة السب القوية (words.txt) — تكمّل الكلمات الأساسية فوق
+    if text and "insults" not in found and find_insult(text):
+        found.add("insults")
     if text and _EXPLANATION_RE.search(text):
         found.add("explanations")
     if getattr(message, "edit_date", None):
@@ -185,6 +189,7 @@ KNOWN_COMMANDS = (
     "تشغيل الألعاب", "إيقاف الألعاب", "ايقاف الألعاب",
     "تشغيل الموسيقى", "إيقاف الموسيقى", "ايقاف الموسيقى",
     "تشغيل المراقب", "إيقاف المراقب", "ايقاف المراقب",
+    "تفعيل سب المكالمات", "تعطيل سب المكالمات",
     "سؤال+",  "اكس او", "البايو", "بايو", "نبذتي", "نبذته بالرد", "بايو بالرد", "اضف ردي", "ردي", "حذف ردي", "تفعيل ردود الاعضاء", "تعطيل ردود الاعضاء", "تفعيل التشويش", "تاك للكل", "@all", "نداء", "تاك للمشرفين", "تاك للمالكين", "تاك للاساسيين", "تاك للمنشئين", "تاك للمدراء", "تاك للادمنية", "تاك للمميزين", "تاك للمستثنين", "تاك للمالكين الأساسيين", "تاك للمالكين الاساسيين", "تاك للمطورين", "تاك للمطورين الثانويين", "منع التكرار", "منع الروابط",
     "ضع عدد المسح", "ضع عدد المتفاعلين", "اضف قوانين", "حذف رد ماركداون", "مسح رد ماركداون", "اضف رد ماركداون", "ردود الماركداون", "حذف رد", "مسح رد", "اضف رد", "الردود", "رفع", "تنزيل",
     "قفل امر", "فتح امر", "اضف امر", "ضع تفاعل", "مسح الميديا", "امسح", "مسح", "مسح عدد المتفاعلين",

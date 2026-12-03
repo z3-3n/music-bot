@@ -22,6 +22,7 @@ from zina.ai_memory import WEEK_SECONDS as AI_MEMORY_SECONDS
 from zina.ai_memory import build_messages as _ai_messages
 from zina.ai_memory import is_followup_question as _is_ai_followup
 from zina.db import _connect, all_rows, execute, one
+from zina.gender import gender_note
 from zina.group_controls import is_feature_enabled
 from zina.member_names import linked_member_names
 from zina.roles import BASIC_POWER, GLOBAL_DEVELOPER_POWER, power
@@ -128,9 +129,13 @@ async def _answer_with_ai(m: Message, prompt: str):
     history, first_question = await _ai_history(m.chat.id, m.from_user.id)
     detailed = requests_detailed_answer(prompt)
     try:
+        ai_messages = _ai_messages(history, first_question, prompt)
+        note = await gender_note(m.from_user)
+        if note:
+            ai_messages.insert(1, {"role": "system", "content": note})
         res = await _ai.chat.completions.create(
             model=_ai_model,
-            messages=_ai_messages(history, first_question, prompt),
+            messages=ai_messages,
             max_tokens=DETAILED_MAX_TOKENS if detailed else CONCISE_MAX_TOKENS,
             temperature=0.55,
         )
@@ -241,6 +246,9 @@ async def _answer_companion_ai(message: Message, prompt: str, *, announce_disabl
             "أنت بوت ولست إنسانة حقيقية؛ لا تدّعي حياة أو مشاعر بشرية حقيقية. "
             "لا تستخدمي محتوى جنسياً أو شتائم جارحة أو تنمراً. " + style
         )
+        note = await gender_note(message.from_user)
+        if note:
+            system += " " + note
         messages = [
             {"role": "system", "content": system},
             *history,
