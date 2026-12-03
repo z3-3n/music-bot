@@ -368,6 +368,127 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
             hub.router._parent_router = None
         self.assertEqual(seen, ["/start"])
 
+    def test_parse_channel_reference_accepts_username_link_id_and_forward(self):
+        msg = lambda text: SimpleNamespace(text=text, caption=None, forward_origin=None, forward_from_chat=None)
+        self.assertEqual(hub.parse_channel_reference(msg("@MyChannel")), "@MyChannel")
+        self.assertEqual(hub.parse_channel_reference(msg("https://t.me/MyChannel")), "@MyChannel")
+        self.assertEqual(hub.parse_channel_reference(msg("t.me/MyChannel/55")), "@MyChannel")
+        self.assertEqual(hub.parse_channel_reference(msg("https://t.me/c/123456/7")), -100123456)
+        self.assertEqual(hub.parse_channel_reference(msg("-1001234567")), -1001234567)
+        self.assertIsNone(hub.parse_channel_reference(msg("https://t.me/+AbCdEf")))
+        forwarded = SimpleNamespace(text=None, caption=None, forward_from_chat=None,
+                                    forward_origin=SimpleNamespace(chat=SimpleNamespace(id=-1009, type="channel")))
+        self.assertEqual(hub.parse_channel_reference(forwarded), -1009)
+
+    def _admin_bot(self, *, bot_status="administrator", user_status="creator", can_post=True, linked=None):
+        async def member(chat_id, user_id):
+            if user_id == 999:
+                return SimpleNamespace(status=bot_status, can_post_messages=can_post)
+            return SimpleNamespace(status=user_status)
+        sent = iter(range(500, 600))
+        return SimpleNamespace(
+            get_me=AsyncMock(return_value=SimpleNamespace(id=999, username="z3_3nbot")),
+            get_chat_member=AsyncMock(side_effect=member),
+            get_chat=AsyncMock(return_value=SimpleNamespace(id=-100200, type="channel", title="قناتي", linked_chat_id=linked)),
+            send_message=AsyncMock(side_effect=lambda *a, **k: SimpleNamespace(message_id=next(sent))),
+            copy_message=AsyncMock(side_effect=lambda **k: SimpleNamespace(message_id=next(sent))),
+            edit_message_reply_markup=AsyncMock(),
+        )
+
+    async def _ready_campaign(self, mode="like"):
+        result = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,discussion_chat_id,creator_id,vote_mode,status,announcement_chat_id,"
+            "announcement_message_id,stars_choice,premium_choice,duration_mode,created_at) "
+            "VALUES(-100,-100,55,?,'draft',-100,9,0,0,'manual',1)", (mode,),
+        )
+        return result.lastrowid
+
+    def _comp_query(self, data, bot):
+        return SimpleNamespace(
+            data=data, bot=bot, from_user=SimpleNamespace(id=55), answer=AsyncMock(),
+            message=SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"), edit_text=AsyncMock(), answer=AsyncMock()),
+        )
+
+    async def test_start_requires_choosing_publish_target_first(self):
+        cid = await self._ready_campaign()
+        bot = self._admin_bot()
+        query = self._comp_query(f"comp:start:{cid}", bot)
+        await hub.competition_callbacks(query)
+        self.assertIn("مكان النشر", query.answer.await_args.args[0])
+        bot.send_message.assert_not_awaited()
+
+    async def test_settings_offer_channel_group_both_and_group_target_publishes_in_group(self):
+        cid = await self._ready_campaign()
+        bot = self._admin_bot()
+        settings = [b.callback_data for row in hub._settings_keyboard(cid).inline_keyboard for b in row]
+        self.assertIn(f"comp:target:{cid}", settings)
+        query = self._comp_query(f"comp:target:{cid}", bot)
+        await hub.competition_callbacks(query)
+        choices = [b.callback_data for row in query.answer.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertEqual(choices[:3], [f"comp:target_set:{m}:{cid}" for m in ("group", "channel", "both")])
+
+        await hub.competition_callbacks(self._comp_query(f"comp:target_set:group:{cid}", bot))
+        self.assertEqual((await hub._campaign(cid))["publish_target"], "group")
+        await hub.competition_callbacks(self._comp_query(f"comp:start:{cid}", bot))
+        self.assertEqual((await hub._campaign(cid))["status"], "active")
+        self.assertEqual({c.args[0] for c in bot.send_message.await_args_list}, {-100})
+
+    async def test_channel_link_is_sent_in_private_and_verified(self):
+        cid = await self._ready_campaign()
+        bot = self._admin_bot(linked=-100)
+        query = self._comp_query(f"comp:target_set:channel:{cid}", bot)
+        await hub.competition_callbacks(query)
+        urls = [b.url for row in query.answer.await_args.kwargs["reply_markup"].inline_keyboard for b in row if b.url]
+        self.assertEqual(urls, [f"https://t.me/z3_3nbot?start=camptarget_{cid}"])
+
+        start = SimpleNamespace(bot=bot, text=f"/start camptarget_{cid}", chat=SimpleNamespace(id=55, type="private"),
+                                from_user=SimpleNamespace(id=55, is_bot=False), answer=AsyncMock())
+        await hub.competition_private_start(start)
+        state = await hub._get_state(55, 55)
+        self.assertEqual(state[0], "campaign_channel_link")
+
+        link = SimpleNamespace(bot=bot, text="@MyChannel", caption=None, forward_origin=None, forward_from_chat=None,
+                               photo=None, video=None, document=None, animation=None,
+                               chat=SimpleNamespace(id=55, type="private"), from_user=SimpleNamespace(id=55, is_bot=False),
+                               reply=AsyncMock())
+        await hub.competition_wizard_input(link, state)
+        campaign = await hub._campaign(cid)
+        self.assertEqual((campaign["channel_id"], campaign["discussion_chat_id"]), (-100200, -100))
+        self.assertIn("تم ربط القناة", link.reply.await_args.args[0])
+        bot.get_chat.assert_awaited_with("@MyChannel")
+
+    async def test_channel_where_bot_is_not_admin_is_rejected_with_clear_reason(self):
+        cid = await self._ready_campaign()
+        bot = self._admin_bot(bot_status="member")
+        chat, error = await hub.verify_channel_for_campaign(bot, "@x", 55)
+        self.assertIsNone(chat)
+        self.assertIn("ارفع البوت مشرف في القناة", error)
+        await db.execute("UPDATE vote_campaigns SET publish_target='channel',channel_id=-100200 WHERE id=?", (cid,))
+        query = self._comp_query(f"comp:start:{cid}", bot)
+        await hub.competition_callbacks(query)
+        self.assertIn("ارفع البوت مشرف في القناة", query.answer.await_args.args[0])
+        self.assertEqual((await hub._campaign(cid))["status"], "draft")
+
+    async def test_both_target_mirrors_candidate_in_group_and_counts_deserves_replies_there(self):
+        cid = await self._ready_campaign(mode="deserves")
+        await db.execute(
+            "UPDATE vote_campaigns SET publish_target='both',channel_id=-100200,discussion_chat_id=NULL WHERE id=?", (cid,)
+        )
+        bot = self._admin_bot()
+        await hub.competition_callbacks(self._comp_query(f"comp:start:{cid}", bot))
+        self.assertEqual((await hub._campaign(cid))["status"], "active")
+        self.assertEqual([c.kwargs["chat_id"] for c in bot.copy_message.await_args_list], [-100200, -100])
+        cand = await db.execute("INSERT INTO vote_candidates(campaign_id,display_name,created_at,status) VALUES(?,?,1,'pending')", (cid, "منى"))
+        await hub.competition_callbacks(self._comp_query(f"comp:publish_candidate:{cid}:{cand.lastrowid}", bot))
+        row = await db.one("SELECT channel_message_id,group_message_id,status FROM vote_candidates WHERE id=?", (cand.lastrowid,))
+        self.assertEqual(row[2], "active")
+        self.assertIsNotNone(row[1])
+        reply = SimpleNamespace(
+            from_user=SimpleNamespace(id=7, is_bot=False), chat=SimpleNamespace(id=-100, type="supergroup"),
+            text="يستحق", caption=None, reply_to_message=SimpleNamespace(message_id=row[1]),
+        )
+        self.assertEqual(await hub.DeservingReplyFilter()(reply), {"deserving_candidate": (cand.lastrowid, cid)})
+
     async def test_existing_giveaway_tables_are_used_without_replacing_data(self):
         result = await db.execute(
             "INSERT INTO giveaways(chat_id,created_by,prize,winners_count,ends_at) VALUES(-100,1,'جائزة',1,9999999999)"
