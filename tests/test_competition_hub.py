@@ -489,6 +489,88 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(await hub.DeservingReplyFilter()(reply), {"deserving_candidate": (cand.lastrowid, cid)})
 
+    def test_any_approval_word_counts_as_a_vote(self):
+        for text in (
+            "يستحق", "ايوه", "إيوه", "ايووووه", "نعم", "اكيد", "أكيييد", "اي والله", "إي والله يستاهل",
+            "طبعاً", "موافق", "مستاهل", "👍", "✅", "اي", "صح", "تمام", "كفو", "نعم يستحق الفوز",
+            "والله تستاهلين", "أكيد يستحق 🔥",
+        ):
+            self.assertTrue(hub.contains_deserving_phrase(text), text)
+
+    def test_refusals_and_unrelated_comments_are_not_votes(self):
+        for text in (
+            "ما يستحق", "لا يستحق", "مو مستاهل", "اكيد لا", "مب موافق", "ابد ما يستاهل",
+            "متى تبدأ المسابقة", "اي وقت النتائج؟", "السلام عليكم", "", "يستحقون",
+        ):
+            self.assertFalse(hub.contains_deserving_phrase(text), text)
+
+    async def _channel_deserves_campaign(self):
+        campaign = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,status,premium_choice,duration_mode,created_at,"
+            "channel_id,discussion_chat_id,publish_target) VALUES(-100,1,'deserves','active',0,'manual',1,-1009,-1005,'channel')"
+        )
+        return campaign.lastrowid
+
+    def _comment(self, text, *, reply_id=None, thread_id=None, user_id=7):
+        return SimpleNamespace(
+            from_user=SimpleNamespace(id=user_id, is_bot=False), chat=SimpleNamespace(id=-1005, type="supergroup"),
+            text=text, caption=None, is_automatic_forward=None, message_thread_id=thread_id,
+            reply_to_message=SimpleNamespace(message_id=reply_id) if reply_id else None,
+        )
+
+    async def test_comment_is_attributed_to_the_contestant_whose_post_it_is_under(self):
+        cid = await self._channel_deserves_campaign()
+        sara = await db.execute(
+            "INSERT INTO vote_candidates(campaign_id,display_name,channel_message_id,discussion_message_id,created_at,status) "
+            "VALUES(?,?,11,501,1,'active')", (cid, "سارة"))
+        noor = await db.execute(
+            "INSERT INTO vote_candidates(campaign_id,display_name,channel_message_id,discussion_message_id,created_at,status) "
+            "VALUES(?,?,12,502,1,'active')", (cid, "نور"))
+        flt = hub.DeservingReplyFilter()
+        # direct comment under Sara's post
+        self.assertEqual(await flt(self._comment("ايوه", reply_id=501, thread_id=501)),
+                         {"deserving_candidate": (sara.lastrowid, cid)})
+        # comment that replies to ANOTHER comment inside Noor's thread still counts for Noor
+        self.assertEqual(await flt(self._comment("اكيد", reply_id=777, thread_id=502)),
+                         {"deserving_candidate": (noor.lastrowid, cid)})
+        # thread id only (no reply object)
+        self.assertEqual(await flt(self._comment("نعم", thread_id=502)),
+                         {"deserving_candidate": (noor.lastrowid, cid)})
+        # a refusal or a comment outside any contestant thread is ignored
+        self.assertFalse(await flt(self._comment("ما يستحق", reply_id=501, thread_id=501)))
+        self.assertFalse(await flt(self._comment("يستحق", reply_id=999, thread_id=999)))
+        self.assertFalse(await flt(self._comment("يستحق")))
+
+    def test_candidate_name_is_read_from_the_channel_post(self):
+        self.assertEqual(hub.candidate_name_from_post("هل يستحق #سارة_محمد"), "سارة محمد")
+        self.assertEqual(hub.candidate_name_from_post("هل تستحق #نور الفوز؟"), "نور")
+        self.assertEqual(hub.candidate_name_from_post("هل يستحق أحمد الفوز؟"), "أحمد")
+        self.assertIsNone(hub.candidate_name_from_post("صباح الخير يا متابعين"))
+
+    async def test_manual_channel_post_becomes_a_contestant_and_its_comments_count(self):
+        cid = await self._channel_deserves_campaign()
+        bot = SimpleNamespace(send_message=AsyncMock())
+        forwarded = SimpleNamespace(
+            bot=bot, chat=SimpleNamespace(id=-1005, type="supergroup"), message_id=900,
+            text="هل يستحق #سارة", caption=None, is_automatic_forward=True,
+            forward_origin=SimpleNamespace(type="channel", chat=SimpleNamespace(id=-1009), message_id=44),
+        )
+        await hub.link_discussion_copy(forwarded)
+        row = await db.one(
+            "SELECT id,display_name,channel_message_id,discussion_message_id,status FROM vote_candidates WHERE campaign_id=?", (cid,))
+        self.assertEqual(row[1:], ("سارة", 44, 900, "active"))
+        self.assertIn("سارة", bot.send_message.await_args.args[1])
+        # the same post forwarded again is not duplicated
+        await hub.link_discussion_copy(forwarded)
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM vote_candidates WHERE campaign_id=?", (cid,)))[0], 1)
+        self.assertEqual(await hub.DeservingReplyFilter()(self._comment("ايوه", reply_id=900, thread_id=900)),
+                         {"deserving_candidate": (row[0], cid)})
+        # unrelated channel posts are ignored
+        other = SimpleNamespace(**{**vars(forwarded), "text": "صباح الخير", "message_id": 901,
+                                   "forward_origin": SimpleNamespace(type="channel", chat=SimpleNamespace(id=-1009), message_id=45)})
+        await hub.link_discussion_copy(other)
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM vote_candidates WHERE campaign_id=?", (cid,)))[0], 1)
+
     async def test_existing_giveaway_tables_are_used_without_replacing_data(self):
         result = await db.execute(
             "INSERT INTO giveaways(chat_id,created_by,prize,winners_count,ends_at) VALUES(-100,1,'جائزة',1,9999999999)"

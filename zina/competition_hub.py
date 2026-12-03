@@ -33,10 +33,21 @@ from zina.roles import ROLE_POWER, power
 router = Router(name="competition_hub")
 log = logging.getLogger(__name__)
 
+# كلمات الموافقة/التأييد: تُقبل في أي مكان داخل التعليق (ككلمة كاملة).
 VOTE_PHRASES = (
     "يستحق", "تستحق", "استحق", "مستحق", "مستحقه", "مستحقة",
-    "يستحقها", "تستحقها", "يستحقه", "تستحقه",
-    "يستاهل", "تستاهل", "يستاهلون", "تستاهلون",
+    "يستحقها", "تستحقها", "يستحقه", "تستحقه", "تستحقين", "تستاهلين", "تستاهلي",
+    "يستاهل", "تستاهل", "يستاهلون", "تستاهلون", "يستاهلها", "تستاهلها", "مستاهل", "مستاهله",
+    "ايوه", "ايوة", "ايوا", "ايوى", "ايه والله", "اي والله", "ايوه والله",
+    "نعم", "اكيد", "بالتاكيد", "اكيييد", "طبعا", "طبعاً", "اكيد طبعا",
+    "موافق", "موافقه", "موافقة", "اوافق", "اؤيد", "مؤيد", "مويد", "اويد", "معه", "معها", "معاه", "معاها",
+    "اصوت له", "اصوت لها", "صوتي له", "صوتي لها", "صوتي", "يفوز", "تفوز", "الفوز له", "الفوز لها",
+    "فايز", "فايزه", "فائز", "فائزة", "كفو", "كفوو", "يستحق الفوز", "تستحق الفوز",
+)
+# ردود قصيرة تُقبل فقط إذا كانت هي التعليق كله (حتى ما تنحسب «اي» داخل جملة عادية).
+VOTE_WHOLE_REPLIES = (
+    "اي", "ايه", "ايي", "ايوه", "يب", "يس", "yes", "yep", "ok", "اوك", "تم", "تمام", "صح", "اكيد",
+    "👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿", "✅", "✔", "✔️", "💯", "❤", "❤️", "🔥", "👌", "🏆", "🥇",
 )
 START_VOTE_PAYLOAD = "vote"
 START_NOTICE_SECONDS = 120
@@ -295,13 +306,38 @@ def _paused_keyboard(campaign_id: int):
 def normalize_vote_text(text: str) -> str:
     value = (text or "").casefold()
     value = re.sub(r"[\u064b-\u065f\u0670ـ]", "", value)
-    value = re.sub(r"[أإآ]", "ا", value)
+    value = re.sub(r"[أإآ]", "ا", value).replace("ة", "ه").replace("ى", "ي").replace("ؤ", "ؤ")
+    value = re.sub(r"(.)\1+", r"\1", value)  # «ايوووه» = «ايوه»، «اكيييد» = «اكيد»
     return " ".join(value.split())
 
 
+_VOTE_PATTERNS = tuple(
+    re.compile(rf"(?<!\w){re.escape(normalize_vote_text(phrase))}(?!\w)") for phrase in VOTE_PHRASES
+)
+_WHOLE_REPLIES = {normalize_vote_text(word) for word in VOTE_WHOLE_REPLIES}
+# «ما يستحق»، «لا يستحق»، «مو مستاهل»، «اكيد لا» = رفض، مو تصويت.
+_NEGATIONS = {normalize_vote_text(word) for word in (
+    "ما", "لا", "مو", "مب", "مش", "ماهو", "ماهي", "مهو", "مهي", "ليس", "ليست", "غير", "مافي", "ابد", "ابدا", "مستحيل",
+)}
+
+
+def _negated(normalized: str, start: int, end: int) -> bool:
+    before = normalized[:start].split()
+    after = normalized[end:].split()
+    return bool((before and before[-1] in _NEGATIONS) or (after and after[0] in {"لا", "ابدا", "ابد"}))
+
+
 def contains_deserving_phrase(text: str) -> bool:
+    """تعليق فيه موافقة أو تأييد: يستحق، ايوه، نعم، اكيد، طبعاً، 👍 ..."""
     normalized = normalize_vote_text(text)
-    return any(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", normalized) for phrase in VOTE_PHRASES)
+    if not normalized:
+        return False
+    for pattern in _VOTE_PATTERNS:
+        for match in pattern.finditer(normalized):
+            if not _negated(normalized, match.start(), match.end()):
+                return True
+    bare = re.sub(r"[\s.!؟?,،:;~\-ـ]+", " ", normalized).strip()
+    return bare in _WHOLE_REPLIES or (bool(bare) and all(part in _WHOLE_REPLIES for part in bare.split()))
 
 
 def is_member_status(status: str, is_member: bool | None = None) -> bool:
@@ -1736,19 +1772,47 @@ async def competition_worker(bot):
         await asyncio.sleep(10)
 
 
-class DeservingReplyFilter(BaseFilter):
-    async def __call__(self, message: Message):
-        if not message.from_user or message.from_user.is_bot or message.chat.type == "private" or not message.reply_to_message:
-            return False
-        if not contains_deserving_phrase(message.text or message.caption or ""):
-            return False
+def _comment_anchors(message: Message) -> list[int]:
+    """رسائل المتسابق المحتملة لهذا التعليق: الرسالة المردود عليها، ثم أصل
+    سلسلة المناقشة (تعليق داخل مناقشة المنشور حتى لو كان رداً على تعليق آخر)."""
+    anchors = []
+    reply = getattr(message, "reply_to_message", None)
+    if reply is not None and getattr(reply, "message_id", None):
+        anchors.append(reply.message_id)
+    thread_id = getattr(message, "message_thread_id", None)
+    if thread_id and thread_id not in anchors:
+        anchors.append(thread_id)
+    return anchors
+
+
+async def find_comment_candidate(chat_id: int, anchors: list[int]):
+    """(candidate_id, campaign_id) للمتسابق اللي التعليق في مناقشته."""
+    for anchor in anchors:
         row = await one(
             "SELECT c.id,c.campaign_id FROM vote_candidates c "
             "JOIN vote_campaigns p ON p.id=c.campaign_id "
             "WHERE p.vote_mode='deserves' AND p.status='active' AND p.paused_at IS NULL AND c.status='active' "
-            "AND ((p.discussion_chat_id=? AND c.discussion_message_id=?) OR (p.control_chat_id=? AND c.group_message_id=?)) LIMIT 1",
-            (message.chat.id, message.reply_to_message.message_id, message.chat.id, message.reply_to_message.message_id),
+            "AND ((p.discussion_chat_id=? AND c.discussion_message_id=?) OR (p.control_chat_id=? AND c.group_message_id=?)) "
+            "ORDER BY c.id DESC LIMIT 1",
+            (chat_id, anchor, chat_id, anchor),
         )
+        if row:
+            return row
+    return None
+
+
+class DeservingReplyFilter(BaseFilter):
+    async def __call__(self, message: Message):
+        if not message.from_user or message.from_user.is_bot or message.chat.type == "private":
+            return False
+        if getattr(message, "is_automatic_forward", None):
+            return False
+        anchors = _comment_anchors(message)
+        if not anchors:
+            return False
+        if not contains_deserving_phrase(message.text or message.caption or ""):
+            return False
+        row = await find_comment_candidate(message.chat.id, anchors)
         return {"deserving_candidate": row} if row else False
 
 
@@ -1774,6 +1838,62 @@ async def link_discussion_copy(message: Message):
     )
     if candidate:
         await execute("UPDATE vote_candidates SET discussion_message_id=? WHERE id=?", (message.message_id, candidate[0]))
+        return
+    await _register_manual_candidate_post(message, original_chat.id, original_message_id)
+
+
+_HASHTAG_RE = re.compile(r"#([^\s#]+)")
+_DESERVES_IN_POST = re.compile(r"(?:هل\s+)?(?:ي|ت)?(?:ستحق|ستاهل)\S*\s*(.*)")
+
+
+def candidate_name_from_post(text: str) -> str | None:
+    """«هل يستحق #سارة_محمد الفوز؟» ← «سارة محمد». None إذا ما هو منشور متسابق."""
+    text = (text or "").strip()
+    if not text or not re.search(r"(?:يستحق|تستحق|يستاهل|تستاهل)", normalize_vote_text(text)):
+        return None
+    tags = [tag.replace("_", " ").strip(" ؟?!.،") for tag in _HASHTAG_RE.findall(text)]
+    tags = [tag for tag in tags if tag]
+    if tags:
+        return " ".join(tags)[:100]
+    first_line = text.splitlines()[0]
+    match = _DESERVES_IN_POST.search(first_line)
+    name = match.group(1) if match else ""
+    name = re.sub(r"\s*(?:الفوز|اللقب|الجائزة|الجائزه)?\s*[؟?!.]*\s*$", "", name).strip()
+    return name[:100] or None
+
+
+async def _register_manual_candidate_post(message: Message, channel_id: int, channel_message_id: int):
+    """منشور «هل يستحق #الاسم» نزّله مالك القناة بنفسه: يصير متسابق تلقائياً."""
+    name = candidate_name_from_post(message.text or message.caption or "")
+    if not name:
+        return
+    campaign_row = await one(
+        "SELECT id FROM vote_campaigns WHERE channel_id=? AND discussion_chat_id=? AND vote_mode='deserves' "
+        "AND status='active' ORDER BY id DESC LIMIT 1",
+        (channel_id, message.chat.id),
+    )
+    if not campaign_row:
+        return
+    campaign_id = campaign_row[0]
+    if await one(
+        "SELECT 1 FROM vote_candidates WHERE campaign_id=? AND channel_message_id=?", (campaign_id, channel_message_id)
+    ):
+        return
+    result = await execute(
+        "INSERT INTO vote_candidates(campaign_id,display_name,channel_message_id,discussion_message_id,created_at,status) "
+        "VALUES(?,?,?,?,?,'active')",
+        (campaign_id, name, channel_message_id, message.message_id, time.time()),
+    )
+    await _log_event(campaign_id, result.lastrowid, None, "candidate_added", "channel_post", 0, name)
+    campaign = await _campaign(campaign_id)
+    try:
+        await message.bot.send_message(
+            campaign["control_chat_id"],
+            f"➕ أُضيف المتسابق <b>{html.escape(name)}</b> تلقائياً من منشور القناة (مسابقة #{campaign_id}).\n"
+            "أي تعليق موافقة في مناقشة منشوره (يستحق، ايوه، نعم، اكيد…) ينحسب له.",
+        )
+    except TelegramAPIError:
+        log.info("Could not announce manual candidate for campaign %s", campaign_id)
 
 
 @router.message_reaction_count()
