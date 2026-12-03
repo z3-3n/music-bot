@@ -239,7 +239,7 @@ async def _play_flow(message: Message, track, query: str, status: Message) -> No
             track = E.Track(title=url, url=url)
         else:
             try:
-                results = await asyncio.to_thread(E.ytdl_search, query, 1)
+                results = await E.search_youtube(query, 1)
             except Exception as exc:  # noqa: BLE001
                 log.warning("بحث: %s", exc)
                 results = []
@@ -328,7 +328,7 @@ async def music_search(message: Message, music_args: str, music_bare: bool):
 
 async def _search_flow(message: Message, query: str, status: Message) -> None:
     try:
-        results = await asyncio.to_thread(E.ytdl_search, query, E.SEARCH_RESULTS)
+        results = await E.search_youtube(query, E.SEARCH_RESULTS)
     except Exception as exc:  # noqa: BLE001
         log.warning("search: %s", exc)
         results = []

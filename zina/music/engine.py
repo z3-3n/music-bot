@@ -416,6 +416,130 @@ def ytdl_search(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
     return items
 
 
+# ═══════════════════════════ بحث يوتيوب الرسمي (YouTube Data API) ═══════════════════════════
+# أسرع من yt-dlp وما ينحظر. الحصة المجانية 10,000 وحدة/يوم = تقريباً 100 بحث
+# (البحث 100 وحدة + المدد 1). إذا خلصت أو فشل: نرجع تلقائياً لبحث yt-dlp.
+YT_API_URL = "https://www.googleapis.com/youtube/v3"
+_YT_API = {"cool_until": 0.0}
+_SEARCH_CACHE: "OrderedDict[tuple[str, int], tuple[float, list[dict]]]" = OrderedDict()
+SEARCH_CACHE_TTL = 6 * 3600
+_HTTP: dict = {}
+
+
+def youtube_api_key() -> str:
+    return (os.getenv("YOUTUBE_API_KEY") or "").strip()
+
+
+def _http():
+    import httpx
+
+    loop = asyncio.get_running_loop()
+    client = _HTTP.get(id(loop))
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0))
+        _HTTP.clear()
+        _HTTP[id(loop)] = client
+    return client
+
+
+def _iso_duration(value: str) -> int:
+    m = re.fullmatch(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", value or "")
+    if not m:
+        return 0
+    d, h, mi, s = (int(x or 0) for x in m.groups())
+    return d * 86400 + h * 3600 + mi * 60 + s
+
+
+def _seconds_to_quota_reset() -> float:
+    """حصة يوتيوب تتجدد منتصف الليل بتوقيت كاليفورنيا."""
+    try:
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+
+        now = datetime.now(ZoneInfo("America/Los_Angeles"))
+        reset = (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+        return max(60.0, (reset - now).total_seconds())
+    except Exception:  # noqa: BLE001
+        return 3600.0
+
+
+async def youtube_api_search(query: str, limit: int) -> list[dict] | None:
+    """يرجّع النتائج، أو None إذا المفتاح مو موجود/الحصة خلصت/فشل (عشان نرجع لـ yt-dlp)."""
+    key = youtube_api_key()
+    if not key or time.monotonic() < _YT_API["cool_until"]:
+        return None
+    headers = {"X-Goog-Api-Key": key}  # بالهيدر مو بالرابط عشان المفتاح ما يطلع بالسجلات
+    try:
+        client = _http()
+        resp = await client.get(f"{YT_API_URL}/search", headers=headers, params={
+            "part": "snippet", "type": "video", "q": query[:200], "maxResults": max(1, min(limit + 3, 50)),
+            "fields": "items(id/videoId,snippet(title,channelTitle,liveBroadcastContent))",
+        })
+        if resp.status_code != 200:
+            body = resp.text[:400]
+            if resp.status_code == 403 and ("quota" in body.lower() or "dailyLimit" in body):
+                wait = _seconds_to_quota_reset()
+                log.warning("🎵 حصة YouTube API اليومية خلصت — نرجع لبحث yt-dlp لين تتجدد (%d دقيقة)", wait // 60)
+            else:
+                wait = 3600.0
+                log.error("🎵 YouTube API رفض الطلب (HTTP %s): %s — تأكد من YOUTUBE_API_KEY. "
+                          "نرجع لبحث yt-dlp ساعة", resp.status_code, body.replace(key, "***")[:200])
+            _YT_API["cool_until"] = time.monotonic() + wait
+            return None
+        items = [
+            it for it in resp.json().get("items") or []
+            if (it.get("id") or {}).get("videoId")
+            and (it.get("snippet") or {}).get("liveBroadcastContent", "none") == "none"
+        ]
+        if not items:
+            return []
+        ids = [it["id"]["videoId"] for it in items]
+        durations: dict[str, int] = {}
+        try:
+            info = await client.get(f"{YT_API_URL}/videos", headers=headers, params={
+                "part": "contentDetails", "id": ",".join(ids), "fields": "items(id,contentDetails/duration)",
+            })
+            if info.status_code == 200:
+                durations = {v["id"]: _iso_duration((v.get("contentDetails") or {}).get("duration", ""))
+                             for v in info.json().get("items") or []}
+        except Exception as exc:  # noqa: BLE001  المدد كماليات
+            log.debug("YouTube durations: %s", exc)
+        out = []
+        for it in items:
+            vid, sn = it["id"]["videoId"], it["snippet"]
+            out.append({
+                "id": vid,
+                "title": html.unescape(sn.get("title") or "بدون عنوان"),
+                "duration": durations.get(vid, 0),
+                "channel": html.unescape(sn.get("channelTitle") or ""),
+                "url": f"https://www.youtube.com/watch?v={vid}",
+            })
+        return out[:limit]
+    except Exception as exc:  # noqa: BLE001
+        log.warning("🎵 YouTube API فشل (%s) — نستخدم yt-dlp", exc.__class__.__name__)
+        return None
+
+
+async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
+    """البحث المستخدم بكل الأوامر: كاش ← YouTube API ← yt-dlp."""
+    query = " ".join((query or "").split())
+    if not query:
+        return []
+    cache_key = (query.casefold(), limit)
+    hit = _SEARCH_CACHE.get(cache_key)
+    if hit and time.monotonic() - hit[0] < SEARCH_CACHE_TTL:
+        _SEARCH_CACHE.move_to_end(cache_key)
+        return list(hit[1])
+    results = await youtube_api_search(query, limit)
+    if results is None:
+        results = await asyncio.to_thread(ytdl_search, query, limit)
+    if results:
+        _SEARCH_CACHE[cache_key] = (time.monotonic(), list(results))
+        while len(_SEARCH_CACHE) > 400:
+            _SEARCH_CACHE.popitem(last=False)
+    return results
+
+
 def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", **extra) -> tuple[dict, str]:
     opts = _ydl_opts(
         format=fmt,
@@ -627,9 +751,9 @@ async def groq_json(system: str, user: str, max_tokens: int = 300) -> dict | Non
 async def smart_search(hint: str) -> tuple[dict | None, dict | None]:
     guess = await groq_json(GUESS_PROMPT, hint)
     query = (guess or {}).get("query") or hint
-    results = await asyncio.to_thread(ytdl_search, str(query), 8)
+    results = await search_youtube(str(query), 8)
     if not results and query != hint:
-        results = await asyncio.to_thread(ytdl_search, hint, 8)
+        results = await search_youtube(hint, 8)
     if not results:
         return None, guess
     index = 0
@@ -1397,8 +1521,9 @@ async def start_music(bot: Bot) -> bool:
         await voice_guard.start()
     except Exception:  # noqa: BLE001
         log.exception("🎙 مراقبة سب المكالمات ما اشتغلت")
-    log.info("🎵 الموسيقى شغالة — المساعد: %s (%s) | Groq: %s | deno: %s",
+    log.info("🎵 الموسيقى شغالة — المساعد: %s (%s) | Groq: %s | بحث YouTube API: %s | deno: %s",
              ASSISTANT_USERNAME or "-", ASSISTANT_ID, "شغال" if ai_ready() else "متوقف",
+             "شغال" if youtube_api_key() else "متوقف (yt-dlp بس)",
              "موجود" if DENO_PATH else "غير موجود")
     return True
 

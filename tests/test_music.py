@@ -410,3 +410,94 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class YouTubeApiSearchTests(unittest.IsolatedAsyncioTestCase):
+    """بحث يوتيوب الرسمي: أسرع، وإذا خلصت الحصة يرجع لـ yt-dlp تلقائياً."""
+
+    def setUp(self):
+        from zina.music import engine as E
+
+        self.E = E
+        E._SEARCH_CACHE.clear()
+        E._YT_API["cool_until"] = 0.0
+        self.requests = []
+
+    def fake_client(self, handler):
+        import httpx
+
+        def record(request):
+            self.requests.append(request)
+            return handler(request)
+        client = httpx.AsyncClient(transport=httpx.MockTransport(record))
+        return patch.object(self.E, "_http", lambda: client)
+
+    @staticmethod
+    def good(request):
+        import httpx
+
+        if request.url.path.endswith("/search"):
+            return httpx.Response(200, json={"items": [
+                {"id": {"videoId": "AAA"}, "snippet": {"title": "فيروز &amp; نسم علينا الهوى",
+                                                      "channelTitle": "Fairuz", "liveBroadcastContent": "none"}},
+                {"id": {"videoId": "LIVE"}, "snippet": {"title": "بث", "channelTitle": "x",
+                                                       "liveBroadcastContent": "live"}},
+                {"id": {"videoId": "BBB"}, "snippet": {"title": "ثانية", "channelTitle": "y",
+                                                      "liveBroadcastContent": "none"}},
+            ]})
+        return httpx.Response(200, json={"items": [
+            {"id": "AAA", "contentDetails": {"duration": "PT4M5S"}},
+            {"id": "BBB", "contentDetails": {"duration": "PT1H2M"}},
+        ]})
+
+    async def test_api_used_first_with_durations_and_no_live(self):
+        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "yt-key"}), self.fake_client(self.good), \
+             patch.object(self.E, "ytdl_search", side_effect=AssertionError("ما لازم يوصل لـ yt-dlp")):
+            results = await self.E.search_youtube("فيروز", 5)
+        self.assertEqual([r["id"] for r in results], ["AAA", "BBB"])
+        self.assertEqual(results[0]["title"], "فيروز & نسم علينا الهوى")
+        self.assertEqual((results[0]["duration"], results[1]["duration"]), (245, 3720))
+        self.assertEqual(results[0]["url"], "https://www.youtube.com/watch?v=AAA")
+        self.assertEqual(self.requests[0].headers["x-goog-api-key"], "yt-key")
+        self.assertNotIn("yt-key", str(self.requests[0].url))   # المفتاح ما يطلع بالرابط
+
+    async def test_repeated_search_comes_from_cache(self):
+        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "yt-key"}), self.fake_client(self.good):
+            await self.E.search_youtube("فيروز", 5)
+            await self.E.search_youtube("  فيروز ", 5)
+        self.assertEqual(len(self.requests), 2)  # بحث + مدد مرة وحدة بس
+
+    async def test_quota_exceeded_falls_back_to_ytdlp_and_stops_trying(self):
+        import httpx
+
+        quota = lambda request: httpx.Response(403, json={"error": {"errors": [{"reason": "quotaExceeded"}]}})  # noqa: E731
+        fallback = [{"id": "ZZZ", "title": "t", "duration": 1, "channel": "c", "url": "u"}]
+        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "yt-key"}), self.fake_client(quota), \
+             patch.object(self.E, "ytdl_search", return_value=fallback) as ytdl:
+            self.assertEqual(await self.E.search_youtube("a", 1), fallback)
+            self.assertEqual(await self.E.search_youtube("b", 1), fallback)
+        self.assertEqual(len(self.requests), 1)       # بعد ما خلصت الحصة ما يضيع وقت عليها
+        self.assertEqual(ytdl.call_count, 2)
+        self.assertGreater(self.E._YT_API["cool_until"] - self.E.time.monotonic(), 50)
+
+    async def test_without_key_uses_ytdlp_like_before(self):
+        fallback = [{"id": "Q", "title": "t", "duration": 1, "channel": "c", "url": "u"}]
+        with patch.dict(os.environ, {"YOUTUBE_API_KEY": ""}), \
+             patch.object(self.E, "ytdl_search", return_value=fallback) as ytdl:
+            self.assertEqual(await self.E.search_youtube("x", 3), fallback)
+        ytdl.assert_called_once_with("x", 3)
+
+    async def test_network_error_falls_back(self):
+        import httpx
+
+        def boom(request):
+            raise httpx.ConnectError("down")
+        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "k"}), self.fake_client(boom), \
+             patch.object(self.E, "ytdl_search", return_value=[]) as ytdl:
+            self.assertEqual(await self.E.search_youtube("x", 3), [])
+        ytdl.assert_called_once()
+
+    def test_iso_duration(self):
+        self.assertEqual(self.E._iso_duration("PT3M"), 180)
+        self.assertEqual(self.E._iso_duration("P1DT1S"), 86401)
+        self.assertEqual(self.E._iso_duration(""), 0)
