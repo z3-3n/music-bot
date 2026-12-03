@@ -34,6 +34,7 @@ from zina.community import giveaway_worker
 from zina.community import router as community_router
 from zina.competition_hub import competition_worker, init_competition_db
 from zina.competition_hub import router as competition_hub_router
+from zina.roulette_refs import router as roulette_refs_router
 from zina.config import BOT_TOKEN
 from zina.contests import init_contests_db, restore_contest_timers
 from zina.contests import router as contests_router
@@ -136,6 +137,7 @@ async def main():
     dp.edited_message.outer_middleware(BannedWordsMiddleware())
     dp.include_router(welcome_router)
     dp.include_router(competition_hub_router)
+    dp.include_router(roulette_refs_router)
     # Private whisper input must be evaluated before the contest text wizard.
     dp.include_router(whispers_router)
     dp.include_router(banned_words_router)

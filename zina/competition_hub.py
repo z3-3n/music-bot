@@ -24,6 +24,7 @@ from aiogram.types import (
     MessageReactionCountUpdated,
 )
 
+from zina import roulette_refs
 from zina.config import DB_PATH
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
@@ -405,6 +406,7 @@ async def init_competition_db():
     )""")
     await execute("CREATE INDEX IF NOT EXISTS idx_vote_pending_user ON vote_pending_starts(user_id)")
     await execute("CREATE TABLE IF NOT EXISTS bot_starters(user_id INTEGER PRIMARY KEY, started_at REAL NOT NULL)")
+    await roulette_refs.init_roulette_db()
     await execute("""CREATE TABLE IF NOT EXISTS competition_ui_states(
         user_id INTEGER NOT NULL,
         chat_id INTEGER NOT NULL,
@@ -549,6 +551,7 @@ def _draw_keyboard(owner_id: int):
     return _kb([
         [InlineKeyboardButton(text="➕ إنشاء سحب", callback_data=_owner_callback(owner_id, "draw:new"))],
         [InlineKeyboardButton(text="📋 السحوبات النشطة", callback_data=_owner_callback(owner_id, "draw:list"))],
+        [InlineKeyboardButton(text="🎡 روليت خارجي (رابط لكل متسابق)", callback_data=_owner_callback(owner_id, "draw:roulette"))],
         [InlineKeyboardButton(text="↩️ رجوع", callback_data=_owner_callback(owner_id, "home"))],
     ])
 
@@ -635,6 +638,13 @@ async def competition_callbacks(query: CallbackQuery):
             await _begin_giveaway_wizard(query)
         elif len(parts) > 2 and parts[2] == "list":
             await _show_giveaway_list(query)
+        elif len(parts) > 2 and parts[2] == "roulette":
+            chat_id = query.message.chat.id
+            if not await roulette_refs.can_manage(query.bot, chat_id, user_id):
+                await query.answer("إنشاء الروليت للمدير فما فوق.", show_alert=True)
+                return
+            created = await roulette_refs.create_roulette(query.bot, chat_id, user_id)
+            await query.answer("تم نشر الروليت." if created else "تعذر نشر الروليت.", show_alert=not created)
         elif len(parts) > 2 and parts[2] == "cancel":
             await _clear_state(user_id, query.message.chat.id)
             await query.answer("تم إلغاء الإدخال.")
@@ -1513,9 +1523,15 @@ class PrivateStartFilter(BaseFilter):
 async def competition_private_start(message: Message):
     """Runs before every other /start handler: counts pending votes, then lets
     the normal /start (welcome, whispers, contests…) continue."""
+    is_new = not await one("SELECT 1 FROM bot_starters WHERE user_id=?", (message.from_user.id,))
     await remember_bot_starter(message.from_user.id)
     lines = await count_pending_start_votes(message.bot, message.from_user)
     payload = _start_payload(message.text)
+    if payload.startswith(roulette_refs.JOIN_PREFIX):
+        await roulette_refs.handle_join_start(message, payload)
+        return
+    if payload.startswith(roulette_refs.REF_PREFIX) and await roulette_refs.handle_ref_start(message, payload, is_new):
+        raise SkipHandler
     if lines:
         await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
     if payload.startswith("camptarget_"):
