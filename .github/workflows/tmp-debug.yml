@@ -1,0 +1,23 @@
+name: tmp debug (to be removed)
+on: push
+jobs:
+  dbg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - run: |
+          python -m unittest discover -s tests > out.txt 2>&1 || true
+          grep -nE "^(FAIL|ERROR):" out.txt | head -8 > heads.txt || true
+          python - <<'PY'
+          import re
+          out = open("out.txt", encoding="utf-8").read()
+          blocks = re.split(r"\n={20,}\n", out)
+          fails = [b for b in blocks if b.startswith(("FAIL:", "ERROR:"))][:8]
+          for b in fails or [out[-3000:]]:
+              msg = b[-1800:].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error title=t::{msg}")
+          PY
