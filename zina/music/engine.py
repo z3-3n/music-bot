@@ -776,6 +776,8 @@ async def smart_search(hint: str) -> tuple[dict | None, dict | None]:
 # ═══════════════════════════ حالة كل قروب ═══════════════════════════
 LOOP_NAMES = {0: "بدون", 1: "اغنية واحدة", 2: "الكل"}
 LOOP_BUTTONS = {0: "➡️ تكرار: بدون", 1: "🔂 تكرار: اغنية", 2: "🔁 تكرار: الكل"}
+# كم أغنية سابقة نحتفظ فيها (مع ملفاتها) عشان زر ⏮ السابق يشغّلها فوراً بدون تحميل
+HISTORY_LIMIT = 5
 
 
 class ChatState:
@@ -783,6 +785,7 @@ class ChatState:
         self.chat_id = chat_id
         self.queue: list[Track] = []
         self.current: Track | None = None
+        self.history: list[Track] = []   # الأغاني اللي خلصت/انتخطت (الأحدث آخر شي)
         self.loop_mode = 0
         self.paused = False
         self.offset = 0.0
@@ -828,10 +831,20 @@ def get_state(chat_id: int) -> ChatState:
 
 def file_in_use(path: str) -> bool:
     for st in STATES.values():
-        for track in ([st.current] if st.current else []) + st.queue:
+        for track in ([st.current] if st.current else []) + st.queue + st.history:
             if track.path == path:
                 return True
     return False
+
+
+def remember(st: ChatState, track: Track | None) -> None:
+    """يحفظ الأغنية اللي خلصت بسجل «السابق» (وملفها يبقى لين تطلع من السجل)."""
+    if not track:
+        return
+    st.history = [t for t in st.history if t is not track]
+    st.history.append(track)
+    while len(st.history) > HISTORY_LIMIT:
+        cleanup_track(st.history.pop(0))
 
 
 def cleanup_track(track: Track | None) -> None:
@@ -875,7 +888,7 @@ def panel_markup(st: ChatState) -> InlineKeyboardMarkup:
     uid = st.current.uid if st.current else "0"
     return kb([
         [btn("▶️ تشغيل", "c:resume"), btn("⏸ ايقاف مؤقت", "c:pause")],
-        [btn("⏭ تخطي", "c:skip"), btn("⏹ ايقاف", "c:stop")],
+        [btn("⏮ السابق", "c:prev"), btn("⏹ ايقاف", "c:stop"), btn("⏭ تخطي", "c:skip")],
         [btn("⏪ -10 ث", "c:back"), btn("🔄 من البداية", "c:replay"), btn("⏩ +10 ث", "c:fwd")],
         [btn(LOOP_BUTTONS[st.loop_mode], "c:loop"), btn("🔀 عشوائي", "c:shuffle")],
         [btn("📜 قائمة الانتظار", "c:queue"), btn("❤️ مفضلة", f"fv:{uid}")],
@@ -1160,9 +1173,10 @@ async def leave(chat_id: int, force: bool = False) -> None:
 
 
 async def reset_state(st: ChatState, text: str, do_leave: bool = True) -> None:
-    old_tracks = ([st.current] if st.current else []) + st.queue
+    old_tracks = ([st.current] if st.current else []) + st.queue + st.history
     st.current = None
     st.queue = []
+    st.history = []
     st.paused = False
     if do_leave:
         await leave(st.chat_id)
@@ -1193,14 +1207,14 @@ async def play_next(chat_id: int, skip: bool = False, from_event: bool = False) 
                     await reset_state(st, "✅ انتهت قائمة التشغيل، المساعد طلع من المكالمة.")
                     return
                 nxt = st.queue.pop(0)
+                remember(st, prev)  # عشان زر ⏮ السابق يرجّعها
             st.current = None
             skip = False
             result = await start_track(st, nxt)
             if result == "ok":
-                if prev is not nxt:
-                    cleanup_track(prev)
                 return
-            cleanup_track(prev)
+            st.history = [t for t in st.history if t is not nxt]
+            cleanup_track(nxt)
             if result == "fatal":
                 await reset_state(st, "⏹ توقف التشغيل.")
                 return
@@ -1320,6 +1334,34 @@ async def control(chat_id: int, action: str) -> tuple[str, bool]:
     if action == "skip":
         await play_next(chat_id, skip=True)
         return "⏭ تم التخطي.", False
+
+    if action == "prev":
+        restart_current = False
+        async with st.lock:
+            if not st.current:
+                return "📭 ما فيه شي يشتغل.", True
+            if not st.history:
+                return "⏮ ما فيه أغنية سابقة.", True
+            target = st.history.pop()
+            current = st.current
+            # مثل الجوال: السابقة تشتغل الحين، والحالية ترجع أول قائمة الانتظار، والباقي بمكانه
+            st.queue = [t for t in st.queue if t is not target]
+            st.current = None
+            result = await start_track(st, target)
+            if result == "ok":
+                if current is not target:
+                    st.queue.insert(0, current)
+                await refresh_panel(st)
+                return f"⏮ رجعنا للسابقة: {short(target.title, 60)}", False
+            cleanup_track(target)
+            st.queue.insert(0, current)
+            if result == "fatal":
+                await reset_state(st, "⏹ توقف التشغيل.")
+                return "❌ تعذّر تشغيل الأغنية السابقة.", True
+            restart_current = True
+        if restart_current:  # السابقة فشلت: نرجع للحالية
+            await play_next(chat_id)
+        return "❌ تعذّر تشغيل الأغنية السابقة، رجعنا للحالية.", True
 
     if action == "stop":
         async with st.lock:

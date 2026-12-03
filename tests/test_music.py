@@ -310,7 +310,7 @@ class EnginePureTests(unittest.TestCase):
         st = E.ChatState(1)
         st.current = track("Panel")
         datas = [b.callback_data for row in E.panel_markup(st).inline_keyboard for b in row]
-        for action in ("resume", "pause", "skip", "stop", "back", "replay", "fwd", "loop", "shuffle", "queue"):
+        for action in ("resume", "pause", "prev", "skip", "stop", "back", "replay", "fwd", "loop", "shuffle", "queue"):
             self.assertIn(f"mu:c:{action}", datas)
         self.assertIn(f"mu:fv:{st.current.uid}", datas)
 
@@ -371,6 +371,90 @@ class EngineAsyncTests(unittest.IsolatedAsyncioTestCase):
         await E.play_next(-5)
         self.assertIsNone(self.st.current)      # انتهت القائمة
         self.calls.leave_call.assert_awaited()
+
+    async def test_previous_plays_last_song_now_and_keeps_queue_like_a_phone(self):
+        a, b, c, d = track("A"), track("B"), track("C"), track("D")
+        self.st.current, self.st.queue = a, [b, c, d]
+        await E.play_next(-5)                      # A خلصت طبيعي
+        self.assertIs(self.st.current, b)
+        self.assertEqual(self.st.history, [a])
+        text, alert = await E.control(-5, "prev")
+        self.assertFalse(alert)
+        self.assertIn("A", text)
+        self.assertIs(self.st.current, a)          # السابقة تشتغل الحين
+        self.assertEqual(self.st.queue, [b, c, d])  # الحالية أول القائمة والباقي بمكانه
+        self.assertIs(E.prepare.await_args.args[0], a)   # فعلاً انبثّت A بالمكالمة
+        self.calls.play.assert_awaited()
+        await E.play_next(-5)                      # بعد السابقة ترجع B ثم C
+        self.assertIs(self.st.current, b)
+        self.assertEqual(self.st.queue, [c, d])
+
+    async def test_previous_twice_goes_further_back_and_after_skip(self):
+        a, b, c = track("A"), track("B"), track("C")
+        self.st.current, self.st.queue = a, [b, c]
+        await E.control(-5, "skip")
+        await E.control(-5, "skip")
+        self.assertIs(self.st.current, c)
+        self.assertEqual(self.st.history, [a, b])
+        await E.control(-5, "prev")
+        await E.control(-5, "prev")
+        self.assertIs(self.st.current, a)
+        self.assertEqual(self.st.queue, [b, c])
+        self.assertTrue((await E.control(-5, "prev"))[1])   # ما فيه أقدم
+
+    async def test_previous_without_history(self):
+        self.st.current = track("Only")
+        text, alert = await E.control(-5, "prev")
+        self.assertTrue(alert)
+        self.assertIn("ما فيه أغنية سابقة", text)
+
+    async def test_previous_with_loop_all_does_not_duplicate(self):
+        a, b = track("A"), track("B")
+        self.st.current, self.st.queue, self.st.loop_mode = a, [b], 2
+        await E.play_next(-5)
+        self.assertEqual((self.st.current, self.st.queue), (b, [a]))
+        await E.control(-5, "prev")
+        self.assertEqual((self.st.current, self.st.queue), (a, [b]))
+
+    async def test_previous_failure_returns_to_current_song(self):
+        a, b, c = track("A"), track("B"), track("C")
+        self.st.current, self.st.queue = a, [b, c]
+        await E.play_next(-5)
+
+        async def flaky(t):
+            if t is a:
+                raise E.MusicError("انحذف")
+            return "/tmp/x.m4a"
+        with patch.object(E, "prepare", new=AsyncMock(side_effect=flaky)):
+            text, alert = await E.control(-5, "prev")
+        self.assertTrue(alert)
+        self.assertIs(self.st.current, b)
+        self.assertEqual(self.st.queue, [c])
+
+    async def test_history_keeps_files_then_cleans_oldest(self):
+        tracks = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in range(E.HISTORY_LIMIT + 3):
+                path = Path(tmp) / f"{i}.m4a"
+                path.write_bytes(b"x")
+                t = track(f"T{i}")
+                t.path = str(path)
+                tracks.append(t)
+            self.st.current, self.st.queue = tracks[0], tracks[1:]
+            for _ in range(E.HISTORY_LIMIT + 1):
+                await E.play_next(-5)
+            self.assertEqual(len(self.st.history), E.HISTORY_LIMIT)
+            self.assertFalse(Path(tmp, "0.m4a").exists())        # أقدم وحدة انحذفت
+            for t in self.st.history:
+                self.assertTrue(Path(t.path).exists())           # السابقات جاهزة للتشغيل فوراً
+            await E.control(-5, "stop")
+            self.assertEqual(self.st.history, [])
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_previous_text_command(self):
+        self.assertEqual(R.CONTROL_WORDS["السابق"], "prev")
+        self.assertIn("السابق", KNOWN_COMMANDS)
+        self.assertIn("السابق", R.MUSIC_BARE_COMMANDS)
 
     async def test_call_drop_rejoins_then_gives_up(self):
         self.st.current = track("Drop", duration=300)
