@@ -443,7 +443,9 @@ async def contest_callbacks(q: CallbackQuery):
         if not can_transition_contest(s[0], "finish"):
             await _safe_callback_answer(q, "هذه المسابقة منتهية بالفعل.", show_alert=True)
             return
-        finished=await _finish_contest(q.bot,session_id)
+        finished=await _finish_contest(
+            q.bot,session_id,getattr(q.message, "message_id", None) if q.message else None
+        )
         await _safe_callback_answer(q, "تم إنهاء المسابقة." if finished else "المسابقة منتهية بالفعل.",show_alert=not finished)
         return
 
@@ -1340,12 +1342,63 @@ async def contest_noise_cleanup(message:Message):
         pass
 
 
-async def _finish_contest(bot,session_id):
+async def _finish_contest(bot,session_id,trigger_message_id=None):
     async with _session_lock(session_id):
-        return await _finish_contest_locked(bot,session_id)
+        return await _finish_contest_locked(bot,session_id,trigger_message_id)
 
 
-async def _finish_contest_locked(bot,session_id):
+async def _contest_answer_counts(session_id: int, draft_id: int) -> tuple[int, int]:
+    row = await one(
+        "SELECT COALESCE(SUM(CASE WHEN a.selected_index=q.correct_index THEN 1 ELSE 0 END),0),"
+        "COALESCE(SUM(CASE WHEN a.selected_index<>q.correct_index THEN 1 ELSE 0 END),0) "
+        "FROM contest_attempts a JOIN contest_questions q "
+        "ON q.draft_id=? AND q.question_no=a.question_no WHERE a.session_id=?",
+        (draft_id, session_id),
+    )
+    return (int(row[0]), int(row[1])) if row else (0, 0)
+
+
+async def _contest_results_text(session_id: int, draft_id: int) -> str:
+    rows=await all_rows(
+        "SELECT user_id,display_name,rank_label,points FROM contest_scores "
+        "WHERE session_id=? AND points>0 ORDER BY points DESC,user_id LIMIT 20",
+        (session_id,),
+    )
+    lines=["🏁 <b>انتهت المسابقة!</b>",""]
+    if rows:
+        winner_id, winner_name, _rank, winner_points = rows[0]
+        lines.append(
+            f'🏆 <b>الفائز:</b> <a href="tg://user?id={winner_id}">{html.escape(winner_name or "لاعب")}</a>'
+            f" — {winner_points} نقطة"
+        )
+        lines += ["", "<b>ترتيب النقاط:</b>"]
+        medals=("🥇","🥈","🥉")
+        for i,(user_id,name,rank_label,points) in enumerate(rows,1):
+            medal = medals[i-1] if i<=3 else f"{i}."
+            linked_name = f'<a href="tg://user?id={user_id}">{html.escape(name or "لاعب")}</a>'
+            lines.append(
+                f"{medal} {linked_name} — {points} نقطة "
+                f"<i>({html.escape(rank_label or 'عضو')})</i>"
+            )
+    else:
+        lines.append("لم تُسجل إجابات صحيحة أو نقاط في هذه المسابقة.")
+    correct, wrong = await _contest_answer_counts(session_id, draft_id)
+    asked = await one(
+        "SELECT COUNT(*) FROM contest_questions WHERE draft_id=? AND sent>0", (draft_id,)
+    )
+    lines += [
+        "",
+        "📊 <b>إحصائيات الإجابات:</b>",
+        f"❓ الأسئلة المطروحة: {asked[0] if asked else 0}",
+        f"✅ إجابات صحيحة: {correct}",
+        f"❌ إجابات خاطئة: {wrong}",
+        "",
+        "يمكن إعداد مسابقة جديدة من أمر «المسابقات».",
+    ]
+    return "\n".join(lines)
+
+
+async def _finish_contest_locked(bot,session_id,trigger_message_id=None):
     s=await one("SELECT chat_id,draft_id,intro_message_id,current_no,status,question_message_id FROM contest_sessions WHERE id=?",(session_id,))
     if not s or not can_transition_contest(s[4], "finish"):
         return False
@@ -1359,30 +1412,9 @@ async def _finish_contest_locked(bot,session_id):
     task=_question_tasks.pop((session_id,s[3]),None)
     if task and not task.done():
         task.cancel()
-    rows=await all_rows(
-        "SELECT user_id,display_name,rank_label,points FROM contest_scores "
-        "WHERE session_id=? AND points>0 ORDER BY points DESC,user_id LIMIT 20",
-        (session_id,),
-    )
-    lines=["🏁 <b>انتهت المسابقة!</b>","", "<b>توب النقاط — الإجابات الصحيحة فقط:</b>"]
-    if rows:
-        medals=("🥇","🥈","🥉")
-        for i,(user_id,name,rank_label,points) in enumerate(rows,1):
-            medal = medals[i-1] if i<=3 else f"{i}."
-            linked_name = f'<a href="tg://user?id={user_id}">{html.escape(name or "لاعب")}</a>'
-            lines.append(
-                f"{medal} {linked_name} — {points} نقطة "
-                f"<i>({html.escape(rank_label or 'عضو')})</i>"
-            )
-    else:
-        lines.append("لم تُسجل إجابات صحيحة أو نقاط في هذه المسابقة.")
-    lines.append("\nيمكن إعداد مسابقة جديدة من أمر «المسابقات».")
-    result_text = "\n".join(lines)
+    result_text = await _contest_results_text(session_id, s[1])
     try:
-        if s[5]:
-            await bot.edit_message_text(s[0],s[5],result_text,reply_markup=None)
-        else:
-            await bot.send_message(s[0],result_text)
+        await bot.send_message(s[0], result_text)
     except TelegramAPIError:
         await execute("UPDATE contest_sessions SET status=?,ended_at=NULL WHERE id=? AND status='finished'", (s[4], session_id))
         if s[4] == "active" and s[3]:
@@ -1392,6 +1424,36 @@ async def _finish_contest_locked(bot,session_id):
                 _schedule_question_timeout(bot, session_id, s[3], draft[0])
         log.exception("Could not publish final contest results for session %s", session_id)
         return False
+    # The last question/result message carries «🚀 إرسال السؤال التالي»: never
+    # leave it usable after the contest ends.
+    if s[5]:
+        open_question = None
+        if s[3]:
+            open_question = await one(
+                "SELECT options_json,correct_index FROM contest_questions "
+                "WHERE draft_id=? AND question_no=? AND sent=1", (s[1], s[3]),
+            )
+        try:
+            if open_question:
+                options = json.loads(open_question[0])
+                await bot.edit_message_text(
+                    text=(f"🛑 <b>انتهت المسابقة قبل حسم السؤال {s[3]}</b>\n"
+                          f"الإجابة الصحيحة: <b>{html.escape(options[open_question[1]])}</b>"),
+                    chat_id=s[0], message_id=s[5], reply_markup=None,
+                )
+            else:
+                await bot.edit_message_reply_markup(chat_id=s[0], message_id=s[5], reply_markup=None)
+        except (TelegramAPIError, IndexError, ValueError, TypeError):
+            try:
+                await bot.delete_message(s[0], s[5])
+            except TelegramAPIError:
+                log.info("Could not clear the last contest message %s", s[5])
+    # «انتهت الأسئلة المحفوظة… ➕ إضافة / 🏆 إنهاء» prompt that triggered the finish.
+    if trigger_message_id and trigger_message_id != s[5]:
+        try:
+            await bot.delete_message(s[0], trigger_message_id)
+        except TelegramAPIError:
+            log.info("Could not delete contest prompt %s", trigger_message_id)
     return True
 
 

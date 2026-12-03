@@ -150,10 +150,13 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
             "VALUES(?,77,'Winner Name','عضو',5)",
             (session.lastrowid,),
         )
-        bot = SimpleNamespace(edit_message_text=AsyncMock())
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(), send_message=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(), delete_message=AsyncMock(),
+        )
 
         self.assertTrue(await _finish_contest_locked(bot, session.lastrowid))
-        text = bot.edit_message_text.await_args.args[2]
+        text = bot.send_message.await_args.args[1]
         self.assertIn('<a href="tg://user?id=77">Winner Name</a>', text)
 
     async def test_live_contest_management_buttons_are_restricted_to_creator(self):
@@ -521,6 +524,51 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
         text = bot.edit_message_text.await_args.kwargs["text"]
         self.assertIn("ولا أحد جاوب صح", text)
         self.assertIn("الإجابة الصحيحة: <b>ب</b>", text)
+
+
+    async def test_finish_posts_winner_ranking_by_name_and_answer_counts_and_clears_next_button(self):
+        draft_id, session_id = await self._live_session(questions=2)
+        # question 1 resolved; question 2 never sent
+        await db.execute("UPDATE contest_questions SET sent=2 WHERE draft_id=? AND question_no=1", (draft_id,))
+        for user_id, name, points in ((77, "سارة", 3), (66, "محمد", 1)):
+            await db.execute(
+                "INSERT INTO contest_scores(session_id,user_id,display_name,rank_label,points) VALUES(?,?,?,?,?)",
+                (session_id, user_id, name, "عضو", points),
+            )
+        # attempts: correct index is 1 → two correct, three wrong
+        for user_id, selected in ((77, 1), (66, 1), (11, 0), (12, 2), (13, 3)):
+            await db.execute(
+                "INSERT INTO contest_attempts(session_id,question_no,user_id,selected_index,created_at) VALUES(?,1,?,?,0)",
+                (session_id, user_id, selected),
+            )
+        bot = SimpleNamespace(
+            send_message=AsyncMock(), edit_message_text=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(), delete_message=AsyncMock(),
+        )
+        self.assertTrue(await contests._finish_contest(bot, session_id, trigger_message_id=555))
+        text = bot.send_message.await_args.args[1]
+        self.assertLess(text.index("الفائز"), text.index("ترتيب النقاط"))
+        self.assertIn("سارة</a> — 3 نقطة", text.split("ترتيب النقاط")[0])
+        self.assertLess(text.index("سارة", text.index("ترتيب")), text.index("محمد"))
+        self.assertNotIn("tg://user?id=77\">77", text)
+        self.assertIn("✅ إجابات صحيحة: 2", text)
+        self.assertIn("❌ إجابات خاطئة: 3", text)
+        self.assertIn("❓ الأسئلة المطروحة: 1", text)
+        # the message with «🚀 إرسال السؤال التالي» loses its buttons, the prompt is deleted
+        bot.edit_message_reply_markup.assert_awaited_once_with(chat_id=-100123, message_id=900, reply_markup=None)
+        bot.delete_message.assert_awaited_once_with(-100123, 555)
+
+    async def test_finish_with_open_question_reveals_answer_instead_of_leaving_buttons(self):
+        _draft_id, session_id = await self._live_session(questions=1)
+        bot = SimpleNamespace(
+            send_message=AsyncMock(), edit_message_text=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(), delete_message=AsyncMock(),
+        )
+        self.assertTrue(await contests._finish_contest(bot, session_id, trigger_message_id=900))
+        kwargs = bot.edit_message_text.await_args.kwargs
+        self.assertIsNone(kwargs["reply_markup"])
+        self.assertIn("الإجابة الصحيحة: <b>ب</b>", kwargs["text"])
+        bot.delete_message.assert_not_awaited()
 
 
 if __name__ == "__main__":
