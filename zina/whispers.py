@@ -37,6 +37,29 @@ _RANDOM_WHISPER_FALLBACKS = (
 )
 _whisper_rate = defaultdict(lambda: deque(maxlen=4))
 _INPUT_STATES = ("awaiting_text", "awaiting_media", "editing_text", "editing_media")
+
+# Message ids in the sender's private chat that reveal a whisper's content
+# (the sender's own input plus the bot's preview). They are removed once the
+# sender confirms sending so the content does not linger in the sender's chat.
+_SENDER_TRAIL: dict[int, list[int]] = {}
+
+
+def _remember_trail(whisper_id: int, *message_ids) -> None:
+    trail = _SENDER_TRAIL.setdefault(whisper_id, [])
+    for message_id in message_ids:
+        if isinstance(message_id, int) and message_id not in trail:
+            trail.append(message_id)
+    del trail[:-20]
+
+
+async def _wipe_sender_trail(bot, sender_id: int, whisper_id: int, *extra_ids) -> None:
+    ids = list(_SENDER_TRAIL.pop(whisper_id, []))
+    ids.extend(i for i in extra_ids if isinstance(i, int) and i not in ids)
+    for message_id in ids:
+        try:
+            await bot.delete_message(sender_id, message_id)
+        except (TelegramAPIError, AttributeError, TypeError):
+            logger.info("Could not remove whisper trail message %s", message_id)
 _WHISPER_FIELDS = (
     "id", "group_id", "group_name", "sender_id", "recipient_id", "sender_name", "sender_username",
     "recipient_name", "recipient_username", "state", "content_type", "text_content",
@@ -274,10 +297,11 @@ async def _send_owner_preview(bot, whisper) -> bool:
             text = whisper["text_content"] or ""
             entities_json = whisper["entities_json"] or "[]"
             heading = f"💌 همسة إلى {html.escape(whisper['recipient_name'])} في المجموعة"
-        await bot.send_message(whisper["sender_id"], heading)
+        head = await bot.send_message(whisper["sender_id"], heading)
         preview = await _send_content(
             bot, whisper["sender_id"], "text", text, None, "", entities_json
         )
+        _remember_trail(whisper["id"], getattr(head, "message_id", None), getattr(preview, "message_id", None))
         keyboard = _owner_keyboard(whisper)
         if keyboard:
             await preview.edit_reply_markup(reply_markup=keyboard)
@@ -301,10 +325,11 @@ async def _send_owner_media_preview(bot, whisper) -> bool:
             caption = whisper["caption"] or ""
             entities_json = whisper["entities_json"] or "[]"
             heading = f"💌 همسة إلى {html.escape(whisper['recipient_name'])} في المجموعة"
-        await bot.send_message(whisper["sender_id"], heading)
+        head = await bot.send_message(whisper["sender_id"], heading)
         preview = await _send_content(
             bot, whisper["sender_id"], kind, "", file_id, caption, entities_json
         )
+        _remember_trail(whisper["id"], getattr(head, "message_id", None), getattr(preview, "message_id", None))
         keyboard = _owner_keyboard(whisper)
         if keyboard:
             await preview.edit_reply_markup(reply_markup=keyboard)
@@ -691,6 +716,7 @@ async def whisper_content_input(message: Message):
         )
     if message.chat.type == "private":
         await _clear_input_session(message.from_user.id, whisper_id)
+        _remember_trail(whisper_id, getattr(message, "message_id", None))
     whisper = await _get_whisper(whisper_id)
     if not await _present_whisper(message.bot, whisper):
         await message.answer("تعذر عرض المعاينة. تأكد من بدء محادثة زينا عبر الزر ثم أعد المحاولة من «همسات».")
@@ -1126,8 +1152,18 @@ async def whisper_callback(query: CallbackQuery):
                         reply_markup=None,
                     )
                 else:
-                    await query.message.edit_reply_markup(
-                        reply_markup=_owner_keyboard({**whisper, "state": "sent"})
+                    # Remove the whisper content (sender input + preview) from
+                    # the sender's chat, leaving a content-free confirmation
+                    # that still offers edit/delete.
+                    await _wipe_sender_trail(
+                        query.bot, whisper["sender_id"], whisper_id,
+                        getattr(query.message, "message_id", None),
+                    )
+                    await query.bot.send_message(
+                        whisper["sender_id"],
+                        f"✅ تم إرسال همستك #{whisper_id} إلى {html.escape(whisper['recipient_name'])}.\n"
+                        "حُذف محتواها من هنا للخصوصية.",
+                        reply_markup=_owner_keyboard({**whisper, "state": "sent"}),
                     )
             except TelegramAPIError:
                 logger.info("Could not update whisper approval message %s", whisper_id)

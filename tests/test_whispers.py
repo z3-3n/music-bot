@@ -182,9 +182,11 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         bot.get_me = AsyncMock(return_value=SimpleNamespace(username="zeena_bot"))
         bot.send_message = AsyncMock(side_effect=[
             SimpleNamespace(message_id=901), SimpleNamespace(message_id=902),
+            SimpleNamespace(message_id=903),
         ])
+        bot.delete_message = AsyncMock()
         await whispers.whisper_callback(query)
-        self.assertEqual(bot.send_message.await_count, 2)
+        self.assertEqual(bot.send_message.await_count, 3)
         self.assertEqual(bot.send_message.await_args_list[0].args[0], 99)
         self.assertEqual(bot.send_message.await_args_list[1].args[0], 22)
         state, notice_id, group_notice_id = await db.one(
@@ -193,6 +195,43 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((state, notice_id, group_notice_id), ("sent", 902, 901))
         query.answer.assert_awaited_once_with("تم إرسال إشعار الهمسة للمستلم.")
+
+    async def test_sending_from_private_preview_wipes_sender_copy_of_whisper(self):
+        whisper_id = await self.make_whisper(state="draft_ready", content="محتوى سري")
+        whispers._SENDER_TRAIL.pop(whisper_id, None)
+        # sender's own input message + heading + preview were tracked earlier
+        whispers._remember_trail(whisper_id, 500, 501, 502)
+        query, bot = self.callback_fixture(whisper_id, user_id=11, chat_id=11, action="send", message_id=502)
+        bot.get_me = AsyncMock(return_value=SimpleNamespace(username="zeena_bot"))
+        bot.send_message = AsyncMock(side_effect=[
+            SimpleNamespace(message_id=901), SimpleNamespace(message_id=902),
+            SimpleNamespace(message_id=903),
+        ])
+        bot.delete_message = AsyncMock()
+        await whispers.whisper_callback(query)
+        deleted = [c.args for c in bot.delete_message.await_args_list]
+        self.assertEqual(deleted, [(11, 500), (11, 501), (11, 502)])
+        confirmation = bot.send_message.await_args_list[2]
+        self.assertEqual(confirmation.args[0], 11)
+        self.assertIn("تم إرسال همستك", confirmation.args[1])
+        self.assertNotIn("محتوى سري", confirmation.args[1])
+        buttons = [b.callback_data for row in confirmation.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertIn(f"wh:edit:{whisper_id}", buttons)
+        self.assertNotIn(whisper_id, whispers._SENDER_TRAIL)
+
+    async def test_private_input_and_preview_are_tracked_for_later_wipe(self):
+        whisper_id = await self.make_whisper(state="awaiting_text")
+        whispers._SENDER_TRAIL.pop(whisper_id, None)
+        await db.execute("UPDATE whispers SET expires_at=? WHERE id=?", (9999999999, whisper_id))
+        await whispers._set_input_session(11, whisper_id)
+        message = self.input_message(text="سر")
+        message.message_id = 444
+        message.bot.send_message = AsyncMock(side_effect=[
+            SimpleNamespace(message_id=445),
+            SimpleNamespace(message_id=446, edit_reply_markup=AsyncMock()),
+        ])
+        await whispers.whisper_content_input(message)
+        self.assertEqual(whispers._SENDER_TRAIL[whisper_id], [444, 445, 446])
 
     async def test_whisper_command_accepts_known_username_and_removes_target_marker_from_text(self):
         from aiogram.types import User
