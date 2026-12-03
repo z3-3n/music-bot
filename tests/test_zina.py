@@ -42,8 +42,10 @@ class ZinaCoreTests(unittest.TestCase):
                 else:
                     self.assertGreater(ROLE_POWER[higher], ROLE_POWER[lower])
 
-    def test_group_exception_bypasses_group_rank_locks(self):
-        self.assertGreater(effective_power(0, "استثناء"), ROLE_POWER["مطور ثانوي"])
+    def test_exemption_is_not_a_rank_and_grants_no_power(self):
+        self.assertNotIn("استثناء", ROLE_POWER)
+        self.assertEqual(effective_power(0, "استثناء"), 0)
+        self.assertEqual(effective_power(300, "استثناء"), 300)
         self.assertEqual(effective_power(300, "مدير"), ROLE_POWER["مدير"])
 
     def test_original_group_creator_can_assign_and_manage_basic_rank(self):
@@ -124,7 +126,7 @@ class ZinaCoreTests(unittest.TestCase):
         self.assertEqual(CLEARABLE_LISTS["الصوتيات"][0], "audios")
         self.assertEqual(CLEARABLE_LISTS["عدد المسح"], ("feature_settings", "feature", "purge_default_count"))
         self.assertEqual(CLEARABLE_LISTS["المالكين الأساسيين"], ("roles", "role", "مالك اساسي"))
-        self.assertEqual(CLEARABLE_LISTS["المستثنين"], ("roles", "role", "استثناء"))
+        self.assertEqual(CLEARABLE_LISTS["المستثنين"], ("exemptions", None, None))
         self.assertEqual(CLEARABLE_LISTS["المنشئين"], ("roles", "role", "منشئ"))
         self.assertEqual(CLEARABLE_LISTS["المطورين"], ("roles", "role", "مطور"))
         self.assertEqual(CLEARABLE_LISTS["المطورين الثانويين"], ("roles", "role", "مطور ثانوي"))

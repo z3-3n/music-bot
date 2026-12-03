@@ -104,6 +104,9 @@ async def role_list(m: Message):
         await m.reply("قوائم الرتب تظهر داخل المجموعة.")
         return
     command_name = (m.text or "").strip().lstrip(".")
+    if command_name == "المستثنين":
+        await _exempt_list(m)
+        return
     names = ROLE_ALIASES[command_name]
     placeholders = ",".join("?" for _ in names)
     rows = await all_rows(
@@ -121,6 +124,22 @@ async def role_list(m: Message):
     if not rows:
         lines.append("لا يوجد أعضاء بهذه الرتبة حالياً.")
     await m.reply("\n".join(lines))
+
+async def _exempt_list(m: Message):
+    rows = await all_rows(
+        "SELECT e.user_id,d.username,d.display_name FROM exemptions AS e "
+        "LEFT JOIN user_group_directory AS d ON d.chat_id=e.chat_id AND d.user_id=e.user_id "
+        "WHERE e.chat_id=? ORDER BY e.created_at",
+        (m.chat.id,),
+    )
+    lines = ["🛡 <b>المستثنين من الحماية</b> (ليست رتبة)"]
+    for index, (user_id, username, display_name) in enumerate(rows, 1):
+        label = display_name or (f"@{username}" if username else f"عضو {user_id}")
+        lines.append(f'{index}. <a href="tg://user?id={user_id}">{html.escape(label)}</a>')
+    if not rows:
+        lines.append("لا يوجد مستثنين حالياً.")
+    await m.reply("\n".join(lines))
+
 
 @router.message(F.text.in_({".رتبتي", "رتبتي", ".صلاحياتي", "صلاحياتي"}))
 async def my_rank(m: Message):

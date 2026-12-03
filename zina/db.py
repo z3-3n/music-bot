@@ -182,6 +182,13 @@ CREATE TABLE IF NOT EXISTS audios(
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(chat_id,name)
 );
+CREATE TABLE IF NOT EXISTS exemptions(
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ granted_by INTEGER,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,user_id)
+);
 CREATE TABLE IF NOT EXISTS special_replies(
  chat_id INTEGER NOT NULL,
  keyword TEXT NOT NULL,
@@ -415,6 +422,21 @@ async def init_db():
             )
             await db.execute("DROP TABLE _global_points_migration")
             await db.execute("INSERT INTO app_migrations(name) VALUES('global_points_v1')")
+        migration = await db.execute(
+            "SELECT 1 FROM app_migrations WHERE name='exemptions_v1'"
+        )
+        if not await migration.fetchone():
+            # «استثناء» used to be stored as a (super-powered) rank. Move it to
+            # the exemptions table so it no longer grants any authority.
+            await db.execute(
+                "INSERT OR IGNORE INTO exemptions(chat_id,user_id) "
+                "SELECT chat_id,user_id FROM roles WHERE role='استثناء'"
+            )
+            await db.execute("DELETE FROM roles WHERE role='استثناء'")
+            await db.execute(
+                "UPDATE command_locks SET min_role='مميز' WHERE min_role='استثناء'"
+            )
+            await db.execute("INSERT INTO app_migrations(name) VALUES('exemptions_v1')")
         await db.execute("DELETE FROM ai_messages WHERE created_at < (strftime('%s','now') - 604800)")
         await db.commit()
 
