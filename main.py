@@ -25,6 +25,8 @@ from aiogram.types import BotCommand
 from zina.ai_memory import cleanup_expired_messages
 from zina.ai_quiz import router as ai_quiz_router
 from zina.bank import router as bank_router
+from zina.banned_words import BannedWordsMiddleware
+from zina.banned_words import router as banned_words_router
 from zina.blur_commands import OutgoingPhotoBlurMiddleware
 from zina.blur_commands import router as blur_router
 from zina.command_locks import CommandLockMiddleware, CommandTextMiddleware
@@ -129,10 +131,14 @@ async def main():
     dp.message.outer_middleware(CommandTextMiddleware())
     # Apply command and content locks before handler filters, including to media.
     dp.message.outer_middleware(CommandLockMiddleware())
+    # «منع + الكلمة»: banned words are deleted (also when edited in) unless exempt.
+    dp.message.outer_middleware(BannedWordsMiddleware())
+    dp.edited_message.outer_middleware(BannedWordsMiddleware())
     dp.include_router(welcome_router)
     dp.include_router(competition_hub_router)
     # Private whisper input must be evaluated before the contest text wizard.
     dp.include_router(whispers_router)
+    dp.include_router(banned_words_router)
     dp.include_router(group_controls_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
