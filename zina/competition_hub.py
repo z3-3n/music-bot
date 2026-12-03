@@ -1243,8 +1243,14 @@ async def _finish_campaign(bot, campaign_id: int, reason: str):
     targets = list(dict.fromkeys(chat_id for chat_id in (campaign["control_chat_id"], campaign["channel_id"]) if chat_id))
     try:
         for target in targets:
-            for chunk in _split_report(final):
-                await bot.send_message(target, chunk)
+            chunks = _split_report(final)
+            for index, chunk in enumerate(chunks):
+                markup = None
+                if index == len(chunks) - 1 and target == campaign["control_chat_id"]:
+                    from zina.contests import purge_drafts_keyboard
+
+                    markup = purge_drafts_keyboard(target)
+                await bot.send_message(target, chunk, reply_markup=markup)
     except TelegramAPIError:
         log.exception("Could not publish final report for campaign %s", campaign_id)
     return True

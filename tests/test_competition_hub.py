@@ -237,6 +237,23 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("✅ أصوات محتسبة: 3", text)
         self.assertIn("❌ أصوات مرفوضة أو مكررة: 2", text)
         self.assertIn("👥 المصوتون: 3", text)
+        markup = bot.send_message.await_args_list[-1].kwargs["reply_markup"]
+        self.assertEqual(markup.inline_keyboard[0][0].callback_data, "ct:purge:-100")
+
+    async def test_purge_drafts_removes_unstarted_vote_campaigns_only(self):
+        from zina import contests
+
+        await contests.init_contests_db()
+        draft = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,status,created_at) VALUES(-100,1,'like','draft',1)"
+        )
+        live = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,status,created_at) VALUES(-100,1,'like','active',1)"
+        )
+        result = await contests.purge_contest_drafts(-100)
+        self.assertEqual(result["votes"], 1)
+        self.assertIsNone(await db.one("SELECT 1 FROM vote_campaigns WHERE id=?", (draft.lastrowid,)))
+        self.assertIsNotNone(await db.one("SELECT 1 FROM vote_campaigns WHERE id=?", (live.lastrowid,)))
 
     async def test_existing_giveaway_tables_are_used_without_replacing_data(self):
         result = await db.execute(

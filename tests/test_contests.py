@@ -571,5 +571,75 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
         bot.delete_message.assert_not_awaited()
 
 
+    async def test_purge_drafts_removes_leftovers_but_keeps_live_contest_and_scores(self):
+        live_draft, live_session = await self._live_session(questions=1)
+        old = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,state) VALUES(-100123,55,'manual','launched')"
+        )
+        await db.execute(
+            "INSERT INTO contest_questions(draft_id,question_no,question,options_json,correct_index,sent) VALUES(?,1,'q','[\"a\",\"b\"]',0,2)",
+            (old.lastrowid,),
+        )
+        finished = await db.execute(
+            "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status,current_no) VALUES(?,-100123,55,'finished',1)",
+            (old.lastrowid,),
+        )
+        await db.execute(
+            "INSERT INTO contest_scores(session_id,user_id,display_name,points) VALUES(?,7,'x',3)", (finished.lastrowid,)
+        )
+        await db.execute(
+            "INSERT INTO contest_attempts(session_id,question_no,user_id,selected_index,created_at) VALUES(?,1,7,0,0)",
+            (finished.lastrowid,),
+        )
+        stale = await self._ai_draft(state="ai_level")
+        await db.execute(
+            "INSERT INTO contest_questions(draft_id,question_no,question,options_json,correct_index) VALUES(?,1,'q','[]',0)",
+            (stale,),
+        )
+        other_chat = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,state) VALUES(-999,55,'manual','ready')"
+        )
+
+        result = await contests.purge_contest_drafts(-100123)
+
+        self.assertEqual(result["drafts"], 1)
+        self.assertEqual(result["finished"], 1)
+        self.assertEqual(result["questions"], 2)
+        self.assertIsNone(await db.one("SELECT 1 FROM contest_drafts WHERE id=?", (stale,)))
+        self.assertIsNotNone(await db.one("SELECT 1 FROM contest_drafts WHERE id=?", (other_chat.lastrowid,)))
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM contest_questions WHERE draft_id=?", (live_draft,)))[0], 1)
+        self.assertEqual((await db.one("SELECT points FROM contest_scores WHERE session_id=?", (finished.lastrowid,)))[0], 3)
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM contest_attempts WHERE session_id=?", (finished.lastrowid,)))[0], 0)
+        self.assertEqual((await db.one("SELECT status FROM contest_sessions WHERE id=?", (live_session,)))[0], "active")
+        self.assertIn("تم مسح", contests.purge_report(result))
+
+    async def test_results_message_has_purge_button_and_button_is_owner_only(self):
+        _draft_id, session_id = await self._live_session(questions=1)
+        bot = SimpleNamespace(
+            send_message=AsyncMock(), edit_message_text=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(), delete_message=AsyncMock(),
+        )
+        await contests._finish_contest(bot, session_id)
+        markup = bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertEqual(markup.inline_keyboard[0][0].callback_data, "ct:purge:-100123")
+
+        stranger = SimpleNamespace(
+            id="p", data="ct:purge:-100123", from_user=SimpleNamespace(id=999), answer=AsyncMock(),
+            message=SimpleNamespace(edit_reply_markup=AsyncMock(), answer=AsyncMock()), bot=SimpleNamespace(),
+        )
+        with patch.object(contests, "power", new=AsyncMock(return_value=0)), \
+             patch.object(contests, "purge_contest_drafts", new=AsyncMock()) as purge:
+            await contests.contest_callbacks(stranger)
+            purge.assert_not_awaited()
+            starter = SimpleNamespace(
+                id="p2", data="ct:purge:-100123", from_user=SimpleNamespace(id=55), answer=AsyncMock(),
+                message=SimpleNamespace(edit_reply_markup=AsyncMock(), answer=AsyncMock()), bot=SimpleNamespace(),
+            )
+            purge.return_value = {"drafts": 0, "finished": 1, "questions": 1, "votes": 0}
+            await contests.contest_callbacks(starter)
+            purge.assert_awaited_once_with(-100123)
+        starter.message.answer.assert_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()

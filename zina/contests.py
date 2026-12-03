@@ -237,6 +237,92 @@ async def _is_contest_starter(session_id: int, user_id: int) -> bool:
     return bool(row and int(row[0]) == user_id)
 
 
+PURGE_DRAFTS_TEXTS = {"مسح المسودات", "مسح مسودات المسابقات", "مسح مسودات المسابقه", "مسح مسودات المسابقة"}
+
+
+def purge_drafts_keyboard(chat_id: int):
+    return _kb([[InlineKeyboardButton(text="🗑 مسح مسودات المسابقات", callback_data=f"ct:purge:{int(chat_id)}")]])
+
+
+async def can_purge_drafts(bot, chat_id: int, user_id: int) -> bool:
+    """Group owner level (مالك اساسي+) or whoever started a contest in this chat."""
+    try:
+        if await power(bot, chat_id, user_id) >= ROLE_POWER["مالك اساسي"]:
+            return True
+    except TelegramAPIError:
+        pass
+    row = await one("SELECT 1 FROM contest_sessions WHERE chat_id=? AND creator_id=? LIMIT 1", (chat_id, user_id))
+    if row:
+        return True
+    try:
+        row = await one(
+            "SELECT 1 FROM vote_campaigns WHERE control_chat_id=? AND creator_id=? LIMIT 1", (chat_id, user_id)
+        )
+    except Exception:  # vote tables are created by competition_hub
+        row = None
+    return bool(row)
+
+
+async def purge_contest_drafts(chat_id: int) -> dict:
+    """Delete everything left over from previous contests in ``chat_id``.
+
+    Live contests (active / paused / awaiting more questions) are never touched;
+    final scores and winners of finished contests are kept for the records.
+    """
+    live = {row[0] for row in await all_rows(
+        "SELECT draft_id FROM contest_sessions WHERE chat_id=? AND status IN ('active','paused','awaiting_more')",
+        (chat_id,),
+    )}
+    unlaunched = [row[0] for row in await all_rows(
+        "SELECT id FROM contest_drafts WHERE chat_id=? AND state<>'launched'", (chat_id,)
+    ) if row[0] not in live]
+    finished = await all_rows(
+        "SELECT id,draft_id FROM contest_sessions WHERE chat_id=? AND status='finished'", (chat_id,)
+    )
+    questions = 0
+    for draft_id in unlaunched:
+        cur = await execute("DELETE FROM contest_questions WHERE draft_id=?", (draft_id,))
+        questions += max(cur.rowcount, 0)
+        await execute("DELETE FROM contest_drafts WHERE id=?", (draft_id,))
+    for session_id, draft_id in finished:
+        if draft_id in live:
+            continue
+        cur = await execute("DELETE FROM contest_questions WHERE draft_id=?", (draft_id,))
+        questions += max(cur.rowcount, 0)
+        await execute("DELETE FROM contest_question_orders WHERE session_id=?", (session_id,))
+        await execute("DELETE FROM contest_attempts WHERE session_id=?", (session_id,))
+        await execute("DELETE FROM contest_delegations WHERE session_id=?", (session_id,))
+    votes = 0
+    try:
+        stale = [row[0] for row in await all_rows(
+            "SELECT id FROM vote_campaigns WHERE control_chat_id=? AND status='draft'", (chat_id,)
+        )]
+        for campaign_id in stale:
+            await execute("DELETE FROM vote_candidates WHERE campaign_id=?", (campaign_id,))
+            await execute("DELETE FROM vote_campaigns WHERE id=? AND status='draft'", (campaign_id,))
+        votes = len(stale)
+        if stale:
+            await execute(
+                "DELETE FROM competition_ui_states WHERE chat_id=? AND state LIKE 'campaign_%'", (chat_id,)
+            )
+    except Exception:
+        log.debug("Vote campaign tables unavailable while purging drafts", exc_info=True)
+    return {"drafts": len(unlaunched), "finished": len(finished), "questions": questions, "votes": votes}
+
+
+def purge_report(result: dict) -> str:
+    if not any(result.values()):
+        return "✅ لا توجد مسودات قديمة؛ كل شيء نظيف."
+    return (
+        "🗑 <b>تم مسح مسودات المسابقات</b>\n"
+        f"مسودات أسئلة غير منشورة: {result['drafts']}\n"
+        f"أسئلة محذوفة: {result['questions']}\n"
+        f"مسابقات منتهية نُظفت: {result['finished']}\n"
+        f"مسودات تصويت: {result['votes']}\n"
+        "النتائج النهائية محفوظة، والمسابقات الجارية لم تُلمس."
+    )
+
+
 async def _can_stop(bot, session_id: int, user_id: int) -> bool:
     """Only the group creator, question author, or a delegate controls a live session."""
     session = await one(
@@ -428,6 +514,26 @@ async def contest_callbacks(q: CallbackQuery):
         else:
             await q.message.answer("إدارة المسابقة:",reply_markup=_draft_keyboard(draft_id,number,bool(d[8])))
         await _safe_callback_answer(q, "تم حفظ الإجابة الصحيحة.")
+        return
+
+    if action == "purge":
+        try:
+            chat_id = int(parts[2])
+        except (IndexError, ValueError):
+            return
+        if not await can_purge_drafts(q.bot, chat_id, user_id):
+            await _safe_callback_answer(q, "مسح المسودات لمالك المجموعة أو من بدأ المسابقة.", show_alert=True)
+            return
+        result = await purge_contest_drafts(chat_id)
+        try:
+            await q.message.edit_reply_markup(reply_markup=None)
+        except (TelegramAPIError, AttributeError):
+            pass
+        try:
+            await q.message.answer(purge_report(result))
+        except (TelegramAPIError, AttributeError):
+            pass
+        await _safe_callback_answer(q, "تم مسح المسودات.")
         return
 
     if action == "finish":
@@ -1334,6 +1440,14 @@ async def disable_contest_cleanup(message:Message):
     await message.reply("تم إيقاف تنظيف المحادثة.")
 
 
+@router.message(F.chat.type.in_({"group", "supergroup"}), F.text.func(lambda t: (t or "").strip().lstrip(".") in PURGE_DRAFTS_TEXTS))
+async def purge_drafts_command(message: Message):
+    if not message.from_user or not await can_purge_drafts(message.bot, message.chat.id, message.from_user.id):
+        await message.reply("مسح مسودات المسابقات لمالك المجموعة أو من بدأ المسابقة.")
+        return
+    await message.reply(purge_report(await purge_contest_drafts(message.chat.id)))
+
+
 @router.message(ContestNoiseFilter())
 async def contest_noise_cleanup(message:Message):
     try:
@@ -1414,7 +1528,7 @@ async def _finish_contest_locked(bot,session_id,trigger_message_id=None):
         task.cancel()
     result_text = await _contest_results_text(session_id, s[1])
     try:
-        await bot.send_message(s[0], result_text)
+        await bot.send_message(s[0], result_text, reply_markup=purge_drafts_keyboard(s[0]))
     except TelegramAPIError:
         await execute("UPDATE contest_sessions SET status=?,ended_at=NULL WHERE id=? AND status='finished'", (s[4], session_id))
         if s[4] == "active" and s[3]:
