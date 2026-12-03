@@ -309,13 +309,17 @@ class CompetitionInputFilter(BaseFilter):
         text = message.text or message.caption or ""
         if text.strip().startswith(("/", ".")):
             return False
-        # Numeric answers in a live question contest belong to the contest
-        # router, not a stale/interrupted competition setup wizard.
+        # Numeric answers belong to the question contest only while one of its
+        # questions is actually open (sent=1). A session that is merely marked
+        # active (between questions or stuck) must not swallow the number the
+        # wizard just asked for, e.g. the votes-per-star multiplier.
         if (
             message.chat.type != "private"
             and re.fullmatch(r"\s*[1-4١٢٣٤]\s*", text)
             and await one(
-                "SELECT 1 FROM contest_sessions WHERE chat_id=? AND status='active' LIMIT 1",
+                "SELECT 1 FROM contest_sessions s JOIN contest_questions q "
+                "ON q.draft_id=s.draft_id AND q.question_no=s.current_no "
+                "WHERE s.chat_id=? AND s.status='active' AND q.sent=1 LIMIT 1",
                 (message.chat.id,),
             )
         ):
