@@ -1161,6 +1161,57 @@ async def _check_end_conditions(bot, campaign_id: int):
             await _finish_campaign(bot, campaign_id, "target")
 
 
+FINISH_REASONS = {"manual": "إنهاء يدوي", "time": "انتهى الوقت", "target": "وصل الجميع للحد المطلوب"}
+
+
+async def _final_summary(campaign_id: int) -> str:
+    """Winner first, then every contestant by name with their votes, then vote counts."""
+    campaign = await _campaign(campaign_id)
+    if not campaign:
+        return ""
+    candidates = await all_rows(
+        "SELECT id,display_name FROM vote_candidates WHERE campaign_id=? AND status<>'pending'",
+        (campaign_id,),
+    )
+    ranked = []
+    for candidate_id, name in candidates:
+        *_, total = await _candidate_tally(campaign, candidate_id)
+        ranked.append((total, candidate_id, name))
+    ranked.sort(key=lambda row: (-row[0], row[1]))
+    if not ranked:
+        return "لم يشارك أي متسابق."
+    lines = []
+    top = ranked[0][0]
+    winners = [row for row in ranked if row[0] == top]
+    if top <= 0:
+        lines.append("🏆 لا يوجد فائز — لم يحصل أي متسابق على أصوات.")
+    elif len(winners) > 1:
+        names = "، ".join(f"<b>{html.escape(row[2])}</b>" for row in winners)
+        lines.append(f"🏆 <b>تعادل على المركز الأول:</b> {names} — {top} صوت")
+    else:
+        lines.append(f"🏆 <b>الفائز:</b> <b>{html.escape(ranked[0][2])}</b> — {top} صوت")
+    lines += ["", "<b>الترتيب بالأسماء:</b>"]
+    medals = ("🥇", "🥈", "🥉")
+    for index, (total, _cid, name) in enumerate(ranked, 1):
+        badge = medals[index - 1] if index <= 3 else f"{index}."
+        lines.append(f"{badge} {html.escape(name)} — {total} صوت")
+    counts = dict(await all_rows(
+        "SELECT CASE WHEN event_type='vote_added' THEN 'ok' "
+        "WHEN event_type='duplicate' OR event_type LIKE 'rejected%' THEN 'bad' ELSE 'other' END k,COUNT(*) "
+        "FROM vote_campaign_events WHERE campaign_id=? GROUP BY k",
+        (campaign_id,),
+    ))
+    voters = await one("SELECT COUNT(DISTINCT user_id) FROM vote_campaign_votes WHERE campaign_id=?", (campaign_id,))
+    lines += [
+        "",
+        "📊 <b>إحصائيات الأصوات:</b>",
+        f"👥 المصوتون: {voters[0] if voters else 0}",
+        f"✅ أصوات محتسبة: {counts.get('ok', 0)}",
+        f"❌ أصوات مرفوضة أو مكررة: {counts.get('bad', 0)}",
+    ]
+    return "\n".join(lines)
+
+
 async def _finish_campaign(bot, campaign_id: int, reason: str):
     now = time.time()
     async with aiosqlite.connect(DB_PATH) as conn:
@@ -1187,7 +1238,8 @@ async def _finish_campaign(bot, campaign_id: int, reason: str):
         await _refresh_candidate_button(bot, campaign, candidate_id)
     await _refresh_control_keyboard(bot, campaign, closed=True)
     report = await _format_report(campaign_id)
-    final = f"🏁 انتهت المسابقة ({html.escape(reason)}).\n\n{report}"
+    summary = await _final_summary(campaign_id)
+    final = f"🏁 <b>انتهت المسابقة #{campaign_id}</b> ({FINISH_REASONS.get(reason, html.escape(reason))}).\n\n{summary}\n\n{report}"
     targets = list(dict.fromkeys(chat_id for chat_id in (campaign["control_chat_id"], campaign["channel_id"]) if chat_id))
     try:
         for target in targets:

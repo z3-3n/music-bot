@@ -209,6 +209,35 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("المتصدر", report)
         self.assertNotIn("|", report)
 
+    async def test_final_message_puts_winner_first_then_names_then_vote_counts(self):
+        campaign = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,status,stars_choice,votes_per_star,premium_choice,duration_mode,created_at) "
+            "VALUES(-100,1,'deserves','active',0,1,0,'manual',1)"
+        )
+        cid = campaign.lastrowid
+        low = await db.execute("INSERT INTO vote_candidates(campaign_id,display_name,created_at) VALUES(?,?,1)", (cid, "خالد"))
+        high = await db.execute("INSERT INTO vote_candidates(campaign_id,display_name,created_at) VALUES(?,?,1)", (cid, "نورة"))
+        for voter, cand in ((10, high.lastrowid), (11, high.lastrowid), (12, low.lastrowid)):
+            await db.execute(
+                "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,is_premium,weight,created_at) VALUES(?,?,?,'deserves',0,1,1)",
+                (cid, cand, voter),
+            )
+            await hub._log_event(cid, cand, voter, "vote_added", "deserves", 1)
+        await hub._log_event(cid, low.lastrowid, 10, "duplicate", "deserves", 0)
+        await hub._log_event(cid, low.lastrowid, 13, "rejected_membership", "deserves", 0)
+        bot = SimpleNamespace(edit_message_reply_markup=AsyncMock(), send_message=AsyncMock())
+        await hub._finish_campaign(bot, cid, "manual")
+        text = bot.send_message.await_args_list[0].args[1]
+        self.assertIn("إنهاء يدوي", text)
+        self.assertNotIn("(manual)", text)
+        self.assertLess(text.index("الفائز:"), text.index("الترتيب بالأسماء"))
+        self.assertIn("<b>نورة</b> — 2 صوت", text)
+        section = text[text.index("الترتيب بالأسماء"):]
+        self.assertLess(section.index("نورة"), section.index("خالد"))
+        self.assertIn("✅ أصوات محتسبة: 3", text)
+        self.assertIn("❌ أصوات مرفوضة أو مكررة: 2", text)
+        self.assertIn("👥 المصوتون: 3", text)
+
     async def test_existing_giveaway_tables_are_used_without_replacing_data(self):
         result = await db.execute(
             "INSERT INTO giveaways(chat_id,created_by,prize,winners_count,ends_at) VALUES(-100,1,'جائزة',1,9999999999)"
