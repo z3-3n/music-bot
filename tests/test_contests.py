@@ -416,7 +416,7 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
         )
         await contests.contest_callbacks(query)
         self.assertEqual(await db.one("SELECT state FROM contest_drafts WHERE id=?", (draft_id,)), ("ai_count_input",))
-        self.assertIn("أرسل عدد الأسئلة", query.message.edit_text.await_args.args[0])
+        self.assertIn("من 1 إلى 100", query.message.edit_text.await_args.args[0])
 
         def private(text):
             return SimpleNamespace(
@@ -424,14 +424,14 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
                 text=text, bot=SimpleNamespace(), answer=AsyncMock(),
             )
 
-        bad = private("100")
+        bad = private("101")
         self.assertEqual((await contests._private_draft(55))[5], "ai_count_input")
         await contests.private_contest_wizard(bad)
         self.assertIn("من 1 إلى", bad.answer.await_args.args[0])
-        good = private("٢٣")
+        good = private("١٠٠")
         await contests.private_contest_wizard(good)
         state, pending = await db.one("SELECT state,pending_json FROM contest_drafts WHERE id=?", (draft_id,))
-        self.assertEqual((state, json.loads(pending)["count"]), ("ai_answer_mode", 23))
+        self.assertEqual((state, json.loads(pending)["count"]), ("ai_answer_mode", 100))
 
     async def test_large_ai_counts_are_generated_in_batches(self):
         draft_id = await self._ai_draft(state="ai_generate")
