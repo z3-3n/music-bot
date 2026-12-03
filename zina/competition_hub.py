@@ -24,7 +24,7 @@ from aiogram.types import (
     MessageReactionCountUpdated,
 )
 
-from zina import roulette_refs
+from zina import roulette_refs, vote_refs
 from zina.config import DB_PATH
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
@@ -281,6 +281,10 @@ def _candidate_control_keyboard(campaign_id: int):
         [InlineKeyboardButton(text="➕ إضافة متسابق", callback_data=f"comp:add_candidate:{campaign_id}")],
         [InlineKeyboardButton(text="⏸ إيقاف مؤقت", callback_data=f"comp:pause:{campaign_id}")],
         [InlineKeyboardButton(text="📊 الإحصائيات", callback_data=f"comp:report:{campaign_id}")],
+        [
+            InlineKeyboardButton(text="🎡 روابط الروليت", callback_data=f"comp:rlinks:{campaign_id}"),
+            InlineKeyboardButton(text="🎡 إحصائيات الروليت", callback_data=f"comp:rstats:{campaign_id}"),
+        ],
         [InlineKeyboardButton(text="🏁 إنهاء المسابقة", callback_data=f"comp:finish:{campaign_id}")],
     ])
 
@@ -443,6 +447,7 @@ async def init_competition_db():
     await execute("CREATE INDEX IF NOT EXISTS idx_vote_pending_user ON vote_pending_starts(user_id)")
     await execute("CREATE TABLE IF NOT EXISTS bot_starters(user_id INTEGER PRIMARY KEY, started_at REAL NOT NULL)")
     await roulette_refs.init_roulette_db()
+    await vote_refs.init_vote_refs_db()
     await execute("""CREATE TABLE IF NOT EXISTS competition_ui_states(
         user_id INTEGER NOT NULL,
         chat_id INTEGER NOT NULL,
@@ -615,6 +620,42 @@ async def vote_entry(message: Message):
     await message.answer("🗳 <b>التصويت</b>\nاختر طريقة التصويت:", reply_markup=_vote_type_keyboard(message.from_user.id))
 
 
+ROULETTE_LINKS_TEXTS = {"روابط الروليت", "روابط المتسابقين", "روابط روليت المتسابقين"}
+ROULETTE_STATS_TEXTS = {"احصائيات الروليت", "إحصائيات الروليت", "عداد روليت المتسابقين", "نتائج روليت المتسابقين"}
+
+
+@router.message(
+    F.chat.type.in_({"group", "supergroup"}),
+    F.text.func(lambda t: (t or "").strip().lstrip(".") in ROULETTE_LINKS_TEXTS | ROULETTE_STATS_TEXTS),
+)
+async def contestant_roulette_command(message: Message):
+    if not message.from_user:
+        return
+    row = await one(
+        "SELECT id FROM vote_campaigns WHERE control_chat_id=? AND status IN ('active','paused','ended') "
+        "ORDER BY CASE WHEN status='ended' THEN 1 ELSE 0 END, id DESC LIMIT 1",
+        (message.chat.id,),
+    )
+    if not row:
+        await message.reply("ما فيه مسابقة تصويت في هذي المجموعة.")
+        return
+    campaign = await _campaign(row[0])
+    if not await _authorized(message.bot, campaign, message.from_user.id):
+        await message.reply("هذا الأمر لصاحب المسابقة أو المخولين فقط.")
+        return
+    text = (message.text or "").strip().lstrip(".")
+    if text in ROULETTE_STATS_TEXTS:
+        for chunk in _split_report(vote_refs.stats_text(campaign["id"], await vote_refs.stats(campaign["id"]))):
+            await message.reply(chunk)
+        return
+    if campaign["status"] == "ended":
+        await message.reply("آخر مسابقة منتهية؛ الروابط للمسابقات الجارية فقط.")
+        return
+    username = (await message.bot.get_me()).username
+    for chunk in _split_report(vote_refs.links_text(campaign["id"], username, await vote_refs.candidate_links(campaign["id"]))):
+        await message.reply(chunk, disable_web_page_preview=True)
+
+
 @router.callback_query(F.data.startswith("comp:"))
 async def competition_callbacks(query: CallbackQuery):
     parts = (query.data or "").split(":")
@@ -691,7 +732,7 @@ async def competition_callbacks(query: CallbackQuery):
         "settings", "type", "stars", "premium", "premium_set", "duration", "duration_set",
         "home_campaign", "ad", "start", "add_candidate", "publish_candidate", "pause", "resume",
         "target", "target_set", "target_linked",
-        "finish", "report", "candidate_report", "draw",
+        "finish", "report", "candidate_report", "draw", "rlinks", "rstats",
     }:
         await _campaign_action(query, parts)
         return
@@ -879,6 +920,13 @@ async def _campaign_action(query: CallbackQuery, parts: list[str]):
     elif action == "report":
         await query.answer()
         for chunk in _split_report(await _format_report(campaign_id)):
+            await query.message.answer(chunk)
+    elif action == "rlinks":
+        await _send_roulette_links(query, campaign)
+    elif action == "rstats":
+        await query.answer()
+        text = vote_refs.stats_text(campaign_id, await vote_refs.stats(campaign_id))
+        for chunk in _split_report(text):
             await query.message.answer(chunk)
     elif action == "finish":
         if campaign["status"] not in {"active", "paused"}:
@@ -1563,6 +1611,11 @@ async def competition_private_start(message: Message):
     await remember_bot_starter(message.from_user.id)
     lines = await count_pending_start_votes(message.bot, message.from_user)
     payload = _start_payload(message.text)
+    if payload.startswith(vote_refs.PREFIX):
+        await _contestant_roulette_start(message, payload, is_new)
+        if lines:
+            await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+        return
     if payload.startswith(roulette_refs.JOIN_PREFIX):
         await roulette_refs.handle_join_start(message, payload)
         return
@@ -1578,6 +1631,95 @@ async def competition_private_start(message: Message):
             await message.answer("ما عندك أصوات معلقة؛ إذا صوّتت من قبل فصوتك محسوب ✅")
         return
     raise SkipHandler
+
+
+async def _post_url(bot, chat_id: int | None, message_id: int | None) -> str | None:
+    """رابط منشور المتسابق (قناة/مجموعة عامة أو خاصة)."""
+    if not chat_id or not message_id:
+        return None
+    try:
+        chat = await bot.get_chat(chat_id)
+        username = getattr(chat, "username", None)
+        if username:
+            return f"https://t.me/{username}/{message_id}"
+    except TelegramAPIError:
+        pass
+    raw = str(chat_id)
+    if raw.startswith("-100"):
+        return f"https://t.me/c/{raw[4:]}/{message_id}"
+    return None
+
+
+async def _candidate_post_url(bot, campaign, candidate_id: int) -> str | None:
+    row = await one("SELECT channel_message_id,group_message_id FROM vote_candidates WHERE id=?", (candidate_id,))
+    if not row:
+        return None
+    chats = _post_chats(campaign)
+    url = await _post_url(bot, chats[0], row[0])
+    if not url and row[1] and len(chats) > 1:
+        url = await _post_url(bot, chats[1], row[1])
+    return url
+
+
+async def _send_roulette_links(query: CallbackQuery, campaign):
+    """يرسل رابط كل متسابق (للروليت الخارجي) لصاحب الأمر في الخاص، وإلا هنا."""
+    if campaign["status"] not in {"active", "paused"}:
+        await query.answer("الروابط للمسابقات الجارية فقط.", show_alert=True)
+        return
+    try:
+        username = (await query.bot.get_me()).username
+    except TelegramAPIError:
+        username = None
+    if not username:
+        await query.answer("تعذر جلب معرف البوت، جرب بعد شوي.", show_alert=True)
+        return
+    text = vote_refs.links_text(campaign["id"], username, await vote_refs.candidate_links(campaign["id"]))
+    try:
+        for chunk in _split_report(text):
+            await query.bot.send_message(query.from_user.id, chunk, disable_web_page_preview=True)
+        await query.answer("أرسلت لك الروابط في الخاص ✅")
+    except TelegramAPIError:
+        await query.answer()
+        for chunk in _split_report(text):
+            await query.message.answer(chunk, disable_web_page_preview=True)
+
+
+async def _contestant_roulette_start(message: Message, payload: str, is_new: bool):
+    """``/start cv_<code>`` — شخص جاي من زر «صوّت لفلان» في بوت الروليت."""
+    found = await vote_refs.resolve(payload)
+    if not found:
+        await message.answer("رابط المتسابق غير صالح.")
+        return
+    campaign_id, candidate_id, name, candidate_status = found
+    campaign = await _campaign(campaign_id)
+    if not campaign or campaign["status"] != "active":
+        await message.answer(f"مسابقة <b>{html.escape(name)}</b> انتهت أو متوقفة، ما ينحسب الدخول الحين.")
+        return
+    counted = await vote_refs.record_visit(campaign_id, candidate_id, message.from_user, is_new)
+    if counted:
+        await _log_event(campaign_id, candidate_id, message.from_user.id, "roulette_visit", "roulette", 0)
+    already = await one(
+        "SELECT 1 FROM vote_campaign_votes WHERE campaign_id=? AND candidate_id=? AND user_id=?",
+        (campaign_id, candidate_id, message.from_user.id),
+    )
+    rows = []
+    if campaign["vote_mode"] == "like" and candidate_status == "active" and not already:
+        rows.append([InlineKeyboardButton(
+            text=f"❤️ صوّت لـ {name}"[:60], callback_data=f"comp:like_vote:{campaign_id}:{candidate_id}",
+        )])
+    url = await _candidate_post_url(message.bot, campaign, candidate_id)
+    if url:
+        rows.append([InlineKeyboardButton(text="📢 افتح منشور المتسابق", url=url)])
+    head = f"🎡 أهلاً فيك! دخولك من الروليت {'انحسب' if counted else 'محسوب من قبل'} لـ <b>{html.escape(name)}</b> ✅"
+    if already:
+        how = "وصوتك له مسجل من قبل 🗳"
+    elif candidate_status != "active":
+        how = "المتسابق وصل للحد أو مقفول، ما يستقبل أصوات جديدة."
+    elif campaign["vote_mode"] == "like":
+        how = "للتصويت: اشترك بالقناة ومجموعة المناقشة، وبعدها اضغط ❤️ تحت أو على منشوره."
+    else:
+        how = "للتصويت: اشترك بالقناة ومجموعة المناقشة، وافتح منشوره وعلّق بأي كلمة موافقة (يستحق، ايوه، نعم، اكيد…)."
+    await message.answer(f"{head}\n{how}", reply_markup=_kb(rows) if rows else None)
 
 
 async def _format_report(campaign_id: int) -> str:
@@ -1713,6 +1855,11 @@ async def _final_summary(campaign_id: int) -> str:
         f"✅ أصوات محتسبة: {counts.get('ok', 0)}",
         f"❌ أصوات مرفوضة أو مكررة: {counts.get('bad', 0)}",
     ]
+    roulette = [row for row in await vote_refs.stats(campaign_id) if row["visits"]]
+    if roulette:
+        lines += ["", "🎡 <b>من الروليت:</b>"]
+        for row in roulette:
+            lines.append(f"• {html.escape(row['name'])}: دخل {row['visits']}، صوّت {row['voted']}")
     return "\n".join(lines)
 
 
