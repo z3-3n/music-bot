@@ -1,0 +1,184 @@
+import asyncio
+import logging
+import os
+from pathlib import Path
+
+from dotenv import dotenv_values, load_dotenv
+
+
+def load_runtime_environment(env_file: Path) -> None:
+    """Load project environment settings without allowing a blank host token to mask .env."""
+    load_dotenv(dotenv_path=env_file, override=False)
+    if not os.getenv("BOT_TOKEN", "").strip():
+        file_token = dotenv_values(dotenv_path=env_file).get("BOT_TOKEN")
+        if file_token and file_token.strip():
+            os.environ["BOT_TOKEN"] = file_token.strip()
+
+
+load_runtime_environment(Path(__file__).resolve().parent / ".env")
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramNetworkError
+from aiogram.types import BotCommand
+
+from zina.ai_memory import cleanup_expired_messages
+from zina.ai_quiz import router as ai_quiz_router
+from zina.bank import router as bank_router
+from zina.blur_commands import OutgoingPhotoBlurMiddleware
+from zina.blur_commands import router as blur_router
+from zina.command_locks import CommandLockMiddleware, CommandTextMiddleware
+from zina.community import giveaway_worker
+from zina.community import router as community_router
+from zina.competition_hub import competition_worker, init_competition_db
+from zina.competition_hub import router as competition_hub_router
+from zina.config import BOT_TOKEN
+from zina.contests import init_contests_db, restore_contest_timers
+from zina.contests import router as contests_router
+from zina.db import init_db
+from zina.developer_alerts import router as developer_alerts_router
+from zina.developers import router as developers_router
+from zina.extra import router as extra_router
+from zina.gender import router as gender_router
+from zina.games import router as games_router
+from zina.group_controls import router as group_controls_router
+from zina.handlers import router as core_router
+from zina.handlers import welcome_router
+from zina.media_commands import router as media_router
+from zina.member_replies import router as member_replies_router
+from zina.music import router as music_router
+from zina.music import start_music, stop_music
+from zina.owner_commands import router as owner_router
+from zina.polls import router as polls_router
+from zina.profile_commands import router as profile_router
+from zina.rank_commands import router as rank_router
+from zina.whispers import router as whispers_router
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+logger = logging.getLogger(__name__)
+
+
+async def ai_memory_cleanup_worker():
+    while True:
+        try:
+            await cleanup_expired_messages()
+        except Exception:
+            logger.exception("AI memory cleanup failed")
+        await asyncio.sleep(6 * 60 * 60)
+
+
+POLLING_RETRY_DELAY_SECONDS = 2
+POLLING_RETRY_MAX_DELAY_SECONDS = 30
+
+
+async def _run_polling_with_retry(dp, bot):
+    """Keep the process alive when DNS/network errors prevent polling from starting."""
+    delay = POLLING_RETRY_DELAY_SECONDS
+    while True:
+        try:
+            await dp.start_polling(
+                bot,
+                allowed_updates=dp.resolve_used_update_types(),
+                close_bot_session=False,
+            )
+            return
+        except TelegramNetworkError as error:
+            logger.warning(
+                "Telegram polling could not connect; retrying in %s seconds: %s",
+                delay,
+                error,
+            )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, POLLING_RETRY_MAX_DELAY_SECONDS)
+
+
+async def _set_bot_commands(bot):
+    """Best-effort command-menu sync; temporary Telegram DNS outages must not stop polling."""
+    try:
+        await bot.set_my_commands([
+            BotCommand(command="start", description="تشغيل زينا"),
+            BotCommand(command="help", description="قائمة أوامر زينا"),
+            BotCommand(command="commands", description="دليل أوامر زينا"),
+            BotCommand(command="panel", description="لوحة التحكم"),
+            BotCommand(command="stats", description="إحصائيات المجموعة"),
+            BotCommand(command="id", description="معرفة الآيدي"),
+            BotCommand(command="shortcuts", description="الاختصارات"),
+            BotCommand(command="dev", description="لوحة المطورين (للفريق فقط)"),
+            BotCommand(command="contests", description="المسابقات"),
+        ])
+    except TelegramNetworkError as error:
+        logger.warning(
+            "Could not sync Telegram's command menu because the network is unavailable; "
+            "continuing startup and letting polling retry: %s",
+            error,
+        )
+
+
+async def main():
+    if not BOT_TOKEN:
+        raise RuntimeError(
+            "BOT_TOKEN فارغ أو غير متاح. اضبطه في متغيرات التشغيل أو في ملف .env بجانب main.py."
+        )
+    await init_db()
+    await init_contests_db()
+    await init_competition_db()
+    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(OutgoingPhotoBlurMiddleware())
+    await restore_contest_timers(bot)
+    dp = Dispatcher()
+    dp.message.outer_middleware(CommandTextMiddleware())
+    # Apply command and content locks before handler filters, including to media.
+    dp.message.outer_middleware(CommandLockMiddleware())
+    dp.include_router(welcome_router)
+    dp.include_router(competition_hub_router)
+    # Private whisper input must be evaluated before the contest text wizard.
+    dp.include_router(whispers_router)
+    dp.include_router(group_controls_router)
+    dp.include_router(contests_router)
+    dp.include_router(member_replies_router)
+    dp.include_router(developers_router)
+    dp.include_router(developer_alerts_router)
+    dp.include_router(rank_router)
+    dp.include_router(media_router)
+    dp.include_router(owner_router)
+    dp.include_router(bank_router)
+    dp.include_router(games_router)
+    dp.include_router(ai_quiz_router)
+    dp.include_router(polls_router)
+    dp.include_router(community_router)
+    # «انا ولد/انا بنت» قبل الذكاء العام عشان «زينا انا بنت» ما تروح للذكاء.
+    dp.include_router(gender_router)
+    dp.include_router(extra_router)
+    dp.include_router(profile_router)
+    dp.include_router(blur_router)
+    # الموسيقى قبل الراوتر العام (core) لأن فيه معالج نصوص عام.
+    dp.include_router(music_router)
+    dp.include_router(core_router)
+    asyncio.create_task(giveaway_worker(bot))
+    asyncio.create_task(competition_worker(bot))
+    asyncio.create_task(ai_memory_cleanup_worker())
+    command_sync_task = asyncio.create_task(
+        _set_bot_commands(bot), name="telegram-command-sync"
+    )
+    # حساب مساعد الموسيقى يشتغل بالخلفية: لو فشل أو ناقص، زينا يكمل عادي بدون موسيقى.
+    music_task = asyncio.create_task(start_music(bot), name="music-assistant")
+    logger.info("ZEENA is starting")
+    from zina import ai_pool
+
+    logger.info("🤖 الذكاء: %s", ai_pool.POOL.describe() if ai_pool.POOL.configured else "متوقف (ما فيه GROQ_API_KEY)")
+    try:
+        await _run_polling_with_retry(dp, bot)
+    finally:
+        command_sync_task.cancel()
+        await asyncio.gather(command_sync_task, return_exceptions=True)
+        music_task.cancel()
+        await asyncio.gather(music_task, return_exceptions=True)
+        try:
+            await stop_music()
+        except Exception:  # noqa: BLE001
+            logger.exception("music shutdown failed")
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -5,7 +5,8 @@ cookies.txt
 *.session-journal
 sessions/
 
-# ملفات التشغيل
+# بيانات التشغيل
+*.sqlite3
 downloads/
 warnings.json
 *.tmp
@@ -13,6 +14,6 @@ warnings.json
 
 # بايثون
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
 venv/

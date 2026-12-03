@@ -1,0 +1,305 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from aiogram.types import (
+    Chat,
+    MessageReactionCountUpdated,
+    ReactionCount,
+    ReactionTypePaid,
+)
+
+from zina import competition_hub as hub
+from zina import db
+
+
+class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = str(Path(self.temp.name) / "competition.sqlite3")
+        self.db_patch = patch.object(db, "DB_PATH", self.path)
+        self.hub_patch = patch.object(hub, "DB_PATH", self.path)
+        self.db_patch.start()
+        self.hub_patch.start()
+        await db.init_db()
+        await hub.init_competition_db()
+
+    async def asyncTearDown(self):
+        self.db_patch.stop()
+        self.hub_patch.stop()
+        self.temp.cleanup()
+
+    async def test_numeric_answer_bypasses_interrupted_competition_wizard_state(self):
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=55, is_bot=False),
+            chat=SimpleNamespace(id=-100123, type="supergroup"),
+            text="2",
+        )
+        with (
+            patch.object(hub, "one", new=AsyncMock(return_value=(1,))),
+            patch.object(hub, "_get_state", new=AsyncMock(return_value=("campaign_ad", {}))) as get_state,
+        ):
+            matched = await hub.CompetitionInputFilter()(message)
+        self.assertFalse(matched)
+        get_state.assert_not_awaited()
+
+    def test_hub_has_real_section_callbacks(self):
+        keyboard = hub.main_keyboard(55)
+        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        self.assertEqual(callbacks, ["comp:owner:55:section:votes", "comp:owner:55:section:questions", "comp:owner:55:section:draw"])
+
+    async def test_competition_entry_buttons_reject_non_author_even_if_manager(self):
+        query = SimpleNamespace(
+            data="comp:owner:55:section:votes",
+            from_user=SimpleNamespace(id=99),
+            answer=AsyncMock(),
+            message=SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup")),
+        )
+        await hub.competition_callbacks(query)
+        query.answer.assert_awaited_once_with(
+            "هذه الأزرار تخص صاحب الأمر الذي فتح القائمة.", show_alert=True
+        )
+
+    def test_competition_setup_links_embed_the_command_author(self):
+        buttons = hub._question_keyboard("zeena_bot", -100123, 55).inline_keyboard
+        self.assertIn("contest_manual_-100123_55", buttons[0][0].url)
+        self.assertIn("contest_ai_-100123_55", buttons[1][0].url)
+
+    async def test_campaign_management_controls_belong_only_to_the_creator(self):
+        campaign = {"creator_id": 55, "control_chat_id": -100, "channel_id": -200}
+        bot = SimpleNamespace(get_chat_member=AsyncMock())
+        self.assertTrue(await hub._authorized(bot, campaign, 55))
+        self.assertFalse(await hub._authorized(bot, campaign, 99))
+        bot.get_chat_member.assert_not_awaited()
+
+    def test_deserving_phrase_matches_inside_arabic_sentence_with_diacritics(self):
+        self.assertTrue(hub.contains_deserving_phrase("أعتقد أنه يَسْتَحِق الفوز فعلًا"))
+        self.assertTrue(hub.contains_deserving_phrase("هي تستحق الجائزة"))
+        self.assertFalse(hub.contains_deserving_phrase("استحقاق الجائزة مهم"))
+        self.assertFalse(hub.contains_deserving_phrase("يستحقون"))
+
+    def test_vote_weight_counts_premium_and_stars_without_claiming_star_identity(self):
+        self.assertEqual(hub.calculate_candidate_total(3, 2, 4, True, True, 5), 27)
+        self.assertEqual(hub.calculate_candidate_total(3, 2, 4, False, False, 5), 5)
+
+    def test_long_report_is_split_without_dropping_statistics(self):
+        text = "\n\n".join(f"متسابق {index} بيانات مفصلة" for index in range(100))
+        chunks = hub._split_report(text, limit=180)
+        self.assertTrue(all(len(chunk) <= 180 for chunk in chunks))
+        self.assertEqual("\n\n".join(chunks), text)
+
+    def test_membership_status_understands_restricted_and_left_members(self):
+        self.assertTrue(hub.is_member_status("member"))
+        self.assertTrue(hub.is_member_status("restricted", True))
+        self.assertFalse(hub.is_member_status("restricted", False))
+        self.assertFalse(hub.is_member_status("left"))
+        self.assertFalse(hub.is_member_status("kicked"))
+
+    async def test_durable_schema_enforces_one_like_choice_per_voter_but_allows_deserves_per_candidate(self):
+        campaign = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,created_at,status) VALUES(-100,1,'like',1,'active')"
+        )
+        campaign_id = campaign.lastrowid
+        first = await db.execute("INSERT INTO vote_candidates(campaign_id,display_name,created_at) VALUES(?,?,1)", (campaign_id, "أ"))
+        second = await db.execute("INSERT INTO vote_candidates(campaign_id,display_name,created_at) VALUES(?,?,1)", (campaign_id, "ب"))
+        await db.execute(
+            "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,created_at) VALUES(?,?,10,'like',1)",
+            (campaign_id, first.lastrowid),
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            await db.execute(
+                "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,created_at) VALUES(?,?,10,'like',1)",
+                (campaign_id, second.lastrowid),
+            )
+        await db.execute("DELETE FROM vote_campaign_votes WHERE campaign_id=?", (campaign_id,))
+        await db.execute("UPDATE vote_campaigns SET vote_mode='deserves' WHERE id=?", (campaign_id,))
+        await db.execute(
+            "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,created_at) VALUES(?,?,10,'deserves',1)",
+            (campaign_id, first.lastrowid),
+        )
+        await db.execute(
+            "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,created_at) VALUES(?,?,10,'deserves',1)",
+            (campaign_id, second.lastrowid),
+        )
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM vote_campaign_votes WHERE campaign_id=?", (campaign_id,)))[0], 2)
+
+    async def test_like_vote_is_durable_and_can_be_retracted_without_duplicate_counting(self):
+        campaign = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,status,stars_choice,premium_choice,duration_mode,created_at) "
+            "VALUES(-100,1,'like','active',0,0,'manual',1)"
+        )
+        candidate = await db.execute(
+            "INSERT INTO vote_candidates(campaign_id,display_name,channel_message_id,created_at) VALUES(?,?,77,1)",
+            (campaign.lastrowid, "المتسابق"),
+        )
+        bot = SimpleNamespace(edit_message_reply_markup=AsyncMock())
+        query = SimpleNamespace(
+            bot=bot,
+            from_user=SimpleNamespace(id=42, is_premium=False),
+            answer=AsyncMock(),
+        )
+        await hub._record_like_vote(query, campaign.lastrowid, candidate.lastrowid)
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM vote_campaign_votes WHERE campaign_id=?", (campaign.lastrowid,)))[0], 1)
+        await hub._record_like_vote(query, campaign.lastrowid, candidate.lastrowid)
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM vote_campaign_votes WHERE campaign_id=?", (campaign.lastrowid,)))[0], 0)
+        self.assertEqual(
+            dict(await db.all_rows("SELECT event_type,COUNT(*) FROM vote_campaign_events WHERE campaign_id=? GROUP BY event_type", (campaign.lastrowid,))),
+            {"vote_added": 1, "vote_retracted": 1},
+        )
+        self.assertEqual(query.answer.await_count, 2)
+
+    async def test_native_paid_reaction_update_records_latest_telegram_counter(self):
+        campaign = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,channel_id,creator_id,vote_mode,status,stars_choice,votes_per_star,premium_choice,duration_mode,created_at) "
+            "VALUES(-100,-100100,1,'like','active',1,3,0,'manual',1)"
+        )
+        candidate = await db.execute(
+            "INSERT INTO vote_candidates(campaign_id,display_name,channel_message_id,created_at) VALUES(?,?,55,1)",
+            (campaign.lastrowid, "المرشح"),
+        )
+        update = MessageReactionCountUpdated(
+            chat=Chat(id=-100100, type="channel"), message_id=55, date=10,
+            reactions=[ReactionCount(type=ReactionTypePaid(), total_count=7)],
+        )
+        await hub.record_paid_star_aggregate(update)
+        self.assertEqual((await db.one("SELECT stars_count FROM vote_candidate_stars WHERE candidate_id=?", (candidate.lastrowid,)))[0], 7)
+
+    async def test_native_star_counter_is_frozen_and_multiplier_applied_at_end(self):
+        campaign = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,status,stars_choice,votes_per_star,premium_choice,duration_mode,created_at) "
+            "VALUES(-100,1,'like','active',1,4,0,'manual',1)"
+        )
+        candidate = await db.execute(
+            "INSERT INTO vote_candidates(campaign_id,display_name,channel_message_id,created_at) VALUES(?,?,77,1)",
+            (campaign.lastrowid, "المرشح"),
+        )
+        await db.execute("INSERT INTO vote_candidate_stars(candidate_id,stars_count,updated_at) VALUES(?,?,1)", (candidate.lastrowid, 3))
+        active_campaign = await hub._campaign(campaign.lastrowid)
+        _, _, count, _, live_score = await hub._candidate_tally(active_campaign, candidate.lastrowid)
+        self.assertEqual((count, live_score), (3, 0))
+
+        bot = SimpleNamespace(edit_message_reply_markup=AsyncMock(), send_message=AsyncMock())
+        await hub._finish_campaign(bot, campaign.lastrowid, "manual")
+        self.assertEqual((await db.one("SELECT final_count FROM vote_candidate_stars WHERE candidate_id=?", (candidate.lastrowid,)))[0], 3)
+        final_text = bot.send_message.await_args_list[0].args[1]
+        self.assertIn("3 × 4 = 12 صوتاً", final_text)
+        self.assertIn("الإجمالي النهائي: 12", final_text)
+
+    async def test_final_report_orders_native_stars_and_like_scores(self):
+        campaign = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,status,stars_choice,votes_per_star,premium_choice,duration_mode,created_at) "
+            "VALUES(-100,1,'like','active',1,4,0,'manual',1)"
+        )
+        first = await db.execute("INSERT INTO vote_candidates(campaign_id,display_name,created_at) VALUES(?,?,1)", (campaign.lastrowid, "بالنجوم"))
+        second = await db.execute("INSERT INTO vote_candidates(campaign_id,display_name,created_at) VALUES(?,?,1)", (campaign.lastrowid, "باللايكي"))
+        await db.execute("INSERT INTO vote_candidate_stars(candidate_id,stars_count,updated_at) VALUES(?,?,1)", (first.lastrowid, 3))
+        for voter_id in range(10, 18):
+            await db.execute(
+                "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,is_premium,weight,created_at) VALUES(?,?,?,'like',0,1,1)",
+                (campaign.lastrowid, second.lastrowid, voter_id),
+            )
+        bot = SimpleNamespace(edit_message_reply_markup=AsyncMock(), send_message=AsyncMock())
+        await hub._finish_campaign(bot, campaign.lastrowid, "manual")
+        report = "\n".join(call.args[1] for call in bot.send_message.await_args_list)
+        self.assertLess(report.index("بالنجوم"), report.index("باللايكي"))
+        self.assertIn("3 × 4 = 12 صوتاً", report)
+        self.assertIn("المتصدر", report)
+        self.assertNotIn("|", report)
+
+    async def test_existing_giveaway_tables_are_used_without_replacing_data(self):
+        result = await db.execute(
+            "INSERT INTO giveaways(chat_id,created_by,prize,winners_count,ends_at) VALUES(-100,1,'جائزة',1,9999999999)"
+        )
+        row = await db.one("SELECT prize,status FROM giveaways WHERE id=?", (result.lastrowid,))
+        self.assertEqual(row, ("جائزة", "active"))
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM giveaway_entries"))[0], 0)
+
+
+class StarMultiplierRoutingTests(unittest.IsolatedAsyncioTestCase):
+    """معامل النجوم (1-4) لازم يوصل لإعداد المسابقة حتى لو فيه مسابقة أسئلة عالقة بالقروب."""
+
+    async def asyncSetUp(self):
+        from zina.contests import init_contests_db
+
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = str(Path(self.temp.name) / "routing.sqlite3")
+        self.patches = [patch.object(db, "DB_PATH", self.path), patch.object(hub, "DB_PATH", self.path)]
+        for p in self.patches:
+            p.start()
+        await db.init_db()
+        await init_contests_db()
+        await hub.init_competition_db()
+        self.chat = -100777
+        campaign = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,status,created_at) "
+            "VALUES(?,55,'like','draft',0)", (self.chat,))
+        self.campaign_id = campaign.lastrowid
+        draft = await db.execute("INSERT INTO contest_drafts(chat_id,creator_id,mode) VALUES(?,9,'manual')", (self.chat,))
+        await db.execute("INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status,current_no) "
+                         "VALUES(?,?,9,'active',1)", (draft.lastrowid, self.chat))
+        self.draft_id = draft.lastrowid
+
+    async def asyncTearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        self.temp.cleanup()
+
+    async def send(self, text):
+        from datetime import UTC, datetime
+
+        from aiogram import Bot, Dispatcher
+        from aiogram.types import Message, Update, User
+
+        from zina.contests import router as contests_router
+
+        bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        dp = Dispatcher()
+        dp.include_router(hub.router)        # نفس ترتيب main.py
+        dp.include_router(contests_router)
+        replies = []
+
+        async def fake_reply(message, reply_text, **kwargs):
+            replies.append(reply_text)
+
+        try:
+            with patch.object(Message, "reply", new=fake_reply), \
+                 patch("zina.contests.has_bot_role", new=AsyncMock(return_value=True)):
+                message = Message(message_id=5, date=datetime.now(UTC), chat=Chat(id=self.chat, type="supergroup"),
+                                  from_user=User(id=55, is_bot=False, first_name="Owner"), text=text)
+                await dp.feed_update(bot, Update(update_id=1, message=message))
+        finally:
+            hub.router._parent_router = None
+            contests_router._parent_router = None
+            await bot.session.close()
+        return replies
+
+    async def question(self, sent):
+        await db.execute(
+            "INSERT OR REPLACE INTO contest_questions(draft_id,question_no,question,options_json,correct_index,sent) "
+            "VALUES(?,1,'س','[\"a\",\"b\",\"c\",\"d\"]',0,?)", (self.draft_id, sent))
+
+    async def test_multiplier_saved_when_contest_question_already_decided(self):
+        await self.question(2)   # السؤال انحسم والمسابقة لسا «active»
+        await hub._set_state(55, self.chat, "campaign_star_weight", {"campaign_id": self.campaign_id})
+        replies = await self.send("3")
+        self.assertEqual(await db.one("SELECT stars_choice,votes_per_star FROM vote_campaigns WHERE id=?",
+                                      (self.campaign_id,)), (1, 3))
+        self.assertEqual(len(replies), 1)
+        self.assertIn("3 صوت لكل نجمة", replies[0])
+        self.assertNotIn("انتهى", replies[0])
+        self.assertIsNone(await hub._get_state(55, self.chat))
+
+    async def test_open_question_still_gets_numeric_answers(self):
+        await self.question(1)   # سؤال مفتوح فعلاً: الرقم إجابة
+        await hub._set_state(55, self.chat, "campaign_star_weight", {"campaign_id": self.campaign_id})
+        await self.send("3")
+        self.assertEqual(await db.one("SELECT votes_per_star FROM vote_campaigns WHERE id=?",
+                                      (self.campaign_id,)), (1,))
+        self.assertIsNotNone(await hub._get_state(55, self.chat))
+
+    async def test_final_total_multiplies_reported_stars(self):
+        self.assertEqual(hub.calculate_candidate_total(4, 1, 7, True, True, 3), 4 + 2 + 21)
+        self.assertEqual(hub.calculate_candidate_total(4, 1, 7, True, False, 3), 6)

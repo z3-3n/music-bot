@@ -1,0 +1,1591 @@
+"""محرك الموسيقى داخل زينا.
+
+زينا (aiogram / Bot API) يستقبل الأوامر ويرسل الرسائل والأزرار،
+وحساب المساعد (Pyrogram + PyTgCalls) هو اللي يدخل المكالمة ويشغّل الصوت،
+لأن تيليجرام ما يسمح للبوتات تدخل المكالمات الصوتية.
+
+لو متغيرات المساعد ناقصة أو المكتبات غير مثبتة، الموسيقى تتعطل بهدوء
+وباقي زينا يشتغل عادي.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import html
+import json
+import logging
+import os
+import random
+import re
+import secrets
+import shutil
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from aiogram import Bot
+
+from zina import ai_pool
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
+from aiogram.types import (
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    Message,
+    ReplyParameters,
+)
+
+try:  # مكتبات المكالمات — لو ناقصة، زينا يكمل بدون موسيقى
+    from pyrogram import Client
+    from pyrogram.errors import InviteRequestSent, RPCError, UserAlreadyParticipant
+    from pytgcalls import PyTgCalls
+    from pytgcalls import filters as call_filters
+    from pytgcalls.exceptions import NoActiveGroupCall, NotInCallError
+    from pytgcalls.types import (
+        AudioQuality,
+        ChatUpdate,
+        GroupCallConfig,
+        GroupCallParticipant,
+        MediaStream,
+        StreamEnded,
+    )
+    from yt_dlp import YoutubeDL
+
+    LIBS_ERROR: Exception | None = None
+except Exception as _exc:  # noqa: BLE001
+    LIBS_ERROR = _exc
+
+log = logging.getLogger("zina.music")
+for _noisy in ("pyrogram", "pytgcalls", "ntgcalls"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
+
+
+# ═══════════════════════════ الإعدادات ═══════════════════════════
+def _env_int(name: str, default: int = 0) -> int:
+    value = (os.getenv(name) or "").strip()
+    try:
+        return int(value) if value else default
+    except ValueError:
+        return default
+
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+DOWNLOADS_DIR = BASE_DIR / "downloads"
+FAVORITES_FILE = Path(os.getenv("MUSIC_FAVORITES_FILE") or (BASE_DIR / "favorites.json"))
+
+SEARCH_PAGE_SIZE = 5
+SEARCH_RESULTS = 25
+FAV_PAGE_SIZE = 8
+MAX_FAVORITES = 300
+SEEK_STEP = 10
+NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+
+
+def _cfg():
+    cookies = (os.getenv("COOKIES_FILE") or "cookies.txt").strip()
+    if cookies and not os.path.isabs(cookies):
+        cookies = str(BASE_DIR / cookies)
+    return {
+        "api_id": _env_int("API_ID"),
+        "api_hash": (os.getenv("API_HASH") or "").strip(),
+        "session": (os.getenv("SESSION_STRING") or "").strip(),
+        # فاضي = نفس نماذج زينا (AI_MODEL ثم الاحتياطية). llama-3.3-70b صار للمؤسسات فقط بـ Groq.
+        "groq_model": (os.getenv("MUSIC_AI_MODEL") or "").strip() or None,
+        "max_duration": _env_int("MAX_DURATION", 3600),
+        "cookies": cookies,
+    }
+
+
+CFG = _cfg()
+
+
+# ═══════════════════════════ الحالة العامة ═══════════════════════════
+BOT: Bot | None = None
+ASSISTANT = None          # pyrogram.Client
+CALLS = None              # pytgcalls.PyTgCalls
+ASSISTANT_ID = 0
+ASSISTANT_USERNAME = ""
+ENABLED = False
+DISABLED_REASON = "الموسيقى لسا ما اشتغلت."
+DENO_PATH: str | None = None
+_WATCHDOG: asyncio.Task | None = None
+# مراقب سب المكالمات (voice_guard) يستبدل هذي:
+KEEP_IN_CALL = lambda chat_id: False  # noqa: E731 — لو True: المساعد يبقى بالمكالمة بعد ما تخلص الأغاني
+CALL_RESET_HOOKS: list = []            # تنادى لما المساعد يطلع/ينقطع من مكالمة
+
+
+def _call_reset(chat_id: int) -> None:
+    for hook in list(CALL_RESET_HOOKS):
+        try:
+            hook(chat_id)
+        except Exception:  # noqa: BLE001
+            log.exception("call reset hook")
+
+
+class MusicError(Exception):
+    """خطأ برسالة عربية جاهزة للعرض."""
+
+
+# ═══════════════════════════ أدوات ═══════════════════════════
+def esc(text) -> str:
+    return html.escape(str(text or ""), quote=False)
+
+
+def fmt_time(seconds) -> str:
+    seconds = int(seconds or 0)
+    if seconds <= 0:
+        return "غير معروف"
+    return fmt_clock(seconds)
+
+
+def fmt_clock(seconds) -> str:
+    seconds = max(0, int(seconds or 0))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def short(text, limit: int = 40) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def mention(user_id: int, name: str) -> str:
+    if not user_id:
+        return esc(name or "مجهول")
+    return f'<a href="tg://user?id={user_id}">{esc(name or "عضو")}</a>'
+
+
+def user_name(user) -> str:
+    if not user:
+        return "مجهول"
+    return getattr(user, "full_name", None) or user.username or str(user.id)
+
+
+def btn(text: str, data: str) -> InlineKeyboardButton:
+    data = "mu:" + data
+    return InlineKeyboardButton(text=text, callback_data=data[:64])
+
+
+def kb(rows) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def find_url(text: str | None) -> str | None:
+    match = URL_RE.search(text or "")
+    return match.group(0) if match else None
+
+
+async def send(chat_id: int, text: str, markup=None, reply_to: int | None = None) -> Message | None:
+    if not BOT:
+        return None
+    try:
+        return await BOT.send_message(
+            chat_id,
+            text,
+            reply_markup=markup,
+            link_preview_options=NO_PREVIEW,
+            reply_parameters=ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
+            if reply_to else None,
+        )
+    except TelegramRetryAfter as exc:
+        await asyncio.sleep(exc.retry_after)
+        return await send(chat_id, text, markup, reply_to)
+    except TelegramAPIError as exc:
+        log.debug("send failed: %s", exc)
+        return None
+
+
+async def edit(chat_id: int, message_id: int | None, text: str, markup=None) -> bool:
+    if not BOT or not message_id:
+        return False
+    try:
+        await BOT.edit_message_text(
+            text=text,
+            chat_id=chat_id,
+            message_id=message_id,
+            reply_markup=markup,
+            link_preview_options=NO_PREVIEW,
+        )
+        return True
+    except TelegramBadRequest as exc:
+        return "not modified" in str(exc).lower()
+    except TelegramRetryAfter as exc:
+        await asyncio.sleep(exc.retry_after)
+        return await edit(chat_id, message_id, text, markup)
+    except TelegramAPIError as exc:
+        log.debug("edit failed: %s", exc)
+        return False
+
+
+async def delete(chat_id: int, message_id: int | None) -> None:
+    if not BOT or not message_id:
+        return
+    try:
+        await BOT.delete_message(chat_id, message_id)
+    except TelegramAPIError:
+        pass
+
+
+async def notify(chat_id: int, text: str, status: Message | None = None, markup=None) -> None:
+    """يعدّل رسالة الحالة لو موجودة، وإلا يرسل رسالة جديدة."""
+    if status and await edit(chat_id, status.message_id, text, markup):
+        return
+    await send(chat_id, text, markup)
+
+
+# ═══════════════════════════ تخزين JSON ═══════════════════════════
+class JsonStore:
+    def __init__(self, path: Path):
+        self.path = path
+        self.data: dict = self._load()
+
+    def _load(self) -> dict:
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except Exception as exc:  # noqa: BLE001
+            log.error("ملف %s تالف (%s) — بنبدأ بملف فاضي ونحفظ نسخة احتياطية.", self.path.name, exc)
+            try:
+                shutil.copy(self.path, f"{self.path}.broken")
+            except OSError:
+                pass
+            return {}
+
+    def save(self) -> None:
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self.data, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
+
+
+FAVORITES = JsonStore(FAVORITES_FILE)
+
+
+# ═══════════════════════════ الأغاني ═══════════════════════════
+@dataclass
+class Track:
+    title: str
+    url: str = ""            # يوتيوب/ساوندكلاود
+    file_id: str = ""        # ملف تلجرام
+    duration: int = 0
+    performer: str = ""
+    requester: str = ""
+    requester_id: int = 0
+    path: str = ""
+    source: str = ""         # مصدر بديل (SoundCloud)
+    tg_chat_id: int = 0      # لتحميل الملفات الكبيرة (>20MB) عن طريق المساعد
+    tg_message_id: int = 0
+    uid: str = field(default_factory=lambda: secrets.token_hex(4))
+
+    @property
+    def key(self) -> str:
+        return self.url or self.file_id
+
+    def html_title(self) -> str:
+        title = esc(short(self.title, 80))
+        return f'<a href="{esc(self.url)}">{title}</a>' if self.url else title
+
+    def to_fav(self) -> dict:
+        return {
+            "title": self.title,
+            "url": self.url,
+            "file_id": self.file_id,
+            "duration": self.duration,
+            "performer": self.performer,
+            "added": int(time.time()),
+        }
+
+    @classmethod
+    def from_fav(cls, data: dict, requester: str = "", requester_id: int = 0) -> "Track":
+        return cls(
+            title=data.get("title") or "بدون عنوان",
+            url=data.get("url") or "",
+            file_id=data.get("file_id") or "",
+            duration=int(data.get("duration") or 0),
+            performer=data.get("performer") or "",
+            requester=requester,
+            requester_id=requester_id,
+        )
+
+    def copy_for(self, requester: str, requester_id: int) -> "Track":
+        return register(Track(
+            title=self.title, url=self.url, file_id=self.file_id, duration=self.duration,
+            performer=self.performer, source=self.source, requester=requester,
+            requester_id=requester_id, tg_chat_id=self.tg_chat_id, tg_message_id=self.tg_message_id,
+        ))
+
+
+TRACKS: "OrderedDict[str, Track]" = OrderedDict()
+
+
+def register(track: Track) -> Track:
+    TRACKS[track.uid] = track
+    TRACKS.move_to_end(track.uid)
+    while len(TRACKS) > 5000:
+        TRACKS.popitem(last=False)
+    return track
+
+
+def track_from_media(message: Message, requester) -> Track | None:
+    """ينشئ Track من رسالة فيها صوت/فويس/فيديو/ملف صوتي."""
+    document = message.document
+    if document and (document.mime_type or "").split("/")[0] not in ("audio", "video"):
+        document = None
+    media = message.audio or message.voice or message.video or message.video_note or document
+    if not media:
+        return None
+    title = (
+        getattr(media, "title", None)
+        or getattr(media, "file_name", None)
+        or ("رسالة صوتية" if message.voice else "ملف صوتي")
+    )
+    performer = getattr(media, "performer", None) or ""
+    if performer and getattr(media, "title", None):
+        title = f"{performer} - {title}"
+    return register(Track(
+        title=title,
+        file_id=media.file_id,
+        duration=int(getattr(media, "duration", 0) or 0),
+        performer=performer,
+        requester=user_name(requester),
+        requester_id=requester.id if requester else 0,
+        tg_chat_id=message.chat.id,
+        tg_message_id=message.message_id,
+    ))
+
+
+# ═══════════════════════════ yt-dlp ═══════════════════════════
+YT_BLOCK_MARKERS = ("Sign in to confirm", "not a bot", "confirm your age", "HTTP Error 403",
+                    "Requested format is not available")
+YT_ALT_CLIENTS = (["android_vr", "tv_simply"], ["web_safari", "mweb"])
+SC_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"  # بدون مقاطع الـ30 ثانية
+
+
+def _ydl_opts(**extra) -> dict:
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "geo_bypass": True,
+        "socket_timeout": 20,
+        "retries": 3,
+        "extractor_retries": 2,
+        "noprogress": True,
+    }
+    if CFG["cookies"] and os.path.isfile(CFG["cookies"]):
+        opts["cookiefile"] = CFG["cookies"]
+    if DENO_PATH:
+        opts["js_runtimes"] = {"deno": {"path": DENO_PATH}}
+    opts.update(extra)
+    return opts
+
+
+def _is_youtube(url: str) -> bool:
+    return bool(re.search(r"(youtube\.com|youtu\.be)/", url or "")) or not URL_RE.match(url or "")
+
+
+def _is_blocked(exc: Exception) -> bool:
+    return any(marker in str(exc) for marker in YT_BLOCK_MARKERS)
+
+
+def ytdl_search(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
+    with YoutubeDL(_ydl_opts(extract_flat="in_playlist", skip_download=True)) as ydl:
+        result = ydl.extract_info(f"ytsearch{limit}:{query}", download=False) or {}
+    items = []
+    for entry in result.get("entries") or []:
+        if not entry or not entry.get("id"):
+            continue
+        if entry.get("live_status") in ("is_live", "is_upcoming"):
+            continue
+        items.append({
+            "id": entry["id"],
+            "title": entry.get("title") or "بدون عنوان",
+            "duration": int(entry.get("duration") or 0),
+            "channel": entry.get("channel") or entry.get("uploader") or "",
+            "url": f"https://www.youtube.com/watch?v={entry['id']}",
+        })
+    return items
+
+
+# ═══════════════════════════ بحث يوتيوب الرسمي (YouTube Data API) ═══════════════════════════
+# أسرع من yt-dlp وما ينحظر. الحصة المجانية 10,000 وحدة/يوم = تقريباً 100 بحث
+# (البحث 100 وحدة + المدد 1). إذا خلصت أو فشل: نرجع تلقائياً لبحث yt-dlp.
+YT_API_URL = "https://www.googleapis.com/youtube/v3"
+_YT_API = {"cool_until": 0.0}
+_SEARCH_CACHE: "OrderedDict[tuple[str, int], tuple[float, list[dict]]]" = OrderedDict()
+SEARCH_CACHE_TTL = 6 * 3600
+_HTTP: dict = {}
+
+
+def youtube_api_key() -> str:
+    return (os.getenv("YOUTUBE_API_KEY") or "").strip()
+
+
+def _http():
+    import httpx
+
+    loop = asyncio.get_running_loop()
+    client = _HTTP.get(id(loop))
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0))
+        _HTTP.clear()
+        _HTTP[id(loop)] = client
+    return client
+
+
+def _iso_duration(value: str) -> int:
+    m = re.fullmatch(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", value or "")
+    if not m:
+        return 0
+    d, h, mi, s = (int(x or 0) for x in m.groups())
+    return d * 86400 + h * 3600 + mi * 60 + s
+
+
+def _seconds_to_quota_reset() -> float:
+    """حصة يوتيوب تتجدد منتصف الليل بتوقيت كاليفورنيا."""
+    try:
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+
+        now = datetime.now(ZoneInfo("America/Los_Angeles"))
+        reset = (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+        return max(60.0, (reset - now).total_seconds())
+    except Exception:  # noqa: BLE001
+        return 3600.0
+
+
+async def youtube_api_search(query: str, limit: int) -> list[dict] | None:
+    """يرجّع النتائج، أو None إذا المفتاح مو موجود/الحصة خلصت/فشل (عشان نرجع لـ yt-dlp)."""
+    key = youtube_api_key()
+    if not key or time.monotonic() < _YT_API["cool_until"]:
+        return None
+    headers = {"X-Goog-Api-Key": key}  # بالهيدر مو بالرابط عشان المفتاح ما يطلع بالسجلات
+    try:
+        client = _http()
+        resp = await client.get(f"{YT_API_URL}/search", headers=headers, params={
+            "part": "snippet", "type": "video", "q": query[:200], "maxResults": max(1, min(limit + 3, 50)),
+            "fields": "items(id/videoId,snippet(title,channelTitle,liveBroadcastContent))",
+        })
+        if resp.status_code != 200:
+            body = resp.text[:400]
+            if resp.status_code == 403 and ("quota" in body.lower() or "dailyLimit" in body):
+                wait = _seconds_to_quota_reset()
+                log.warning("🎵 حصة YouTube API اليومية خلصت — نرجع لبحث yt-dlp لين تتجدد (%d دقيقة)", wait // 60)
+            else:
+                wait = 3600.0
+                log.error("🎵 YouTube API رفض الطلب (HTTP %s): %s — تأكد من YOUTUBE_API_KEY. "
+                          "نرجع لبحث yt-dlp ساعة", resp.status_code, body.replace(key, "***")[:200])
+            _YT_API["cool_until"] = time.monotonic() + wait
+            return None
+        items = [
+            it for it in resp.json().get("items") or []
+            if (it.get("id") or {}).get("videoId")
+            and (it.get("snippet") or {}).get("liveBroadcastContent", "none") == "none"
+        ]
+        if not items:
+            return []
+        ids = [it["id"]["videoId"] for it in items]
+        durations: dict[str, int] = {}
+        try:
+            info = await client.get(f"{YT_API_URL}/videos", headers=headers, params={
+                "part": "contentDetails", "id": ",".join(ids), "fields": "items(id,contentDetails/duration)",
+            })
+            if info.status_code == 200:
+                durations = {v["id"]: _iso_duration((v.get("contentDetails") or {}).get("duration", ""))
+                             for v in info.json().get("items") or []}
+        except Exception as exc:  # noqa: BLE001  المدد كماليات
+            log.debug("YouTube durations: %s", exc)
+        out = []
+        for it in items:
+            vid, sn = it["id"]["videoId"], it["snippet"]
+            out.append({
+                "id": vid,
+                "title": html.unescape(sn.get("title") or "بدون عنوان"),
+                "duration": durations.get(vid, 0),
+                "channel": html.unescape(sn.get("channelTitle") or ""),
+                "url": f"https://www.youtube.com/watch?v={vid}",
+            })
+        return out[:limit]
+    except Exception as exc:  # noqa: BLE001
+        log.warning("🎵 YouTube API فشل (%s) — نستخدم yt-dlp", exc.__class__.__name__)
+        return None
+
+
+async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
+    """البحث المستخدم بكل الأوامر: كاش ← YouTube API ← yt-dlp."""
+    query = " ".join((query or "").split())
+    if not query:
+        return []
+    cache_key = (query.casefold(), limit)
+    hit = _SEARCH_CACHE.get(cache_key)
+    if hit and time.monotonic() - hit[0] < SEARCH_CACHE_TTL:
+        _SEARCH_CACHE.move_to_end(cache_key)
+        return list(hit[1])
+    results = await youtube_api_search(query, limit)
+    if results is None:
+        results = await asyncio.to_thread(ytdl_search, query, limit)
+    if results:
+        _SEARCH_CACHE[cache_key] = (time.monotonic(), list(results))
+        while len(_SEARCH_CACHE) > 400:
+            _SEARCH_CACHE.popitem(last=False)
+    return results
+
+
+def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", **extra) -> tuple[dict, str]:
+    opts = _ydl_opts(
+        format=fmt,
+        outtmpl=str(DOWNLOADS_DIR / "%(extractor_key)s_%(id)s.%(ext)s"),
+        default_search="ytsearch",
+        **extra,
+    )
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+        if not info:
+            raise MusicError("ما لقيت المقطع.")
+        if info.get("entries") is not None:
+            entries = [e for e in info["entries"] if e]
+            if not entries:
+                raise MusicError("ما لقيت نتائج.")
+            info = entries[0]
+        if info.get("is_live"):
+            raise MusicError("البث المباشر غير مدعوم.")
+        duration = int(info.get("duration") or 0)
+        limit = CFG["max_duration"]
+        if limit and duration > limit:
+            raise MusicError(f"مدة المقطع ({fmt_time(duration)}) أطول من الحد المسموح ({fmt_time(limit)}).")
+        filename = ydl.prepare_filename(info)
+        if not os.path.exists(filename):
+            info = ydl.process_ie_result(info, download=True)
+            downloads = info.get("requested_downloads") or []
+            filename = downloads[0].get("filepath") if downloads else ydl.prepare_filename(info)
+        if not filename or not os.path.exists(filename):
+            raise MusicError("فشل التحميل.")
+        return info, filename
+
+
+def soundcloud_download(query: str) -> tuple[dict, str] | None:
+    """بديل يوتيوب: يدوّر الأغنية في ساوندكلاود."""
+    query = re.sub(r"[\(\[].*?[\)\]]", " ", query or "")
+    query = re.sub(r"(?i)\b(official|video|audio|lyrics|clip|hd|4k|mv)\b|فيديو|كليب|حصري|اوديو", " ", query)
+    query = " ".join(query.split())[:100]
+    if not query:
+        return None
+    try:
+        with YoutubeDL(_ydl_opts(extract_flat="in_playlist", skip_download=True)) as ydl:
+            result = ydl.extract_info(f"scsearch6:{query}", download=False) or {}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("SoundCloud search: %s", exc)
+        return None
+    for entry in result.get("entries") or []:
+        url = (entry or {}).get("url") or (entry or {}).get("webpage_url")
+        if not url:
+            continue
+        try:
+            info, path = _download_once(url, SC_FORMAT)
+        except MusicError:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            log.debug("SoundCloud item skipped: %s", exc)
+            continue
+        info["_source"] = "SoundCloud"
+        return info, path
+    return None
+
+
+def _error_text(exc: Exception) -> str:
+    text = str(exc)
+    if "Video unavailable" in text or "Private video" in text:
+        return "المقطع غير متاح أو خاص."
+    return "تعذّر تحميل المقطع من المصدر."
+
+
+def ytdl_download(url: str, fallback_query: str = "") -> tuple[dict, str]:
+    """يحمّل الصوت. لو يوتيوب حظر السيرفر: عملاء يوتيوب ثانيين ← بعدها ساوندكلاود."""
+    try:
+        return _download_once(url)
+    except MusicError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        first_error = exc
+        log.warning("yt-dlp: %s", str(exc)[:300])
+
+    if _is_youtube(url) and _is_blocked(first_error):
+        for clients in YT_ALT_CLIENTS:
+            try:
+                return _download_once(url, extractor_args={"youtube": {"player_client": clients}})
+            except MusicError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log.debug("YouTube clients %s failed: %s", clients, str(exc)[:200])
+        query = fallback_query or ("" if URL_RE.match(url) else url)
+        if query:
+            log.info("🔁 يوتيوب حاظر السيرفر — جاري البحث في SoundCloud عن: %s", query)
+            found = soundcloud_download(query)
+            if found:
+                return found
+        raise MusicError(
+            "يوتيوب حاظر السيرفر حالياً وما لقيت الأغنية في SoundCloud. "
+            "جرّب اسم ثاني، أو أضف ملف cookies.txt."
+        ) from first_error
+    raise MusicError(_error_text(first_error)) from first_error
+
+
+async def prepare(track: Track) -> str:
+    """يتأكد إن الأغنية محمّلة ويرجّع مسارها."""
+    if track.path and os.path.exists(track.path):
+        return track.path
+    DOWNLOADS_DIR.mkdir(exist_ok=True)
+
+    if track.file_id:
+        name = DOWNLOADS_DIR / f"tg_{hashlib.md5(track.file_id.encode()).hexdigest()[:16]}"
+        if name.exists() and name.stat().st_size > 0:
+            track.path = str(name)
+            return track.path
+        try:
+            await BOT.download(track.file_id, destination=name, timeout=120)
+            if name.exists() and name.stat().st_size > 0:
+                track.path = str(name)
+                return track.path
+        except Exception as exc:  # noqa: BLE001
+            log.info("تحميل ملف تلجرام عن طريق البوت فشل (%s) — نجرب عن طريق المساعد", exc)
+        # البوت ما يقدر يحمّل ملفات أكبر من 20MB، فنحمّلها عن طريق المساعد
+        if ASSISTANT and track.tg_chat_id and track.tg_message_id:
+            try:
+                msg = await ASSISTANT.get_messages(track.tg_chat_id, track.tg_message_id)
+                path = await ASSISTANT.download_media(msg, file_name=str(name))
+                if path and os.path.exists(path):
+                    track.path = str(path)
+                    return track.path
+            except Exception as exc:  # noqa: BLE001
+                log.warning("تحميل الملف عن طريق المساعد فشل: %s", exc)
+        if not track.url:
+            raise MusicError("تعذّر تحميل الملف من تلجرام.")
+
+    if not track.url:
+        raise MusicError("ما فيه مصدر للأغنية.")
+
+    fallback = "" if track.title == track.url else track.title
+    info, path = await asyncio.to_thread(ytdl_download, track.url, fallback)
+    track.path = path
+    if info.get("_source"):
+        track.source = info["_source"]
+        track.title = info.get("title") or track.title
+        track.duration = int(info.get("duration") or 0) or track.duration
+        track.performer = info.get("uploader") or track.performer
+    track.url = info.get("webpage_url") or track.url
+    if not track.title or track.title == track.url:
+        track.title = info.get("title") or track.title
+    track.duration = track.duration or int(info.get("duration") or 0)
+    track.performer = track.performer or info.get("uploader") or info.get("channel") or ""
+    return track.path
+
+
+# ═══════════════════════════ Groq (البحث الذكي) ═══════════════════════════
+GUESS_PROMPT = (
+    "أنت خبير موسيقى عربية وخليجية ويمنية وعالمية. المستخدم بيعطيك اسم أغنية ناقص، "
+    "أو فيه أخطاء إملائية، أو مجرد تلميح (مقطع من الكلمات، اسم الفنان، وصف، لهجة). "
+    "خمّن الأغنية الحقيقية الأكثر احتمالاً. أجب بـ JSON فقط بهذا الشكل: "
+    '{"song": "اسم الأغنية", "artist": "اسم الفنان", '
+    '"query": "أفضل نص بحث في يوتيوب للوصول للأغنية الأصلية", "confidence": 0.0}. '
+    "اكتب أسماء الأغاني العربية بالحروف العربية. إذا ما عرفت، خلّ query هو نص المستخدم بعد تصحيحه."
+)
+PICK_PROMPT = (
+    "أنت تختار أفضل نتيجة يوتيوب تطابق طلب المستخدم. فضّل النسخة الأصلية الرسمية "
+    "للفنان الصحيح، وتجنّب الكفرات والريمكس والبث المباشر والمقاطع الطويلة جداً إلا إذا طلبها المستخدم. "
+    'أجب بـ JSON فقط: {"index": رقم_النتيجة}'
+)
+
+
+def ai_ready() -> bool:
+    return ai_pool.POOL.configured
+
+
+def stt_ready() -> bool:
+    """تحويل الصوت لنص (سب المكالمات) يحتاج مفتاح Groq."""
+    return bool(ai_pool.POOL.providers)
+
+
+def _json_from(text: str) -> dict | None:
+    text = (text or "").strip()
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        match = re.search(r"\{.*\}", text, re.S)  # بعض النماذج تحط كلام حول الـ JSON
+        if not match:
+            return None
+        try:
+            parsed = json.loads(match.group(0))
+        except ValueError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def groq_json(system: str, user: str, max_tokens: int = 300) -> dict | None:
+    if not ai_ready():
+        return None
+    try:
+        res = await ai_pool.POOL.chat(
+            model=CFG["groq_model"],
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            temperature=0.2,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
+            reasoning="low",
+            timeout=12.0,
+        )
+        return _json_from(res.choices[0].message.content)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("الذكاء فشل (بحث الأغاني): %s", exc)
+        return None
+
+
+async def smart_search(hint: str) -> tuple[dict | None, dict | None]:
+    guess = await groq_json(GUESS_PROMPT, hint)
+    query = (guess or {}).get("query") or hint
+    results = await search_youtube(str(query), 8)
+    if not results and query != hint:
+        results = await search_youtube(hint, 8)
+    if not results:
+        return None, guess
+    index = 0
+    if ai_ready() and len(results) > 1:
+        listing = "\n".join(
+            f"{i}. {r['title']} | القناة: {r['channel']} | المدة: {fmt_time(r['duration'])}"
+            for i, r in enumerate(results)
+        )
+        guessed = f"\nالتخمين: {guess.get('song')} - {guess.get('artist', '')}" if guess and guess.get("song") else ""
+        pick = await groq_json(PICK_PROMPT, f"طلب المستخدم: {hint}{guessed}\n\nالنتائج:\n{listing}", 50)
+        try:
+            index = int((pick or {}).get("index", 0))
+        except (TypeError, ValueError):
+            index = 0
+        if not 0 <= index < len(results):
+            index = 0
+    return results[index], guess
+
+
+# ═══════════════════════════ حالة كل قروب ═══════════════════════════
+LOOP_NAMES = {0: "بدون", 1: "اغنية واحدة", 2: "الكل"}
+LOOP_BUTTONS = {0: "➡️ تكرار: بدون", 1: "🔂 تكرار: اغنية", 2: "🔁 تكرار: الكل"}
+# كم أغنية سابقة نحتفظ فيها (مع ملفاتها) عشان زر ⏮ السابق يشغّلها فوراً بدون تحميل
+HISTORY_LIMIT = 5
+
+
+class ChatState:
+    def __init__(self, chat_id: int):
+        self.chat_id = chat_id
+        self.queue: list[Track] = []
+        self.current: Track | None = None
+        self.history: list[Track] = []   # الأغاني اللي خلصت/انتخطت (الأحدث آخر شي)
+        self.loop_mode = 0
+        self.paused = False
+        self.offset = 0.0
+        self.started_at = 0.0
+        self.paused_at = 0.0
+        self.ignore_end_until = 0.0
+        self.panel_id: int | None = None
+        self.lock = asyncio.Lock()
+        self.drops: list[float] = []
+
+    def mark_started(self, offset: float = 0) -> None:
+        self.offset = float(offset)
+        self.started_at = time.monotonic()
+        self.paused = False
+        self.paused_at = 0.0
+
+    def mark_paused(self) -> None:
+        if not self.paused:
+            self.paused = True
+            self.paused_at = time.monotonic()
+
+    def mark_resumed(self) -> None:
+        if self.paused:
+            self.started_at += time.monotonic() - self.paused_at
+            self.paused = False
+            self.paused_at = 0.0
+
+    def position(self) -> int:
+        if not self.current:
+            return 0
+        now = self.paused_at if self.paused else time.monotonic()
+        return max(0, int(self.offset + now - self.started_at))
+
+
+STATES: dict[int, ChatState] = {}
+
+
+def get_state(chat_id: int) -> ChatState:
+    if chat_id not in STATES:
+        STATES[chat_id] = ChatState(chat_id)
+    return STATES[chat_id]
+
+
+def file_in_use(path: str) -> bool:
+    for st in STATES.values():
+        for track in ([st.current] if st.current else []) + st.queue + st.history:
+            if track.path == path:
+                return True
+    return False
+
+
+def remember(st: ChatState, track: Track | None) -> None:
+    """يحفظ الأغنية اللي خلصت بسجل «السابق» (وملفها يبقى لين تطلع من السجل)."""
+    if not track:
+        return
+    st.history = [t for t in st.history if t is not track]
+    st.history.append(track)
+    while len(st.history) > HISTORY_LIMIT:
+        cleanup_track(st.history.pop(0))
+
+
+def cleanup_track(track: Track | None) -> None:
+    if not track or not track.path or file_in_use(track.path):
+        return
+    try:
+        os.remove(track.path)
+    except OSError:
+        pass
+    track.path = ""
+
+
+def clear_downloads() -> None:
+    if not DOWNLOADS_DIR.exists():
+        return
+    for item in DOWNLOADS_DIR.iterdir():
+        try:
+            if item.is_file():
+                item.unlink()
+        except OSError:
+            pass
+
+
+# ═══════════════════════════ اللوحة والقوائم ═══════════════════════════
+def panel_text(st: ChatState) -> str:
+    track = st.current
+    lines = [
+        f"<b>{'⏸ متوقف مؤقتاً' if st.paused else '▶️ يتم التشغيل الآن'}</b>",
+        "",
+        f"🎵 <b>{track.html_title()}</b>",
+        f"⏱ المدة: {fmt_time(track.duration)}",
+        f"👤 بطلب: {mention(track.requester_id, track.requester)}",
+    ]
+    if track.source:
+        lines.append(f"🎧 المصدر: {track.source}")
+    lines.append(f"🔁 التكرار: {LOOP_NAMES[st.loop_mode]}  •  📜 بالانتظار: {len(st.queue)}")
+    return "\n".join(lines)
+
+
+def panel_markup(st: ChatState) -> InlineKeyboardMarkup:
+    uid = st.current.uid if st.current else "0"
+    return kb([
+        [btn("▶️ تشغيل", "c:resume"), btn("⏸ ايقاف مؤقت", "c:pause")],
+        [btn("⏮ السابق", "c:prev"), btn("⏹ ايقاف", "c:stop"), btn("⏭ تخطي", "c:skip")],
+        [btn("⏪ -10 ث", "c:back"), btn("🔄 من البداية", "c:replay"), btn("⏩ +10 ث", "c:fwd")],
+        [btn(LOOP_BUTTONS[st.loop_mode], "c:loop"), btn("🔀 عشوائي", "c:shuffle")],
+        [btn("📜 قائمة الانتظار", "c:queue"), btn("❤️ مفضلة", f"fv:{uid}")],
+    ])
+
+
+def track_markup(track: Track, with_play: bool = False) -> InlineKeyboardMarkup:
+    row = [btn("❤️ مفضلة", f"fv:{track.uid}")]
+    if with_play:
+        row.insert(0, btn("▶️ شغّل بالمكالمة", f"pl:{track.uid}"))
+    return kb([row])
+
+
+async def refresh_panel(st: ChatState) -> None:
+    if st.panel_id and st.current:
+        await edit(st.chat_id, st.panel_id, panel_text(st), panel_markup(st))
+
+
+async def show_panel(st: ChatState, status: Message | None = None) -> None:
+    old = st.panel_id
+    text, markup = panel_text(st), panel_markup(st)
+    new_id = None
+    if status and await edit(st.chat_id, status.message_id, text, markup):
+        new_id = status.message_id
+    if not new_id:
+        sent = await send(st.chat_id, text, markup)
+        new_id = sent.message_id if sent else None
+    if old and new_id and old != new_id:
+        await delete(st.chat_id, old)
+    st.panel_id = new_id
+
+
+def queue_text(st: ChatState | None) -> str:
+    if not st or not st.current:
+        return "📭 ما فيه شي يشتغل حالياً."
+    lines = [
+        "📜 <b>قائمة التشغيل</b>",
+        "",
+        f"▶️ <b>الآن:</b> {st.current.html_title()} "
+        f"[{fmt_clock(st.position())} / {fmt_time(st.current.duration)}]",
+    ]
+    if st.queue:
+        lines += ["", f"⏳ <b>بالانتظار ({len(st.queue)}):</b>"]
+        for i, track in enumerate(st.queue[:15], 1):
+            lines.append(f"{i}. {esc(short(track.title, 50))} — {fmt_time(track.duration)}")
+        if len(st.queue) > 15:
+            lines.append(f"… و {len(st.queue) - 15} أغنية ثانية")
+    else:
+        lines.append("\nالقائمة فاضية بعد هذي الأغنية.")
+    lines.append(f"\n🔁 التكرار: {LOOP_NAMES[st.loop_mode]}")
+    return "\n".join(lines)
+
+
+# ═══════════════════════════ المفضلة (لكل عضو لحاله) ═══════════════════════════
+def fav_list(user_id: int) -> list[dict]:
+    return FAVORITES.data.get(str(user_id), [])
+
+
+def fav_add(user_id: int, track: Track) -> str:
+    items = FAVORITES.data.setdefault(str(user_id), [])
+    for item in items:
+        if (item.get("url") or item.get("file_id")) == track.key or (
+            track.file_id and item.get("file_id") == track.file_id
+        ):
+            if track.file_id and not item.get("file_id"):
+                item["file_id"] = track.file_id
+                FAVORITES.save()
+            return "exists"
+    if len(items) >= MAX_FAVORITES:
+        return "full"
+    items.append(track.to_fav())
+    FAVORITES.save()
+    return "added"
+
+
+def fav_remove(user_id: int, index: int) -> dict | None:
+    items = FAVORITES.data.get(str(user_id), [])
+    if 0 <= index < len(items):
+        removed = items.pop(index)
+        if not items:
+            FAVORITES.data.pop(str(user_id), None)
+        FAVORITES.save()
+        return removed
+    return None
+
+
+def fav_page(user_id: int, name: str, page: int, delete_mode: bool = False):
+    items = fav_list(user_id)
+    if not items:
+        return (
+            f"💔 {mention(user_id, name)} ما عندك أغاني بالمفضلة.\n"
+            "اضغط زر ❤️ مفضلة تحت أي أغنية عشان تنحفظ لك.",
+            None,
+        )
+    pages = max(1, (len(items) + FAV_PAGE_SIZE - 1) // FAV_PAGE_SIZE)
+    page = max(0, min(page, pages - 1))
+    start = page * FAV_PAGE_SIZE
+    mode = 1 if delete_mode else 0
+    rows = []
+    for i, item in enumerate(items[start: start + FAV_PAGE_SIZE], start):
+        label = f"{i + 1}. {short(item.get('title'), 38)}"
+        rows.append([btn(f"🗑 {label}", f"fd:{user_id}:{i}:{page}")] if delete_mode
+                    else [btn(f"🎵 {label}", f"fp:{user_id}:{i}")])
+    nav = []
+    if page > 0:
+        nav.append(btn("⬅️ السابق", f"fl:{user_id}:{page - 1}:{mode}"))
+    if page < pages - 1:
+        nav.append(btn("التالي ➡️", f"fl:{user_id}:{page + 1}:{mode}"))
+    if nav:
+        rows.append(nav)
+    if delete_mode:
+        rows.append([btn("✅ تم (رجوع للقائمة)", f"fl:{user_id}:{page}:0")])
+        header, hint = "🗑 <b>اضغط على الأغنية اللي تبي تمسحها من مفضلتك</b>", ""
+    else:
+        rows.append([btn("🗑 مسح اغنية", f"fl:{user_id}:{page}:1")])
+        rows.append([btn(f"▶️ تشغيل الكل ({len(items)})", f"fa:{user_id}")])
+        header = "❤️ <b>مفضلاتي</b>"
+        hint = "\n🎵 اضغط أي أغنية تنضاف لقائمة الانتظار (وتشتغل فوراً لو ما فيه شي شغال)"
+    text = f"{header}\n👤 {mention(user_id, name)} — {len(items)} أغنية\n📄 صفحة {page + 1} من {pages}{hint}"
+    return text, kb(rows)
+
+
+# ═══════════════════════════ نتائج البحث ═══════════════════════════
+SEARCHES: "OrderedDict[str, dict]" = OrderedDict()
+
+
+def save_search(query: str, results: list[dict], user_id: int) -> str:
+    sid = secrets.token_hex(4)
+    SEARCHES[sid] = {"query": query, "results": results, "user": user_id}
+    while len(SEARCHES) > 500:
+        SEARCHES.popitem(last=False)
+    return sid
+
+
+def search_page(sid: str, page: int):
+    data = SEARCHES.get(sid)
+    if not data:
+        return "⌛ انتهت صلاحية البحث، ابحث من جديد.", None
+    results = data["results"]
+    pages = max(1, (len(results) + SEARCH_PAGE_SIZE - 1) // SEARCH_PAGE_SIZE)
+    page = max(0, min(page, pages - 1))
+    start = page * SEARCH_PAGE_SIZE
+    rows = [
+        [btn(f"{i + 1}. {short(item['title'], 34)} ({fmt_time(item['duration'])})", f"sp:{sid}:{i}")]
+        for i, item in enumerate(results[start: start + SEARCH_PAGE_SIZE], start)
+    ]
+    nav = []
+    if page > 0:
+        nav.append(btn("⬅️ السابق", f"sn:{sid}:{page - 1}"))
+    if page < pages - 1:
+        nav.append(btn("التالي ➡️", f"sn:{sid}:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([btn("❌ إغلاق", "x")])
+    text = (
+        f"🔎 نتائج البحث عن: <b>{esc(short(data['query'], 60))}</b>\n"
+        f"📄 صفحة {page + 1} من {pages} — اضغط على أي أغنية لتشغيلها"
+    )
+    return text, kb(rows)
+
+
+# ═══════════════════════════ حساب المساعد ═══════════════════════════
+ASSISTANT_READY: set[int] = set()
+
+
+async def ensure_assistant(chat_id: int) -> None:
+    """يتأكد إن حساب المساعد موجود بالقروب، ولو مو موجود زينا يضيفه برابط دعوة."""
+    if chat_id in ASSISTANT_READY:
+        return
+    need_join = False
+    try:
+        member = await BOT.get_chat_member(chat_id, ASSISTANT_ID)
+        status = str(getattr(member, "status", ""))
+        if status.endswith("kicked"):
+            try:
+                await BOT.unban_chat_member(chat_id, ASSISTANT_ID, only_if_banned=True)
+            except TelegramAPIError as exc:
+                raise MusicError("حساب المساعد محظور بالقروب، فكّوا الحظر عنه أو ارفعوا زينا مشرف.") from exc
+            need_join = True
+        elif status.endswith("left"):
+            need_join = True
+    except MusicError:
+        raise
+    except TelegramAPIError:
+        need_join = True
+
+    if need_join:
+        try:
+            chat = await BOT.get_chat(chat_id)
+            link = (f"@{chat.username}" if chat.username else None) or chat.invite_link
+            if not link:
+                link = await BOT.export_chat_invite_link(chat_id)
+        except TelegramAPIError as exc:
+            raise MusicError(
+                "ارفعوا زينا مشرف بصلاحية (دعوة المستخدمين) عشان يضيف حساب المساعد"
+                f"{' @' + ASSISTANT_USERNAME if ASSISTANT_USERNAME else ''}، أو ضيفوه يدوياً."
+            ) from exc
+        try:
+            await ASSISTANT.join_chat(link.lstrip("@") if link.startswith("@") else link)
+        except UserAlreadyParticipant:
+            pass
+        except InviteRequestSent:
+            try:
+                await BOT.approve_chat_join_request(chat_id, ASSISTANT_ID)
+            except TelegramAPIError as exc:
+                raise MusicError("وافقوا على طلب انضمام حساب المساعد للقروب.") from exc
+        except RPCError as exc:
+            raise MusicError(f"تعذّر إضافة حساب المساعد للقروب: {exc}") from exc
+        await asyncio.sleep(1)
+
+    try:
+        await ASSISTANT.resolve_peer(chat_id)
+    except Exception:  # noqa: BLE001
+        async for dialog in ASSISTANT.get_dialogs():
+            if dialog.chat and dialog.chat.id == chat_id:
+                break
+    ASSISTANT_READY.add(chat_id)
+
+
+# ═══════════════════════════ التشغيل ═══════════════════════════
+async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
+    path = await prepare(track)
+    st.ignore_end_until = time.monotonic() + 5
+    media = MediaStream(
+        path,
+        audio_parameters=AudioQuality.HIGH,
+        video_flags=MediaStream.Flags.IGNORE,
+        ffmpeg_parameters=f"-ss {int(seek)}" if seek > 0 else None,
+    )
+    await CALLS.play(st.chat_id, media, GroupCallConfig(auto_start=True))
+    st.ignore_end_until = time.monotonic() + 1.5
+
+
+async def start_track(st: ChatState, track: Track, status: Message | None = None) -> str:
+    """يرجّع: ok / skip (مشكلة بالأغنية) / fatal (مشكلة بالمكالمة)."""
+    try:
+        await stream(st, track)
+    except MusicError as exc:
+        await notify(st.chat_id, f"❌ {esc(short(track.title, 60))}: {esc(exc)}", status)
+        return "skip"
+    except NoActiveGroupCall:
+        await notify(
+            st.chat_id,
+            "❌ ما فيه مكالمة صوتية شغالة، وحساب المساعد ما عنده صلاحية يفتحها.\n"
+            "افتحوا المكالمة الصوتية أو ارفعوا حساب المساعد مشرف (إدارة المكالمات).",
+            status,
+        )
+        return "fatal"
+    except FileNotFoundError:
+        await notify(st.chat_id, f"❌ ملف الأغنية غير موجود: {esc(short(track.title, 60))}", status)
+        return "skip"
+    except Exception as exc:  # noqa: BLE001
+        log.exception("خطأ أثناء التشغيل")
+        text = str(exc)
+        if "CHAT_ADMIN_REQUIRED" in text or "GROUPCALL_FORBIDDEN" in text:
+            await notify(st.chat_id, "❌ حساب المساعد يحتاج صلاحية إدارة المكالمات الصوتية.", status)
+        else:
+            await notify(st.chat_id, f"❌ صار خطأ أثناء التشغيل:\n<code>{esc(text[:300])}</code>", status)
+        return "fatal"
+    st.current = track
+    st.mark_started(0)
+    await show_panel(st, status)
+    return "ok"
+
+
+async def leave(chat_id: int, force: bool = False) -> None:
+    if not CALLS:
+        return
+    if not force and KEEP_IN_CALL(chat_id):
+        try:  # نوقف الصوت بس، والمساعد يبقى يراقب السب
+            await CALLS.play(chat_id, None)
+            return
+        except Exception as exc:  # noqa: BLE001
+            log.debug("stop audio (keep in call): %s", exc)
+    try:
+        await CALLS.leave_call(chat_id)
+    except (NotInCallError, NoActiveGroupCall):
+        pass
+    except Exception as exc:  # noqa: BLE001
+        log.debug("leave_call: %s", exc)
+    _call_reset(chat_id)
+
+
+async def reset_state(st: ChatState, text: str, do_leave: bool = True) -> None:
+    old_tracks = ([st.current] if st.current else []) + st.queue + st.history
+    st.current = None
+    st.queue = []
+    st.history = []
+    st.paused = False
+    if do_leave:
+        await leave(st.chat_id)
+    if st.panel_id:
+        await edit(st.chat_id, st.panel_id, text)
+        st.panel_id = None
+    for track in old_tracks:
+        cleanup_track(track)
+
+
+async def play_next(chat_id: int, skip: bool = False, from_event: bool = False) -> None:
+    st = STATES.get(chat_id)
+    if not st:
+        return
+    async with st.lock:
+        if from_event and (not st.current or time.monotonic() < st.ignore_end_until):
+            return
+        attempts = len(st.queue) + 2
+        while attempts > 0:
+            attempts -= 1
+            prev = st.current
+            if prev and st.loop_mode == 1 and not skip:
+                nxt = prev
+            else:
+                if prev and st.loop_mode == 2:
+                    st.queue.append(prev)
+                if not st.queue:
+                    await reset_state(st, "✅ انتهت قائمة التشغيل، المساعد طلع من المكالمة.")
+                    return
+                nxt = st.queue.pop(0)
+                remember(st, prev)  # عشان زر ⏮ السابق يرجّعها
+            st.current = None
+            skip = False
+            result = await start_track(st, nxt)
+            if result == "ok":
+                return
+            st.history = [t for t in st.history if t is not nxt]
+            cleanup_track(nxt)
+            if result == "fatal":
+                await reset_state(st, "⏹ توقف التشغيل.")
+                return
+        await reset_state(st, "⏹ توقف التشغيل (تعذّر تشغيل الأغاني).")
+
+
+async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
+    """يشغّل فوراً لو ما فيه تشغيل، أو يضيف لقائمة الانتظار."""
+    st = get_state(chat_id)
+    try:
+        await ensure_assistant(chat_id)
+        if status:
+            await edit(chat_id, status.message_id, f"⬇️ جاري تجهيز: <b>{esc(short(track.title, 60))}</b>")
+        await prepare(track)
+    except MusicError as exc:
+        await notify(chat_id, f"❌ {esc(exc)}", status)
+        return
+    except Exception as exc:  # noqa: BLE001
+        log.exception("فشل التجهيز")
+        await notify(chat_id, f"❌ فشل التجهيز: <code>{esc(str(exc)[:200])}</code>", status)
+        return
+
+    async with st.lock:
+        if st.current:
+            st.queue.append(track)
+            text = (
+                f"➕ <b>تمت الإضافة لقائمة الانتظار</b> (#{len(st.queue)})\n\n"
+                f"🎵 {track.html_title()}\n"
+                f"⏱ المدة: {fmt_time(track.duration)}\n"
+                f"👤 بطلب: {mention(track.requester_id, track.requester)}"
+            )
+            await notify(chat_id, text, status, track_markup(track))
+            await refresh_panel(st)
+            return
+        if await start_track(st, track, status) != "ok":
+            cleanup_track(track)
+
+
+async def enqueue_many(chat_id: int, tracks: list[Track], status: Message | None) -> None:
+    if not tracks:
+        return
+    st = get_state(chat_id)
+    if st.current:
+        async with st.lock:
+            st.queue.extend(tracks)
+        await notify(chat_id, f"➕ تمت إضافة {len(tracks)} أغنية لقائمة الانتظار.", status)
+        await refresh_panel(st)
+        return
+    await enqueue(chat_id, tracks[0], status)
+    if len(tracks) > 1:
+        async with st.lock:
+            st.queue.extend(tracks[1:])
+        await refresh_panel(st)
+
+
+async def deliver_audio(chat_id: int, track: Track, reply_to: int | None, status: Message | None,
+                        caption_extra: str = "", is_private: bool = False) -> None:
+    """يرسل الأغنية كملف صوتي (يوت / البحث بالخاص)."""
+    try:
+        if status:
+            await edit(chat_id, status.message_id, f"⬇️ جاري تحميل: <b>{esc(short(track.title, 60))}</b>")
+        await prepare(track)
+        caption = f"🎵 <b>{track.html_title()}</b>\n⏱ المدة: {fmt_time(track.duration)}"
+        if track.source:
+            caption += f"\n🎧 المصدر: {track.source}"
+        if track.requester:
+            caption += f"\n👤 بطلب: {mention(track.requester_id, track.requester)}"
+        caption += caption_extra
+        sent = await BOT.send_audio(
+            chat_id,
+            FSInputFile(track.path),
+            caption=caption[:1024],
+            duration=track.duration or None,
+            performer=short(track.performer, 60) or None,
+            title=short(track.title, 60),
+            reply_parameters=ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
+            if reply_to else None,
+            reply_markup=None if is_private else track_markup(track, with_play=True),
+            request_timeout=300,
+        )
+        if sent and sent.audio:
+            track.file_id = sent.audio.file_id  # المرات الجاية من تلجرام بدل يوتيوب
+        if status:
+            await delete(chat_id, status.message_id)
+    except MusicError as exc:
+        await notify(chat_id, f"❌ {esc(exc)}", status)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("فشل إرسال الملف الصوتي")
+        await notify(chat_id, f"❌ فشل الإرسال: <code>{esc(str(exc)[:200])}</code>", status)
+    finally:
+        cleanup_track(track)
+
+
+# ═══════════════════════════ التحكم ═══════════════════════════
+async def control(chat_id: int, action: str) -> tuple[str, bool]:
+    """ينفّذ أمر تحكم (الصلاحيات يتحقق منها الراوتر). يرجّع (النص, تنبيه منبثق؟)."""
+    st = STATES.get(chat_id)
+    if not st or not st.current:
+        return "📭 ما فيه شي يشتغل حالياً.", True
+
+    if action == "pause":
+        if st.paused:
+            return "⏸ متوقف مؤقتاً أصلاً.", False
+        await CALLS.pause(chat_id)
+        st.mark_paused()
+        await refresh_panel(st)
+        return "⏸ تم الإيقاف المؤقت.", False
+
+    if action == "resume":
+        if not st.paused:
+            return "▶️ شغّال أصلاً.", False
+        await CALLS.resume(chat_id)
+        st.mark_resumed()
+        await refresh_panel(st)
+        return "▶️ تم استئناف التشغيل.", False
+
+    if action == "skip":
+        await play_next(chat_id, skip=True)
+        return "⏭ تم التخطي.", False
+
+    if action == "prev":
+        restart_current = False
+        async with st.lock:
+            if not st.current:
+                return "📭 ما فيه شي يشتغل.", True
+            if not st.history:
+                return "⏮ ما فيه أغنية سابقة.", True
+            target = st.history.pop()
+            current = st.current
+            # مثل الجوال: السابقة تشتغل الحين، والحالية ترجع أول قائمة الانتظار، والباقي بمكانه
+            st.queue = [t for t in st.queue if t is not target]
+            st.current = None
+            result = await start_track(st, target)
+            if result == "ok":
+                if current is not target:
+                    st.queue.insert(0, current)
+                await refresh_panel(st)
+                return f"⏮ رجعنا للسابقة: {short(target.title, 60)}", False
+            cleanup_track(target)
+            st.queue.insert(0, current)
+            if result == "fatal":
+                await reset_state(st, "⏹ توقف التشغيل.")
+                return "❌ تعذّر تشغيل الأغنية السابقة.", True
+            restart_current = True
+        if restart_current:  # السابقة فشلت: نرجع للحالية
+            await play_next(chat_id)
+        return "❌ تعذّر تشغيل الأغنية السابقة، رجعنا للحالية.", True
+
+    if action == "stop":
+        async with st.lock:
+            await reset_state(st, "⏹ تم إيقاف التشغيل ومسح القائمة.")
+        return "⏹ تم الإيقاف.", False
+
+    if action in ("replay", "fwd", "back"):
+        async with st.lock:
+            if not st.current:
+                return "📭 ما فيه شي يشتغل.", True
+            if action == "replay":
+                target = 0
+            else:
+                target = st.position() + (SEEK_STEP if action == "fwd" else -SEEK_STEP)
+                if st.current.duration:
+                    if action == "fwd" and target >= st.current.duration - 5:
+                        return "⏩ قربنا من النهاية، ما أقدر أقدّم أكثر.", True
+                    target = min(target, st.current.duration - 5)
+                target = max(0, target)
+            try:
+                await stream(st, st.current, seek=target)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("seek: %s", exc)
+                return "❌ تعذّر التقديم/التأخير.", True
+            st.mark_started(target)
+        await refresh_panel(st)
+        if action == "replay":
+            return "🔄 رجعنا من البداية.", False
+        return f"{'⏩' if action == 'fwd' else '⏪'} الموضع الحالي: {fmt_clock(target)}", False
+
+    if action == "loop":
+        st.loop_mode = (st.loop_mode + 1) % 3
+        await refresh_panel(st)
+        return f"🔁 التكرار: {LOOP_NAMES[st.loop_mode]}", False
+
+    if action == "shuffle":
+        if len(st.queue) < 2:
+            return "🔀 لازم يكون بالانتظار أغنيتين أو أكثر.", True
+        random.shuffle(st.queue)
+        await refresh_panel(st)
+        return "🔀 تم خلط قائمة الانتظار.", False
+
+    return "❔ أمر غير معروف.", True
+
+
+# ═══════════════════════════ أحداث المكالمة ═══════════════════════════
+DROP_HELP = (
+    "⏹ حساب المساعد طلع من المكالمة أكثر من مرة، فوقفت التشغيل.\n\n"
+    "<b>الأسباب الشائعة:</b>\n"
+    "• حساب المساعد هو نفس حسابك وأنت داخل المكالمة من جوالك — تلجرام يسمح بدخول "
+    "<b>جهاز واحد بس</b> لكل حساب. الحل: رقم ثاني للمساعد.\n"
+    "• مشرف طرد حساب المساعد من المكالمة.\n"
+    "• مشكلة في اتصال السيرفر."
+)
+
+
+async def on_stream_end(_, update) -> None:
+    st = STATES.get(update.chat_id)
+    if not st or not st.current or time.monotonic() < st.ignore_end_until:
+        return
+    await play_next(update.chat_id, from_event=True)
+
+
+async def on_left_call(_, update) -> None:
+    _call_reset(update.chat_id)
+    st = STATES.get(update.chat_id)
+    if st and st.current:
+        await reset_state(st, "⏹ المكالمة انقفلت أو انطرد حساب المساعد — توقف التشغيل.", do_leave=False)
+    if update.status & ChatUpdate.Status.KICKED or update.status & ChatUpdate.Status.LEFT_GROUP:
+        ASSISTANT_READY.discard(update.chat_id)
+
+
+async def handle_call_drop(chat_id: int, kicked: bool = False) -> None:
+    """المساعد طلع فجأة: نرجّعه ونكمل من نفس الثانية، ولو تكرر نوقف ونشرح."""
+    st = STATES.get(chat_id)
+    if not st or not st.current or st.lock.locked():
+        return
+    async with st.lock:
+        if not st.current or time.monotonic() < st.ignore_end_until:
+            return
+        now = time.monotonic()
+        st.drops = [t for t in st.drops if now - t < 120] + [now]
+        log.warning("⚠️ حساب المساعد طلع من مكالمة %s (kicked=%s, مرات=%d)", chat_id, kicked, len(st.drops))
+        if kicked:
+            await reset_state(st, "⏹ مشرف طرد حساب المساعد من المكالمة — توقف التشغيل.")
+            return
+        if len(st.drops) > 2:
+            await reset_state(st, DROP_HELP)
+            return
+        position = st.position()
+        _call_reset(chat_id)  # الاتصال الجديد يحتاج يرجع يسمع (مراقبة السب)
+        try:
+            await stream(st, st.current, seek=position)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rejoin failed: %s", exc)
+            await reset_state(st, DROP_HELP)
+            return
+        st.mark_started(position)
+    await refresh_panel(st)
+    await send(chat_id, f"🔄 حساب المساعد طلع من المكالمة — رجّعته وكمّلت من {fmt_clock(position)}")
+
+
+async def on_participant_left(_, update) -> None:
+    if not ASSISTANT_ID or update.participant.user_id != ASSISTANT_ID:
+        return
+    kicked = bool(update.action & GroupCallParticipant.Action.KICKED)
+    await asyncio.sleep(1)
+    await handle_call_drop(update.chat_id, kicked)
+
+
+async def call_watchdog() -> None:
+    """كل 6 ثواني: يتأكد إن المساعد فعلاً داخل المكالمة (لو انقطع الاتصال بصمت)."""
+    while True:
+        await asyncio.sleep(6)
+        try:
+            active = await CALLS.group_calls
+        except Exception as exc:  # noqa: BLE001
+            log.debug("watchdog: %s", exc)
+            continue
+        for chat_id, st in list(STATES.items()):
+            if (st.current and not st.lock.locked()
+                    and time.monotonic() > st.ignore_end_until + 4 and chat_id not in active):
+                try:
+                    await handle_call_drop(chat_id)
+                except Exception:  # noqa: BLE001
+                    log.exception("watchdog drop handling")
+
+
+# ═══════════════════════════ التشغيل والإيقاف ═══════════════════════════
+def _find_deno() -> str | None:
+    path = shutil.which("deno")
+    if path:
+        return path
+    try:
+        import deno
+
+        return deno.find_deno_bin()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def start_music(bot: Bot) -> bool:
+    """يشغّل حساب المساعد. ما يرمي أخطاء أبداً — لو فشل، زينا يكمل بدون موسيقى."""
+    global BOT, ASSISTANT, CALLS, ASSISTANT_ID, ASSISTANT_USERNAME, ENABLED, DISABLED_REASON
+    global DENO_PATH, CFG, _WATCHDOG
+    BOT = bot
+    CFG = _cfg()
+    if LIBS_ERROR is not None:
+        DISABLED_REASON = "مكتبات الموسيقى غير مثبتة على السيرفر."
+        log.warning("🎵 الموسيقى متوقفة: المكتبات ناقصة (%s)", LIBS_ERROR)
+        return False
+    missing = [name for name, value in (("API_ID", CFG["api_id"]), ("API_HASH", CFG["api_hash"]),
+                                        ("SESSION_STRING", CFG["session"])) if not value]
+    if missing:
+        DISABLED_REASON = "الموسيقى غير مفعّلة: ناقص " + "، ".join(missing) + " في ملف .env"
+        log.warning("🎵 الموسيقى متوقفة: ناقص %s", ", ".join(missing))
+        return False
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        log.error("🎵 ffmpeg/ffprobe غير موجود على السيرفر — التشغيل بالمكالمة ما راح يشتغل.")
+    DENO_PATH = await asyncio.to_thread(_find_deno)
+    DOWNLOADS_DIR.mkdir(exist_ok=True)
+    clear_downloads()
+    try:
+        ASSISTANT = Client(
+            name="zeena_assistant",
+            api_id=CFG["api_id"],
+            api_hash=CFG["api_hash"],
+            session_string=CFG["session"],
+            in_memory=True,
+        )
+        CALLS = PyTgCalls(ASSISTANT)
+        CALLS.on_update(call_filters.stream_end(StreamEnded.Type.AUDIO))(on_stream_end)
+        CALLS.on_update(call_filters.chat_update(ChatUpdate.Status.LEFT_CALL))(on_left_call)
+        CALLS.on_update(call_filters.call_participant(
+            GroupCallParticipant.Action.LEFT | GroupCallParticipant.Action.KICKED))(on_participant_left)
+        await CALLS.start()
+        me = await ASSISTANT.get_me()
+    except Exception as exc:  # noqa: BLE001
+        text = str(exc)
+        if "USER_DEACTIVATED" in text:
+            DISABLED_REASON = "حساب المساعد (SESSION_STRING) محذوف أو محظور من تلجرام."
+        elif any(code in text for code in ("AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "SESSION_EXPIRED",
+                                           "AUTH_KEY_DUPLICATED")):
+            DISABLED_REASON = "SESSION_STRING انتهى أو انحذف — استخرج واحد جديد."
+        elif "API_ID" in text:
+            DISABLED_REASON = "API_ID أو API_HASH غلط."
+        else:
+            DISABLED_REASON = f"تعذّر تشغيل حساب المساعد: {text[:150]}"
+        log.error("🎵 الموسيقى متوقفة: %s", DISABLED_REASON)
+        ASSISTANT = CALLS = None
+        return False
+    ASSISTANT_ID = me.id
+    ASSISTANT_USERNAME = me.username or ""
+    ENABLED = True
+    _WATCHDOG = asyncio.create_task(call_watchdog(), name="music-watchdog")
+    try:
+        from zina.music import voice_guard
+
+        await voice_guard.start()
+    except Exception:  # noqa: BLE001
+        log.exception("🎙 مراقبة سب المكالمات ما اشتغلت")
+    log.info("🎵 الموسيقى شغالة — المساعد: %s (%s) | Groq: %s | بحث YouTube API: %s | deno: %s",
+             ASSISTANT_USERNAME or "-", ASSISTANT_ID, "شغال" if ai_ready() else "متوقف",
+             "شغال" if youtube_api_key() else "متوقف (yt-dlp بس)",
+             "موجود" if DENO_PATH else "غير موجود")
+    return True
+
+
+async def stop_music() -> None:
+    global ENABLED
+    ENABLED = False
+    if _WATCHDOG:
+        _WATCHDOG.cancel()
+    try:
+        from zina.music import voice_guard
+
+        listening = set(voice_guard.LISTENING)
+        await voice_guard.stop_all()
+    except Exception:  # noqa: BLE001
+        listening = set()
+    for chat_id in set(STATES) | listening:
+        await leave(chat_id, force=True)
+    if ASSISTANT:
+        try:
+            await ASSISTANT.stop()
+        except Exception:  # noqa: BLE001
+            pass
