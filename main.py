@@ -25,6 +25,8 @@ from aiogram.types import BotCommand
 from zina.ai_memory import cleanup_expired_messages
 from zina.ai_quiz import router as ai_quiz_router
 from zina.bank import router as bank_router
+from zina.auto_clean import AutoCleanMiddleware, auto_clean_worker, init_auto_clean_db
+from zina.auto_clean import router as auto_clean_router
 from zina.banned_words import BannedWordsMiddleware
 from zina.banned_words import router as banned_words_router
 from zina.blur_commands import OutgoingPhotoBlurMiddleware
@@ -125,6 +127,7 @@ async def main():
     await init_db()
     await init_contests_db()
     await init_competition_db()
+    await init_auto_clean_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(OutgoingPhotoBlurMiddleware())
     await restore_contest_timers(bot)
@@ -135,12 +138,16 @@ async def main():
     # «منع + الكلمة»: banned words are deleted (also when edited in) unless exempt.
     dp.message.outer_middleware(BannedWordsMiddleware())
     dp.edited_message.outer_middleware(BannedWordsMiddleware())
+    # التنظيف التلقائي/الذكي: يجدول الحذف فقط ولا يوقف بقية المعالجات.
+    dp.message.outer_middleware(AutoCleanMiddleware())
+    dp.edited_message.outer_middleware(AutoCleanMiddleware())
     dp.include_router(welcome_router)
     dp.include_router(competition_hub_router)
     dp.include_router(roulette_refs_router)
     # Private whisper input must be evaluated before the contest text wizard.
     dp.include_router(whispers_router)
     dp.include_router(banned_words_router)
+    dp.include_router(auto_clean_router)
     dp.include_router(group_controls_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
@@ -164,6 +171,7 @@ async def main():
     dp.include_router(core_router)
     asyncio.create_task(giveaway_worker(bot))
     asyncio.create_task(competition_worker(bot))
+    asyncio.create_task(auto_clean_worker(bot))
     asyncio.create_task(ai_memory_cleanup_worker())
     command_sync_task = asyncio.create_task(
         _set_bot_commands(bot), name="telegram-command-sync"
