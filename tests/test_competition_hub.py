@@ -255,6 +255,119 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await db.one("SELECT 1 FROM vote_campaigns WHERE id=?", (draft.lastrowid,)))
         self.assertIsNotNone(await db.one("SELECT 1 FROM vote_campaigns WHERE id=?", (live.lastrowid,)))
 
+    def test_deserving_phrase_accepts_all_forms_user_listed(self):
+        for text in ("يستحق", "استحق", "أستحق", "تستحق", "مستحق", "مستحقة والله"):
+            self.assertTrue(hub.contains_deserving_phrase(text), text)
+
+    async def _deserves_campaign(self):
+        campaign = await db.execute(
+            "INSERT INTO vote_campaigns(control_chat_id,creator_id,vote_mode,status,premium_choice,duration_mode,created_at) "
+            "VALUES(-100,1,'deserves','active',0,'manual',1)"
+        )
+        candidate = await db.execute(
+            "INSERT INTO vote_candidates(campaign_id,display_name,created_at) VALUES(?,?,1)",
+            (campaign.lastrowid, "ريم"),
+        )
+        return campaign.lastrowid, candidate.lastrowid
+
+    def _vote_message(self, bot, user_id=10):
+        return SimpleNamespace(
+            bot=bot, chat=SimpleNamespace(id=-100, type="supergroup"),
+            from_user=SimpleNamespace(id=user_id, is_bot=False, is_premium=False, full_name="سالم"),
+            delete=AsyncMock(), reply=AsyncMock(),
+        )
+
+    async def test_deserving_vote_from_user_without_start_is_queued_then_counted_on_start(self):
+        from aiogram.exceptions import TelegramForbiddenError
+
+        campaign_id, candidate_id = await self._deserves_campaign()
+        bot = SimpleNamespace(
+            send_chat_action=AsyncMock(side_effect=TelegramForbiddenError(method=None, message="forbidden")),
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=321)),
+            get_me=AsyncMock(return_value=SimpleNamespace(username="z3_3nbot")),
+            delete_message=AsyncMock(),
+        )
+        message = self._vote_message(bot)
+        with patch.object(hub, "_spawn", side_effect=lambda coro: coro.close()):
+            await hub._record_deserving_vote(message, campaign_id, candidate_id)
+
+        message.delete.assert_awaited_once()
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM vote_campaign_votes"))[0], 0)
+        self.assertEqual(
+            await db.one("SELECT chat_id,notice_message_id FROM vote_pending_starts WHERE user_id=10"), (-100, 321)
+        )
+        notice_markup = bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertEqual(notice_markup.inline_keyboard[0][0].url, "https://t.me/z3_3nbot?start=vote")
+
+        start = SimpleNamespace(
+            bot=bot, text="/start vote", chat=SimpleNamespace(id=10, type="private"),
+            from_user=SimpleNamespace(id=10, is_bot=False), answer=AsyncMock(),
+        )
+        await hub.competition_private_start(start)
+        self.assertEqual(
+            await db.one("SELECT candidate_id,user_id FROM vote_campaign_votes"), (candidate_id, 10)
+        )
+        self.assertIsNone(await db.one("SELECT 1 FROM vote_pending_starts"))
+        bot.delete_message.assert_awaited_with(-100, 321)
+        self.assertIn("تم احتساب صوتك لـ <b>ريم</b>", start.answer.await_args.args[0])
+        self.assertIsNotNone(await db.one("SELECT 1 FROM bot_starters WHERE user_id=10"))
+
+    async def test_deserving_vote_from_started_user_is_counted_and_message_deleted(self):
+        campaign_id, candidate_id = await self._deserves_campaign()
+        bot = SimpleNamespace(send_chat_action=AsyncMock(), send_message=AsyncMock())
+        message = self._vote_message(bot, user_id=11)
+        await hub._record_deserving_vote(message, campaign_id, candidate_id)
+        message.delete.assert_awaited_once()
+        message.reply.assert_not_awaited()
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM vote_campaign_votes WHERE user_id=11"))[0], 1)
+        self.assertEqual(bot.send_message.await_args.args[0], 11)
+        self.assertIn("تم احتساب صوتك", bot.send_message.await_args.args[1])
+        # writing it again does not double count
+        await hub._record_deserving_vote(self._vote_message(bot, user_id=11), campaign_id, candidate_id)
+        self.assertEqual((await db.one("SELECT COUNT(*) FROM vote_campaign_votes WHERE user_id=11"))[0], 1)
+        self.assertIn("مسجل من قبل", bot.send_message.await_args.args[1])
+
+    async def test_plain_start_continues_to_normal_welcome(self):
+        from aiogram.dispatcher.event.bases import SkipHandler
+
+        start = SimpleNamespace(
+            bot=SimpleNamespace(), text="/start", chat=SimpleNamespace(id=12, type="private"),
+            from_user=SimpleNamespace(id=12, is_bot=False), answer=AsyncMock(),
+        )
+        with self.assertRaises(SkipHandler):
+            await hub.competition_private_start(start)
+        start.answer.assert_not_awaited()
+
+    async def test_dispatcher_passes_plain_start_to_next_router(self):
+        from datetime import datetime
+
+        from aiogram import Bot, Dispatcher, Router
+        from aiogram.filters import CommandStart
+        from aiogram.types import Chat as TgChat, Message as TgMessage, Update, User
+
+        welcome = Router()
+        seen = []
+
+        @welcome.message(CommandStart())
+        async def _welcome(message):
+            seen.append(message.text)
+
+        dispatcher = Dispatcher()
+        hub.router._parent_router = None
+        try:
+            dispatcher.include_router(hub.router)
+            dispatcher.include_router(welcome)
+            bot = Bot("123:abc")
+            update = Update(update_id=1, message=TgMessage(
+                message_id=1, date=datetime.now(), chat=TgChat(id=5, type="private"),
+                from_user=User(id=5, is_bot=False, first_name="a"), text="/start",
+            ))
+            await dispatcher.feed_update(bot, update)
+            await bot.session.close()
+        finally:
+            hub.router._parent_router = None
+        self.assertEqual(seen, ["/start"])
+
     async def test_existing_giveaway_tables_are_used_without_replacing_data(self):
         result = await db.execute(
             "INSERT INTO giveaways(chat_id,created_by,prize,winners_count,ends_at) VALUES(-100,1,'جائزة',1,9999999999)"

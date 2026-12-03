@@ -3,6 +3,7 @@
 The legacy question contest, Telegram Poll/Quiz, and giveaway tables remain in
 place. This module adds an entry hub and independent campaign tables around them.
 """
+import asyncio
 import html
 import json
 import logging
@@ -11,8 +12,9 @@ import time
 
 import aiosqlite
 from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import BaseFilter, Command
+from aiogram.filters import BaseFilter, Command, CommandStart
 from aiogram.types import (
     CallbackQuery,
     ChatMemberUpdated,
@@ -30,7 +32,14 @@ from zina.roles import ROLE_POWER, power
 router = Router(name="competition_hub")
 log = logging.getLogger(__name__)
 
-VOTE_PHRASES = ("يستحق", "تستحق", "يستاهل", "تستاهل", "يستاهلون", "تستاهلون")
+VOTE_PHRASES = (
+    "يستحق", "تستحق", "استحق", "مستحق", "مستحقه", "مستحقة",
+    "يستحقها", "تستحقها", "يستحقه", "تستحقه",
+    "يستاهل", "تستاهل", "يستاهلون", "تستاهلون",
+)
+START_VOTE_PAYLOAD = "vote"
+START_NOTICE_SECONDS = 120
+_background_tasks: set = set()
 MAX_HOURS = 24 * 30
 MAX_TARGET_VOTES = 1_000_000
 
@@ -171,6 +180,7 @@ def _paused_keyboard(campaign_id: int):
 def normalize_vote_text(text: str) -> str:
     value = (text or "").casefold()
     value = re.sub(r"[\u064b-\u065f\u0670ـ]", "", value)
+    value = re.sub(r"[أإآ]", "ا", value)
     return " ".join(value.split())
 
 
@@ -263,6 +273,18 @@ async def init_competition_db():
     # Recover draft transitions interrupted by a process restart before delivery completed.
     await execute("UPDATE vote_campaigns SET status='draft' WHERE status='starting'")
     await execute("UPDATE vote_candidates SET status='pending' WHERE status='publishing'")
+    await execute("""CREATE TABLE IF NOT EXISTS vote_pending_starts(
+        campaign_id INTEGER NOT NULL,
+        candidate_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        is_premium INTEGER NOT NULL DEFAULT 0,
+        chat_id INTEGER,
+        notice_message_id INTEGER,
+        created_at REAL NOT NULL,
+        PRIMARY KEY(campaign_id,candidate_id,user_id)
+    )""")
+    await execute("CREATE INDEX IF NOT EXISTS idx_vote_pending_user ON vote_pending_starts(user_id)")
+    await execute("CREATE TABLE IF NOT EXISTS bot_starters(user_id INTEGER PRIMARY KEY, started_at REAL NOT NULL)")
     await execute("""CREATE TABLE IF NOT EXISTS competition_ui_states(
         user_id INTEGER NOT NULL,
         chat_id INTEGER NOT NULL,
@@ -1048,9 +1070,74 @@ async def _refresh_all_like_buttons(bot, campaign, user_id):
         await _refresh_candidate_button(bot, campaign, row[0])
 
 
+def _spawn(coro):
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+async def _delete_later(bot, chat_id: int, message_id: int, delay: float):
+    await asyncio.sleep(delay)
+    try:
+        await bot.delete_message(chat_id, message_id)
+    except TelegramAPIError:
+        pass
+
+
+async def _temp_notice(bot, chat_id: int, text: str, *, reply_markup=None, ttl: float = 20):
+    try:
+        sent = await bot.send_message(chat_id, text, reply_markup=reply_markup)
+    except TelegramAPIError:
+        return None
+    message_id = getattr(sent, "message_id", None)
+    if message_id:
+        _spawn(_delete_later(bot, chat_id, message_id, ttl))
+    return message_id
+
+
+def _mention(user) -> str:
+    name = html.escape(getattr(user, "full_name", None) or getattr(user, "first_name", None) or "عضو")
+    return f'<a href="tg://user?id={user.id}">{name}</a>'
+
+
+async def remember_bot_starter(user_id: int):
+    await execute("INSERT OR IGNORE INTO bot_starters(user_id,started_at) VALUES(?,?)", (user_id, time.time()))
+
+
+async def _has_started_bot(bot, user_id: int) -> bool:
+    """True when the bot can reach the user privately (they pressed Start before)."""
+    if await one("SELECT 1 FROM bot_starters WHERE user_id=?", (user_id,)):
+        return True
+    try:
+        await bot.send_chat_action(user_id, "typing")
+    except TelegramAPIError:
+        return False
+    await remember_bot_starter(user_id)
+    return True
+
+
+async def _count_deserving_vote(bot, campaign, candidate_id: int, user_id: int, is_premium: bool) -> bool:
+    """Insert one «يستحق» vote. Returns False when it was already counted."""
+    campaign_id = campaign["id"]
+    weight = 2 if is_premium and campaign["premium_choice"] else 1
+    try:
+        await execute(
+            "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,is_premium,weight,created_at) "
+            "VALUES(?,?,?,'deserves',?,?,?)",
+            (campaign_id, candidate_id, user_id, int(is_premium), weight, time.time()),
+        )
+    except aiosqlite.IntegrityError:
+        await _log_event(campaign_id, candidate_id, user_id, "duplicate", "deserves", 0, "same_candidate")
+        return False
+    await _log_event(campaign_id, candidate_id, user_id, "vote_added", "deserves", weight)
+    await _check_candidate_target(bot, campaign_id, candidate_id)
+    return True
+
+
 async def _record_deserving_vote(message: Message, campaign_id: int, candidate_id: int):
     campaign = await _campaign(campaign_id)
-    candidate = await one("SELECT status FROM vote_candidates WHERE id=? AND campaign_id=?", (candidate_id, campaign_id))
+    candidate = await one("SELECT status,display_name FROM vote_candidates WHERE id=? AND campaign_id=?", (candidate_id, campaign_id))
     if not campaign or campaign["status"] != "active" or campaign["paused_at"] is not None or not candidate or candidate[0] != "active":
         await message.reply("التصويت متوقف أو انتهى؛ لم تُحتسب رسالتك.")
         return
@@ -1059,21 +1146,121 @@ async def _record_deserving_vote(message: Message, campaign_id: int, candidate_i
         await _log_event(campaign_id, candidate_id, message.from_user.id, "rejected_membership", "deserves", 0, reason)
         await message.reply(reason)
         return
-    is_premium = bool(getattr(message.from_user, "is_premium", False))
-    weight = 2 if is_premium and campaign["premium_choice"] else 1
+    bot = message.bot
+    user = message.from_user
+    chat_id = message.chat.id
+    name = html.escape(candidate[1])
+    is_premium = bool(getattr(user, "is_premium", False))
+    started = await _has_started_bot(bot, user.id)
+    # The comment itself is removed so the discussion stays clean; the vote is
+    # kept in the database (counted now, or as soon as the voter presses Start).
     try:
+        await message.delete()
+    except TelegramAPIError:
+        log.info("Could not delete deserving vote message in %s", chat_id)
+    if not started:
+        if await one(
+            "SELECT 1 FROM vote_campaign_votes WHERE campaign_id=? AND candidate_id=? AND user_id=?",
+            (campaign_id, candidate_id, user.id),
+        ):
+            await _log_event(campaign_id, candidate_id, user.id, "duplicate", "deserves", 0, "same_candidate")
+            await _temp_notice(bot, chat_id, f"{_mention(user)} صوتك لـ <b>{name}</b> مسجل من قبل.")
+            return
         await execute(
-            "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,is_premium,weight,created_at) "
-            "VALUES(?,?,?,'deserves',?,?,?)",
-            (campaign_id, candidate_id, message.from_user.id, int(is_premium), weight, time.time()),
+            "INSERT OR REPLACE INTO vote_pending_starts(campaign_id,candidate_id,user_id,is_premium,chat_id,notice_message_id,created_at) "
+            "VALUES(?,?,?,?,?,NULL,?)",
+            (campaign_id, candidate_id, user.id, int(is_premium), chat_id, time.time()),
         )
-    except aiosqlite.IntegrityError:
-        await _log_event(campaign_id, candidate_id, message.from_user.id, "duplicate", "deserves", 0, "same_candidate")
-        await message.reply("لم يُحتسب التصويت المكرر؛ صوتك لهذا المتسابق مسجل من قبل.")
+        await _log_event(campaign_id, candidate_id, user.id, "pending_start", "deserves", 0)
+        try:
+            username = (await bot.get_me()).username
+        except TelegramAPIError:
+            username = None
+        markup = _kb([[InlineKeyboardButton(text="▶️ ابدأ البوت لاحتساب صوتك", url=f"https://t.me/{username}?start={START_VOTE_PAYLOAD}")]]) if username else None
+        notice_id = await _temp_notice(
+            bot, chat_id,
+            f"🗳 {_mention(user)}، استلمنا تصويتك لـ <b>{name}</b>.\n"
+            "اضغط الزر وبعدها <b>Start</b> (ابدأ) في البوت، وبيُحتسب صوتك تلقائياً بدون ما تعيد الكتابة.",
+            reply_markup=markup, ttl=START_NOTICE_SECONDS,
+        )
+        if notice_id:
+            await execute(
+                "UPDATE vote_pending_starts SET notice_message_id=? WHERE campaign_id=? AND candidate_id=? AND user_id=?",
+                (notice_id, campaign_id, candidate_id, user.id),
+            )
         return
-    await _log_event(campaign_id, candidate_id, message.from_user.id, "vote_added", "deserves", weight)
-    await _check_candidate_target(message.bot, campaign_id, candidate_id)
-    await message.reply("✅ تم تسجيل صوتك.")
+    added = await _count_deserving_vote(bot, campaign, candidate_id, user.id, is_premium)
+    text = (
+        f"✅ تم احتساب صوتك لـ <b>{name}</b> في مسابقة #{campaign_id}."
+        if added else f"صوتك لـ <b>{name}</b> مسجل من قبل؛ ما يُحتسب مرتين."
+    )
+    try:
+        await bot.send_message(user.id, text)
+    except TelegramAPIError:
+        await _temp_notice(bot, chat_id, f"{_mention(user)} {text}")
+
+
+async def count_pending_start_votes(bot, user) -> list[str]:
+    """Count every «يستحق» vote this user left before starting the bot."""
+    rows = await all_rows(
+        "SELECT campaign_id,candidate_id,is_premium,chat_id,notice_message_id FROM vote_pending_starts WHERE user_id=?",
+        (user.id,),
+    )
+    lines = []
+    for campaign_id, candidate_id, is_premium, chat_id, notice_id in rows:
+        await execute(
+            "DELETE FROM vote_pending_starts WHERE campaign_id=? AND candidate_id=? AND user_id=?",
+            (campaign_id, candidate_id, user.id),
+        )
+        if chat_id and notice_id:
+            try:
+                await bot.delete_message(chat_id, notice_id)
+            except TelegramAPIError:
+                pass
+        campaign = await _campaign(campaign_id)
+        candidate = await one("SELECT status,display_name FROM vote_candidates WHERE id=? AND campaign_id=?", (candidate_id, campaign_id))
+        if not candidate:
+            continue
+        name = html.escape(candidate[1])
+        if not campaign or campaign["status"] != "active" or campaign["paused_at"] is not None or candidate[0] != "active":
+            lines.append(f"⌛ صوتك لـ <b>{name}</b> ما انحسب لأن التصويت توقف أو انتهى.")
+            continue
+        allowed, reason = await _member_allowed(bot, campaign["channel_id"], campaign["discussion_chat_id"], user.id)
+        if not allowed:
+            await _log_event(campaign_id, candidate_id, user.id, "rejected_membership", "deserves", 0, reason)
+            lines.append(f"❌ صوتك لـ <b>{name}</b> ما انحسب: {html.escape(reason)}")
+            continue
+        if await _count_deserving_vote(bot, campaign, candidate_id, user.id, bool(is_premium)):
+            lines.append(f"✅ تم احتساب صوتك لـ <b>{name}</b> في مسابقة #{campaign_id}.")
+        else:
+            lines.append(f"صوتك لـ <b>{name}</b> مسجل من قبل.")
+    return lines
+
+
+def _start_payload(text: str) -> str:
+    parts = (text or "").split(maxsplit=1)
+    return parts[1].strip() if len(parts) > 1 else ""
+
+
+class PrivateStartFilter(BaseFilter):
+    async def __call__(self, message: Message):
+        return bool(message.from_user and message.chat.type == "private")
+
+
+@router.message(CommandStart(), PrivateStartFilter())
+async def competition_private_start(message: Message):
+    """Runs before every other /start handler: counts pending votes, then lets
+    the normal /start (welcome, whispers, contests…) continue."""
+    await remember_bot_starter(message.from_user.id)
+    lines = await count_pending_start_votes(message.bot, message.from_user)
+    payload = _start_payload(message.text)
+    if lines:
+        await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+    if payload == START_VOTE_PAYLOAD:
+        if not lines:
+            await message.answer("ما عندك أصوات معلقة؛ إذا صوّتت من قبل فصوتك محسوب ✅")
+        return
+    raise SkipHandler
 
 
 async def _format_report(campaign_id: int) -> str:
