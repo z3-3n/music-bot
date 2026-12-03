@@ -11,7 +11,9 @@ jobs:
       - run: python -m compileall -q .
       - run: pip install -r requirements.txt
       - run: |
-          python -m unittest discover -s tests -v > out.txt 2>&1 || true
+          python -m unittest discover -s tests -v > out.txt 2>&1; code=$?
+          echo "::error title=exit::exit code $code"
+          tail -c 1500 out.txt | tr '\n' '|' | sed 's/^/::error title=tail::/'; echo
           grep -E " \.\.\. (FAIL|ERROR)" out.txt | sed 's/^/::error title=names::/' || true
           grep -nE "^(FAIL|ERROR):" out.txt | head -8 > heads.txt || true
           python - <<'PY'
@@ -19,7 +21,7 @@ jobs:
           out = open("out.txt", encoding="utf-8").read()
           blocks = re.split(r"\n={20,}\n", out)
           fails = [b for b in blocks if b.startswith(("FAIL:", "ERROR:"))][:8]
-          for b in fails or [out[-3000:]]:
+          for b in fails:
               msg = b[-1800:].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
               print(f"::error title=t::{msg}")
           PY
