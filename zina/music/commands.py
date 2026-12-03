@@ -67,7 +67,7 @@ HELP_TEXT = """🎵 <b>أوامر الموسيقى</b>
 
 <b>🔎 البحث:</b>
 • <code>يوت</code> + اسم أو تلميح — بحث ذكي ويرسل لك الأغنية كملف
-• <code>بحث</code> + كلمة — 5 نتائج بأزرار مع التالي/السابق
+• <code>بحث</code> + كلمة — 5 نتائج بأزرار مع التالي/السابق، واختيار نتيجة يرسلها كملف بالقروب
 
 <b>❤️ المفضلة (داخل القروب):</b>
 • زر ❤️ مفضلة تحت أي أغنية يحفظها لك أنت بس
@@ -554,13 +554,11 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
                 title=r["title"], url=r["url"], duration=r["duration"], performer=r["channel"],
                 requester=E.user_name(user), requester_id=user.id,
             ))
-            await answer(cq, f"▶️ {E.short(track.title, 60)}")
-            status = await E.send(chat_id, "⏳ جاري التجهيز ...", reply_to=message.message_id)
-            if private or not E.ENABLED:
-                # بدون حساب المساعد: نرسل الأغنية كملف بدل التشغيل بالمكالمة
-                spawn(E.deliver_audio(chat_id, track, message.message_id, status, is_private=private))
-            else:
-                spawn(E.enqueue(chat_id, track, status))
+            await answer(cq, f"⬇️ {E.short(track.title, 60)}")
+            status = await E.send(chat_id, "⏳ جاري التحميل ...", reply_to=message.message_id)
+            # زر نتيجة «بحث» يحمّل المقطع ويرسله للقروب كملف (ما يشغله بالمكالمة).
+            # تحت الملف زر «تشغيل بالمكالمة» لو أحد يبيه يشتغل.
+            spawn(E.deliver_audio(chat_id, track, message.message_id, status, is_private=private))
             return
 
         await answer(cq)

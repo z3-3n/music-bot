@@ -264,6 +264,16 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
             await R.music_callback(self.cq(f"mu:sp:{sid}:0"), bot=None)
         self.assertEqual(spawned, ["deliver_audio"])
 
+    async def test_search_pick_with_assistant_still_sends_file_not_call(self):
+        """بند 2: زر نتيجة «بحث» يرسل الملف للقروب حتى لو المساعد شغال، وما يشغله بالمكالمة."""
+        sid = E.save_search("q", [{"id": "a", "title": "A", "duration": 60, "channel": "c",
+                                   "url": "https://youtu.be/a"}], 55)
+        spawned = []
+        with patch.object(E, "ENABLED", True), patch.object(E, "send", new=AsyncMock()), \
+             patch.object(R, "spawn", new=lambda c: (spawned.append(c.cr_code.co_name), c.close())):
+            await R.music_callback(self.cq(f"mu:sp:{sid}:0"), bot=None)
+        self.assertEqual(spawned, ["deliver_audio"])
+
 
 class EnginePureTests(unittest.TestCase):
     def test_fav_page_paging_and_buttons(self):
