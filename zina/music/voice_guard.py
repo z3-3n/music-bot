@@ -3,7 +3,7 @@
 يشتغل بس بالقروبات اللي كتب فيها المشرف «تفعيل سب المكالمات» (call_swear_monitor):
 1. حساب المساعد يدخل أي مكالمة صوتية مفتوحة بالقروب (بدون صوت) ويسمع.
 2. صوت كل متكلم ينقسم لمقاطع (لما يسكت أو كل 12 ثانية).
-3. المقطع يتحوّل لنص عن طريق Groq (Whisper) بنفس GROQ_API_KEY.
+3. المقطع يتحوّل لنص عن طريق Groq (Whisper) بمفاتيح Groq (zina/ai_pool.py).
 4. النص يتفحص بقائمة السب (zina/profanity.py — نفس قائمة قفل السب بالشات).
 5. اللي سب: ينكتم بالمكالمة، ويتعاقب بعقوبة الحماية حق زينا (كتم ساعة أو طرد)،
    والمشرفين وأصحاب الرتب مستثنين.
@@ -22,13 +22,13 @@ from array import array
 from collections import deque
 from dataclasses import dataclass, field
 
+from zina import ai_pool
 from zina.music import engine as E
 from zina.profanity import find_insult
 
 log = logging.getLogger("zina.music.guard")
 
 FEATURE = "call_swear_monitor"
-STT_MODEL = (os.getenv("CALL_STT_MODEL") or "whisper-large-v3-turbo").strip()
 SAMPLE_RATE = 24000            # AudioQuality.LOW = 24kHz mono
 BYTES_PER_SECOND = SAMPLE_RATE * 2
 LEVEL_THRESHOLD = int(os.getenv("CALL_VOICE_THRESHOLD") or 450)   # مستوى الصوت اللي يعتبر كلام
@@ -36,8 +36,11 @@ SILENCE_GAP = 0.9              # ثواني سكوت تقفل المقطع
 MAX_SEGMENT = 12.0             # أطول مقطع
 MIN_SPEECH = 0.6               # أقل كلام فعلي يستاهل يتحول لنص
 MAX_PENDING = 12               # مقاطع بالانتظار (الزايد ينرمى عشان ما نتأخر)
-MAX_PER_MINUTE = 18            # حد Groq المجاني 20 بالدقيقة
-MAX_PER_DAY = 1900             # حد Groq المجاني 2000 باليوم
+# حد Groq المجاني لكل حساب ولكل نموذج Whisper: 20 بالدقيقة و2000 باليوم.
+# مع أكثر من مفتاح (من حسابات مختلفة) الحد يتضاعف؛ ولو مفتاح خلص، ai_pool ينتقل للي بعده.
+_STT_SLOTS = max(1, len(ai_pool.POOL.providers)) * max(1, len(ai_pool.POOL.stt_models))
+MAX_PER_MINUTE = 18 * _STT_SLOTS
+MAX_PER_DAY = 1900 * _STT_SLOTS
 PUNISH_COOLDOWN = 60.0
 MONITOR_EVERY = 15.0
 
@@ -52,7 +55,6 @@ _QUEUE: asyncio.Queue | None = None
 _TASKS: list[asyncio.Task] = []
 _CALL_TIMES: deque = deque()
 _DAY = {"day": "", "count": 0}
-_GROQ = None
 
 
 @dataclass
@@ -138,15 +140,6 @@ async def on_frames(_, update) -> None:
 
 
 # ═══════════════════════════ تحويل الصوت لنص ═══════════════════════════
-def _groq():
-    global _GROQ
-    if _GROQ is None:
-        from groq import AsyncGroq
-
-        _GROQ = AsyncGroq(api_key=E.CFG["groq_key"])
-    return _GROQ
-
-
 async def _rate_limit() -> bool:
     """يرجّع False إذا خلصنا حد اليوم."""
     today = time.strftime("%Y-%m-%d", time.gmtime())
@@ -172,14 +165,9 @@ async def transcribe(pcm: bytes) -> str:
             _DAY["count"] += 1
             log.warning("🎙 خلص حد Groq اليومي لتحويل الصوت — مراقبة سب المكالمات بترجع بكرة")
         return ""
-    result = await _groq().audio.transcriptions.create(
-        file=("speech.wav", to_wav(pcm)),
-        model=STT_MODEL,
-        language="ar",
-        response_format="json",
-        temperature=0,
+    return await ai_pool.POOL.transcribe(
+        to_wav(pcm), language="ar", response_format="json", temperature=0,
     )
-    return (getattr(result, "text", "") or "").strip()
 
 
 async def worker() -> None:
@@ -202,8 +190,8 @@ async def worker() -> None:
             raise
         except Exception as exc:  # noqa: BLE001
             text = str(exc)
-            if "429" in text or "rate_limit" in text.lower():
-                log.warning("🎙 Groq وصل الحد — نوقف التحويل دقيقة")
+            if isinstance(exc, ai_pool.AIUnavailable):
+                log.warning("🎙 كل مفاتيح تحويل الصوت وصلت الحد — نوقف دقيقة")
                 await asyncio.sleep(60)
             else:
                 log.warning("🎙 فشل تحويل الصوت: %s", text[:200])
@@ -449,7 +437,7 @@ def on_toggle(chat_id: int, enabled: bool) -> str:
     )
     if not E.ENABLED:
         note += f"\n⚠️ ما راح تشتغل الحين: {E.DISABLED_REASON}"
-    elif not E.CFG["groq_key"]:
+    elif not E.stt_ready():
         note += "\n⚠️ ما راح تشتغل الحين: ناقص GROQ_API_KEY في ملف .env"
     elif ACTIVE:
         _spawn(check_chat(chat_id))
@@ -459,7 +447,7 @@ def on_toggle(chat_id: int, enabled: bool) -> str:
 async def start() -> bool:
     """ينادى من start_music بعد ما يشتغل حساب المساعد."""
     global ACTIVE, _QUEUE
-    if not E.CFG["groq_key"]:
+    if not E.stt_ready():
         log.warning("🎙 مراقبة سب المكالمات متوقفة: ناقص GROQ_API_KEY")
         return False
     try:

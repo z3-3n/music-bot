@@ -54,9 +54,12 @@
 | `API_HASH` | ✅ | من https://my.telegram.org |
 | `SESSION_STRING` | ✅ | جلسة Pyrogram لحساب المساعد |
 | `GROQ_API_KEY` | اختياري | نفس مفتاح زينا — يستخدم للبحث الذكي في `يوت` |
-| `MUSIC_AI_MODEL` | اختياري | موديل Groq للبحث الذكي (افتراضي `llama-3.3-70b-versatile`) |
+| `MUSIC_AI_MODEL` | اختياري | نموذج خاص لبحث يوت (فاضي = نفس نماذج زينا) |
 | `MAX_DURATION` | اختياري | أقصى مدة للمقطع بالثواني (افتراضي 3600، و 0 = بلا حد) |
 | `COOKIES_FILE` | اختياري | ملف كوكيز يوتيوب (افتراضي `cookies.txt`) |
+| `GROQ_API_KEY_2`, `_3`… | اختياري | مفاتيح Groq إضافية؛ البوت يوزع الطلبات عليها وينتقل للثاني إذا الأول خلص حده |
+| `AI_FALLBACK_MODELS` | اختياري | النماذج الاحتياطية (افتراضي `openai/gpt-oss-120b,qwen/qwen3.8-27b`) |
+| `EXTRA_AI_API_KEY` / `EXTRA_AI_BASE_URL` / `EXTRA_AI_MODEL` | اختياري | مزوّد ثالث متوافق مع OpenAI، آخر احتياط |
 | `MUSIC_FAVORITES_FILE` | اختياري | مسار ملف المفضلة (افتراضي `favorites.json`) |
 | `CALL_STT_MODEL` | اختياري | موديل تحويل الصوت لنص لمراقبة سب المكالمات (افتراضي `whisper-large-v3-turbo`) |
 | `CALL_VOICE_THRESHOLD` | اختياري | حساسية كشف الكلام بالمكالمة (افتراضي 450؛ أكبر = يتجاهل الأصوات الخفيفة) |

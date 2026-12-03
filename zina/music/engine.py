@@ -24,8 +24,9 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import aiohttp
 from aiogram import Bot
+
+from zina import ai_pool
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import (
     FSInputFile,
@@ -73,7 +74,6 @@ def _env_int(name: str, default: int = 0) -> int:
 BASE_DIR = Path(__file__).resolve().parents[2]
 DOWNLOADS_DIR = BASE_DIR / "downloads"
 FAVORITES_FILE = Path(os.getenv("MUSIC_FAVORITES_FILE") or (BASE_DIR / "favorites.json"))
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 SEARCH_PAGE_SIZE = 5
 SEARCH_RESULTS = 25
@@ -91,8 +91,8 @@ def _cfg():
         "api_id": _env_int("API_ID"),
         "api_hash": (os.getenv("API_HASH") or "").strip(),
         "session": (os.getenv("SESSION_STRING") or "").strip(),
-        "groq_key": (os.getenv("GROQ_API_KEY") or "").strip(),
-        "groq_model": (os.getenv("MUSIC_AI_MODEL") or "llama-3.3-70b-versatile").strip(),
+        # فاضي = نفس نماذج زينا (AI_MODEL ثم الاحتياطية). llama-3.3-70b صار للمؤسسات فقط بـ Groq.
+        "groq_model": (os.getenv("MUSIC_AI_MODEL") or "").strip() or None,
         "max_duration": _env_int("MAX_DURATION", 3600),
         "cookies": cookies,
     }
@@ -581,28 +581,46 @@ PICK_PROMPT = (
 )
 
 
-async def groq_json(system: str, user: str, max_tokens: int = 300) -> dict | None:
-    if not CFG["groq_key"]:
-        return None
-    payload = {
-        "model": CFG["groq_model"],
-        "temperature": 0.2,
-        "max_tokens": max_tokens,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-    }
-    headers = {"Authorization": f"Bearer {CFG['groq_key']}", "Content-Type": "application/json"}
+def ai_ready() -> bool:
+    return ai_pool.POOL.configured
+
+
+def stt_ready() -> bool:
+    """تحويل الصوت لنص (سب المكالمات) يحتاج مفتاح Groq."""
+    return bool(ai_pool.POOL.providers)
+
+
+def _json_from(text: str) -> dict | None:
+    text = (text or "").strip()
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-            async with session.post(GROQ_URL, json=payload, headers=headers) as resp:
-                data = await resp.json(content_type=None)
-                if resp.status != 200:
-                    log.warning("Groq HTTP %s: %s", resp.status, str(data)[:300])
-                    return None
-        parsed = json.loads(data["choices"][0]["message"]["content"])
-        return parsed if isinstance(parsed, dict) else None
+        parsed = json.loads(text)
+    except ValueError:
+        match = re.search(r"\{.*\}", text, re.S)  # بعض النماذج تحط كلام حول الـ JSON
+        if not match:
+            return None
+        try:
+            parsed = json.loads(match.group(0))
+        except ValueError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def groq_json(system: str, user: str, max_tokens: int = 300) -> dict | None:
+    if not ai_ready():
+        return None
+    try:
+        res = await ai_pool.POOL.chat(
+            model=CFG["groq_model"],
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            temperature=0.2,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
+            reasoning="low",
+            timeout=12.0,
+        )
+        return _json_from(res.choices[0].message.content)
     except Exception as exc:  # noqa: BLE001
-        log.warning("Groq فشل: %s", exc)
+        log.warning("الذكاء فشل (بحث الأغاني): %s", exc)
         return None
 
 
@@ -615,7 +633,7 @@ async def smart_search(hint: str) -> tuple[dict | None, dict | None]:
     if not results:
         return None, guess
     index = 0
-    if CFG["groq_key"] and len(results) > 1:
+    if ai_ready() and len(results) > 1:
         listing = "\n".join(
             f"{i}. {r['title']} | القناة: {r['channel']} | المدة: {fmt_time(r['duration'])}"
             for i, r in enumerate(results)
@@ -1380,7 +1398,7 @@ async def start_music(bot: Bot) -> bool:
     except Exception:  # noqa: BLE001
         log.exception("🎙 مراقبة سب المكالمات ما اشتغلت")
     log.info("🎵 الموسيقى شغالة — المساعد: %s (%s) | Groq: %s | deno: %s",
-             ASSISTANT_USERNAME or "-", ASSISTANT_ID, "شغال" if CFG["groq_key"] else "متوقف",
+             ASSISTANT_USERNAME or "-", ASSISTANT_ID, "شغال" if ai_ready() else "متوقف",
              "موجود" if DENO_PATH else "غير موجود")
     return True
 

@@ -9,7 +9,6 @@ import time
 from aiogram import F, Router
 from aiogram.filters import BaseFilter
 from aiogram.types import Message
-from groq import AsyncGroq
 
 from zina.ai_memory import (
     CONCISE_MAX_TOKENS,
@@ -25,6 +24,7 @@ from zina.db import _connect, all_rows, execute, one
 from zina.gender import gender_note
 from zina.group_controls import is_feature_enabled
 from zina.member_names import linked_member_names
+from zina import ai_pool
 from zina.roles import BASIC_POWER, GLOBAL_DEVELOPER_POWER, power
 
 router = Router()
@@ -32,8 +32,8 @@ logger = logging.getLogger(__name__)
 AI_TOGGLE_PATTERN = re.compile(
     r"^\.(تشغيل الذكاء(?: الاصطناعي)?|(?:إيقاف|ايقاف) الذكاء(?: الاصطناعي)?)( لل[كک]ل| للجميع)?$"
 )
-_ai_key = os.getenv("GROQ_API_KEY", "").strip()
-_ai = AsyncGroq(api_key=_ai_key) if _ai_key else None
+# كل مفاتيح Groq + النماذج الاحتياطية (zina/ai_pool.py). تفكير «low» = رد أسرع.
+_ai = ai_pool.client(timeout=20.0, reasoning="low")
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 
 @router.message(F.text.regexp(AI_TOGGLE_PATTERN))

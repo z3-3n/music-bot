@@ -163,6 +163,9 @@ async def main():
     # حساب مساعد الموسيقى يشتغل بالخلفية: لو فشل أو ناقص، زينا يكمل عادي بدون موسيقى.
     music_task = asyncio.create_task(start_music(bot), name="music-assistant")
     logger.info("ZEENA is starting")
+    from zina import ai_pool
+
+    logger.info("🤖 الذكاء: %s", ai_pool.POOL.describe() if ai_pool.POOL.configured else "متوقف (ما فيه GROQ_API_KEY)")
     try:
         await _run_polling_with_retry(dp, bot)
     finally:

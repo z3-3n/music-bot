@@ -17,7 +17,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
-from groq import AsyncGroq
+from zina import ai_pool
 
 from zina.bank import apply_points_in_transaction
 from zina.db import _connect, execute
@@ -30,8 +30,7 @@ QUIZ_DURATION_SECONDS = 180
 CORRECT_RESULT_TEXT = "ياخطيييير جاوبت صح انت ذكي😉 مبروك عليك حصلت خمس نقاط"
 WRONG_ANSWER_TEXT = "خطأ ياتنح روح قوي معلوماتك اكثر وارجع تعال عندي اسأل😏😜"
 AI_QUIZ_COMMANDS = {".سؤال ذكاء", ".سؤال الذكاء", ".سؤال بالذكاء"}
-_AI_KEY = os.getenv("GROQ_API_KEY", "").strip()
-_AI = AsyncGroq(api_key=_AI_KEY, timeout=25.0, max_retries=0) if _AI_KEY else None
+_AI = ai_pool.client(timeout=25.0)
 _AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 _chat_start_locks: dict[int, asyncio.Lock] = {}
 

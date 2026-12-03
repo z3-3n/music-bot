@@ -1,0 +1,286 @@
+"""مجمّع الذكاء الاصطناعي: كل مفاتيح Groq + كل النماذج + مزوّد احتياطي اختياري.
+
+كل أجزاء البوت (سؤال+، الرد العام، الهمسات، المسابقات، سؤال الذكاء، بحث يوت، سب المكالمات)
+تمر من هنا. لو نموذج أو مفتاح خلص حده المجاني (429) أو تعطل، ينتقل فوراً للي بعده،
+ويتذكر إنه «مبرّد» لين يرجع، فما يضيع وقت عليه بالطلبات الجاية.
+
+الترتيب (الأسرع أول):
+  1. AI_MODEL على مفاتيح Groq بالتناوب (يوزّع الضغط على المفاتيح)
+  2. نماذج AI_FALLBACK_MODELS على مفاتيح Groq
+  3. المزوّد الاحتياطي EXTRA_AI_* (أي خدمة متوافقة مع OpenAI) إذا موجود
+
+المتغيرات (كلها اختيارية ما عدا مفتاح واحد على الأقل):
+  GROQ_API_KEY, GROQ_API_KEY_2, GROQ_API_KEY_3 ...  (أو GROQ_API_KEYS=key1,key2)
+  AI_MODEL=openai/gpt-oss-20b
+  AI_FALLBACK_MODELS=openai/gpt-oss-120b,qwen/qwen3.8-27b
+  EXTRA_AI_API_KEY, EXTRA_AI_BASE_URL, EXTRA_AI_MODEL
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_MODEL = "openai/gpt-oss-20b"            # الأسرع في Groq (~1000 توكن/ثانية)
+DEFAULT_FALLBACKS = "openai/gpt-oss-120b,qwen/qwen3.8-27b"
+DEFAULT_STT_MODELS = ("whisper-large-v3-turbo", "whisper-large-v3")
+_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.S | re.I)
+# أخطاء تعني إن النموذج نفسه مو متاح (انحذف أو صار للمؤسسات فقط)
+_MODEL_GONE_HINTS = ("model_not_found", "model_decommissioned", "does not exist", "not available",
+                     "decommissioned", "no access", "not found", "unsupported model")
+
+
+class AIUnavailable(RuntimeError):
+    """كل المفاتيح والنماذج فشلت أو مبرّدة."""
+
+
+def _split(value: str | None) -> list[str]:
+    return [part.strip() for part in re.split(r"[,\s]+", value or "") if part.strip()]
+
+
+def _unique(items) -> list:
+    seen, out = set(), []
+    for item in items:
+        if item and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def groq_keys(env=None) -> list[str]:
+    env = os.environ if env is None else env
+    keys = [env.get("GROQ_API_KEY", "")]
+    numbered = sorted(
+        (int(m.group(1)), value)
+        for name, value in env.items()
+        if (m := re.fullmatch(r"GROQ_API_KEY_?(\d+)", name))
+    )
+    keys += [value for _, value in numbered]
+    keys += _split(env.get("GROQ_API_KEYS"))
+    return _unique(key.strip() for key in keys)
+
+
+@dataclass
+class Provider:
+    name: str           # للسجل فقط — ما نطبع المفتاح أبداً
+    base_url: str
+    key: str
+    is_groq: bool = True
+
+
+@dataclass
+class Pool:
+    providers: list[Provider] = field(default_factory=list)   # مفاتيح Groq
+    models: list[str] = field(default_factory=list)
+    extra: Provider | None = None
+    extra_models: list[str] = field(default_factory=list)
+    stt_models: list[str] = field(default_factory=lambda: list(DEFAULT_STT_MODELS))
+    cooldown: dict[tuple[str, str], float] = field(default_factory=dict)
+    _turn: int = 0
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.providers or (self.extra and self.extra_models))
+
+    # ─────────────── اختيار المرشحين ───────────────
+    def _cooled(self, provider: Provider, model: str, now: float) -> bool:
+        return self.cooldown.get((provider.name, model), float("-inf")) > now or \
+            self.cooldown.get((provider.name, "*"), float("-inf")) > now
+
+    def candidates(self, model: str | None = None, *, stt: bool = False) -> list[tuple[Provider, str]]:
+        now = time.monotonic()
+        keys = list(self.providers)
+        if keys:  # تناوب: كل طلب يبدأ بمفتاح مختلف عشان الضغط يتوزع
+            start = self._turn % len(keys)
+            self._turn += 1
+            keys = keys[start:] + keys[:start]
+        models = list(self.stt_models) if stt else _unique([model, *self.models])
+        out = [(p, m) for m in models for p in keys if not self._cooled(p, m, now)]
+        if not stt and self.extra:
+            out += [(self.extra, m) for m in self.extra_models if not self._cooled(self.extra, m, now)]
+        return out
+
+    def _cool(self, provider: Provider, model: str, seconds: float, why: str) -> None:
+        seconds = max(1.0, min(seconds, 24 * 3600))
+        self.cooldown[(provider.name, model)] = time.monotonic() + seconds
+        logger.warning("🤖 %s / %s مبرّد %d ثانية (%s) — ننتقل للي بعده", provider.name, model, seconds, why)
+
+    def _handle_error(self, provider: Provider, model: str, status: int, body: str, headers) -> None:
+        low = body.lower()
+        if status == 429:
+            try:
+                wait = float(headers.get("retry-after") or 0)
+            except ValueError:
+                wait = 0
+            daily = "per day" in low or "(rpd)" in low or "(tpd)" in low
+            self._cool(provider, model, wait or (600 if daily else 30), "خلص حد اليوم" if daily else "حد الدقيقة")
+        elif status in (401, 403) and not any(h in low for h in _MODEL_GONE_HINTS):
+            self.cooldown[(provider.name, "*")] = time.monotonic() + 3600
+            logger.error("🤖 مفتاح %s مرفوض (HTTP %s) — نتجاهله ساعة. تأكد منه في .env", provider.name, status)
+        elif status in (400, 403, 404) and any(h in low for h in _MODEL_GONE_HINTS):
+            self._cool(provider, model, 6 * 3600, "النموذج مو متاح")
+        elif status >= 500:
+            self._cool(provider, model, 20, f"خطأ بالخدمة {status}")
+        # 400/413 العادية (طلب كبير مثلاً) تخص هذا الطلب بس: نجرب اللي بعده بدون تبريد
+
+    # ─────────────── HTTP ───────────────
+    _clients: dict = field(default_factory=dict)
+
+    def _http(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        client = self._clients.get(id(loop))
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(
+                timeout=httpx.Timeout(30.0, connect=5.0),
+                limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=60),
+            )
+            self._clients = {id(loop): client}
+        return client
+
+    async def _post(self, provider: Provider, path: str, timeout: float, **kwargs) -> httpx.Response:
+        return await self._http().post(
+            provider.base_url.rstrip("/") + path,
+            headers={"Authorization": f"Bearer {provider.key}"},
+            timeout=httpx.Timeout(timeout, connect=5.0),
+            **kwargs,
+        )
+
+    @staticmethod
+    def _payload(provider: Provider, model: str, kwargs: dict, reasoning: str | None) -> dict:
+        payload = {k: v for k, v in kwargs.items() if v is not None}
+        payload["model"] = model
+        is_gpt_oss = "gpt-oss" in model
+        if not (provider.is_groq and is_gpt_oss):
+            payload.pop("reasoning_effort", None)
+        elif reasoning and "reasoning_effort" not in payload:
+            payload["reasoning_effort"] = reasoning
+        if provider.is_groq and "qwen" in model:
+            payload.setdefault("reasoning_format", "hidden")
+        if not provider.is_groq:
+            payload.pop("reasoning_format", None)
+            payload.pop("response_format", None)
+        return payload
+
+    async def chat(self, *, model: str | None = None, timeout: float = 25.0,
+                   reasoning: str | None = None, **kwargs) -> SimpleNamespace:
+        attempts = self.candidates(model)
+        if not attempts:
+            raise AIUnavailable("كل مفاتيح ونماذج الذكاء مبرّدة أو غير مضبوطة")
+        deadline = time.monotonic() + timeout * 1.6
+        last = "no attempt"
+        for provider, name in attempts:
+            left = deadline - time.monotonic()
+            if left <= 1:
+                break
+            try:
+                resp = await self._post(provider, "/chat/completions", min(timeout, left),
+                                        json=self._payload(provider, name, kwargs, reasoning))
+            except httpx.TimeoutException:
+                self._cool(provider, name, 15, "بطيء/مهلة")
+                last = f"{provider.name}/{name}: timeout"
+                continue
+            except httpx.HTTPError as exc:
+                last = f"{provider.name}/{name}: {exc.__class__.__name__}"
+                continue
+            if resp.status_code == 200:
+                try:
+                    data = resp.json()
+                    content = data["choices"][0]["message"].get("content") or ""
+                except (ValueError, KeyError, IndexError, TypeError):
+                    last = f"{provider.name}/{name}: bad json"
+                    continue
+                content = _THINK_RE.sub("", content).strip()
+                return SimpleNamespace(
+                    model=name, provider=provider.name,
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=content, role="assistant"))],
+                )
+            self._handle_error(provider, name, resp.status_code, resp.text[:500], resp.headers)
+            last = f"{provider.name}/{name}: HTTP {resp.status_code}"
+        raise AIUnavailable(f"فشل الذكاء ({last})")
+
+    async def transcribe(self, audio: bytes, filename: str = "speech.wav", timeout: float = 20.0,
+                         **params) -> str:
+        attempts = self.candidates(stt=True)
+        if not attempts:
+            raise AIUnavailable("مفاتيح تحويل الصوت كلها مبرّدة")
+        data = {k: str(v) for k, v in params.items() if v is not None}
+        last = "no attempt"
+        for provider, name in attempts:
+            try:
+                resp = await self._post(provider, "/audio/transcriptions", timeout,
+                                        data={**data, "model": name},
+                                        files={"file": (filename, audio, "audio/wav")})
+            except httpx.HTTPError as exc:
+                last = f"{provider.name}/{name}: {exc.__class__.__name__}"
+                continue
+            if resp.status_code == 200:
+                try:
+                    return (resp.json().get("text") or "").strip()
+                except ValueError:
+                    return resp.text.strip()
+            self._handle_error(provider, name, resp.status_code, resp.text[:500], resp.headers)
+            last = f"{provider.name}/{name}: HTTP {resp.status_code}"
+        raise AIUnavailable(f"فشل تحويل الصوت ({last})")
+
+    def describe(self) -> str:
+        parts = [f"{len(self.providers)} مفتاح Groq", "النماذج: " + " ← ".join(self.models)]
+        if self.extra:
+            parts.append(f"احتياطي: {self.extra.name} ({', '.join(self.extra_models) or 'بدون نموذج!'})")
+        return " | ".join(parts)
+
+
+def build_pool(env=None) -> Pool:
+    env = os.environ if env is None else env
+    keys = groq_keys(env)
+    providers = [Provider(f"groq#{i + 1}", GROQ_BASE_URL, key) for i, key in enumerate(keys)]
+    models = _unique([(env.get("AI_MODEL") or DEFAULT_MODEL).strip(),
+                      *_split(env.get("AI_FALLBACK_MODELS", DEFAULT_FALLBACKS))])
+    extra = None
+    extra_key = (env.get("EXTRA_AI_API_KEY") or "").strip()
+    extra_url = (env.get("EXTRA_AI_BASE_URL") or "").strip()
+    if extra_key and extra_url:
+        extra = Provider("extra", extra_url, extra_key, is_groq=False)
+    elif extra_key:
+        logger.warning("🤖 EXTRA_AI_API_KEY موجود بس ناقص EXTRA_AI_BASE_URL — المزوّد الاحتياطي متوقف")
+    stt = _split(env.get("CALL_STT_MODEL")) or list(DEFAULT_STT_MODELS)
+    return Pool(providers=providers, models=models, extra=extra,
+                extra_models=_split(env.get("EXTRA_AI_MODEL")) if extra else [],
+                stt_models=_unique([*stt, *DEFAULT_STT_MODELS]))
+
+
+POOL = build_pool()
+
+
+class _Completions:
+    def __init__(self, client: "AIClient"):
+        self._client = client
+
+    async def create(self, **kwargs) -> Any:
+        kwargs.setdefault("timeout", self._client.timeout)
+        if self._client.reasoning:
+            kwargs.setdefault("reasoning", self._client.reasoning)
+        return await self._client.pool.chat(**kwargs)
+
+
+class AIClient:
+    """نفس شكل AsyncGroq (client.chat.completions.create) عشان الكود القديم يشتغل بدون تغيير."""
+
+    def __init__(self, pool: Pool, timeout: float = 25.0, reasoning: str | None = None):
+        self.pool, self.timeout, self.reasoning = pool, timeout, reasoning
+        self.chat = SimpleNamespace(completions=_Completions(self))
+
+
+def client(timeout: float = 25.0, reasoning: str | None = None) -> AIClient | None:
+    """يرجّع None إذا ما فيه ولا مفتاح — نفس سلوك `_ai = None` القديم."""
+    return AIClient(POOL, timeout, reasoning) if POOL.configured else None

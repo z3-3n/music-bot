@@ -17,7 +17,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
-from groq import AsyncGroq
+from zina import ai_pool
 
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
@@ -46,8 +46,7 @@ async def _get_bot_username(bot) -> str:
     return _bot_username_cache
 
 
-_ai_key = os.getenv("GROQ_API_KEY", "").strip()
-_ai = AsyncGroq(api_key=_ai_key, timeout=45.0, max_retries=0) if _ai_key else None
+_ai = ai_pool.client(timeout=45.0)
 _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 CONTEST_START_PATTERN = r"^/start\s+contest_(?:manual|ai)_-?\d+_\d+$|^/start\s+contest_more_\d+$"
 LETTERS = ("أ", "ب", "ج", "د")
