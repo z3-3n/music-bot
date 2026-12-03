@@ -51,6 +51,8 @@ _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 CONTEST_START_PATTERN = r"^/start\s+contest_(?:manual|ai)_-?\d+_\d+$|^/start\s+contest_more_\d+$"
 LETTERS = ("أ", "ب", "ج", "د")
 DURATIONS = (0, 5, 10, 15, 20, 30, 45, 60)
+MAX_AI_QUESTIONS = 50
+AI_BATCH_SIZE = 15
 CATEGORIES = ("دينية", "ثقافية", "رياضيات", "علوم", "تاريخ", "جغرافيا", "ألغاز وذكاء", "رياضة", "تقنية", "معلومات عامة", "منوعات")
 LEVELS = ("سهل", "متوسط", "صعب")
 
@@ -74,7 +76,7 @@ class PrivateWizardFilter(BaseFilter):
         if whisper_input:
             return False
         row = await _private_draft(message.from_user.id, message.bot)
-        return bool(row and row[5] in ("question", "options", "delete_number"))
+        return bool(row and row[5] in ("question", "options", "delete_number", "ai_count_input"))
 
 
 class NumericContestFilter(BaseFilter):
@@ -275,7 +277,7 @@ async def _private_draft(user_id, bot=None):
         "FROM contest_drafts WHERE creator_id=? AND state NOT IN ('launched','cancelled') "
         "ORDER BY id DESC LIMIT 1", (user_id,)
     )
-    if own and own[5] in ("question", "options", "delete_number"):
+    if own and own[5] in ("question", "options", "delete_number", "ai_count_input"):
         return own
     if bot is None:
         return own
@@ -561,7 +563,10 @@ async def contest_callbacks(q: CallbackQuery):
             await execute("UPDATE contest_drafts SET pending_json=?,state='ai_count' WHERE id=?", (json.dumps(pending,ensure_ascii=False),draft_id))
             await q.message.edit_text("كم سؤالاً تريد؟", reply_markup=_kb([
                 [InlineKeyboardButton(text=str(n),callback_data=f"ct:count:{n}:{draft_id}")] for n in (5,10,15,20,30)
-            ]))
+            ] + [[InlineKeyboardButton(text="✏️ اختيار عدد الأسئلة",callback_data=f"ct:count:custom:{draft_id}")]]))
+        elif action == "count" and parts[2] == "custom":
+            await execute("UPDATE contest_drafts SET state='ai_count_input' WHERE id=?", (draft_id,))
+            await q.message.edit_text(f"✏️ أرسل عدد الأسئلة اللي تبيها (من 1 إلى {MAX_AI_QUESTIONS}).")
         elif action == "count":
             pending = json.loads(d[6] or "{}")
             pending["count"] = int(parts[2])
@@ -668,6 +673,26 @@ async def contest_callbacks(q: CallbackQuery):
         await q.message.edit_text("✅ تم حفظ مدة الإجابة: "+("بدون مؤقت" if duration==0 else f"{duration} ثانية"))
         return
 
+    if action == "skip":
+        session_id=int(parts[2])
+        s=await one("SELECT status,current_no FROM contest_sessions WHERE id=?",(session_id,))
+        if not s:
+            await _safe_callback_answer(q, "المسابقة غير موجودة.", show_alert=True)
+            return
+        if not await _is_contest_starter(session_id,user_id):
+            await _safe_callback_answer(
+                q, "تخطي السؤال متاح لمن أعدّ المسابقة أو مالك المجموعة أو من وُكّل.", show_alert=True,
+            )
+            return
+        if s[0] != "active":
+            await _safe_callback_answer(q, "المسابقة متوقفة أو منتهية.", show_alert=True)
+            return
+        skipped = await _skip_question(q.bot, session_id, s[1])
+        await _safe_callback_answer(
+            q, "⏭ تم تخطي السؤال." if skipped else "السؤال انحسم بالفعل.", show_alert=not skipped,
+        )
+        return
+
     if action in ("next","pause","resume"):
         session_id=int(parts[2])
         s=await one("SELECT id,draft_id,chat_id,creator_id,status,current_no,intro_message_id,question_message_id FROM contest_sessions WHERE id=?",(session_id,))
@@ -745,6 +770,7 @@ def _session_keyboard(session_id,status):
 
 def _question_keyboard(session_id: int, answer_rows=None):
     rows = list(answer_rows or [])
+    rows.append([InlineKeyboardButton(text="⏭ تخطي السؤال", callback_data=f"ct:skip:{session_id}")])
     rows.append([
         InlineKeyboardButton(text="⏸ إيقاف مؤقت", callback_data=f"ct:pause:{session_id}"),
         InlineKeyboardButton(text="🛑 إنهاء المسابقة", callback_data=f"ct:finish:{session_id}"),
@@ -826,35 +852,52 @@ async def _generate_ai_questions(message,draft_id,pending):
         await message.answer("لم يتم ربط الذكاء الاصطناعي. أضف GROQ_API_KEY إلى أسرار الاستضافة ثم أعد إعداد المسابقة.")
         await execute("UPDATE contest_drafts SET state='ai_error' WHERE id=?", (draft_id,))
         return
-    count=int(pending["count"])
-    prompt=("أنشئ أسئلة اختيار من متعدد باللغة العربية بصيغة JSON فقط، مصفوفة عناصرها "
-        "question ونص السؤال، options أربعة نصوص، correct_index رقم من 0 إلى 3. "
-        f"المجال: {pending['category']}، المستوى: {pending['level']}، العدد: {count}. "
-        "اجعل الأسئلة دقيقة ومتنوعة وغير مكررة، ولا تضع أي نص خارج JSON.")
+    count=max(1, min(int(pending["count"]), MAX_AI_QUESTIONS))
     try:
-        result=await _ai.chat.completions.create(model=_ai_model,messages=[
-            {"role":"system","content":"أنت مولّد أسئلة مسابقات. أخرج JSON صحيحاً فقط، ولا تخمّن إجابات مشكوكاً فيها."},
-            {"role":"user","content":prompt}],temperature=0.35,max_tokens=7000)
-        raw=result.choices[0].message.content or ""
-        raw=re.sub(r"^\s*```(?:json)?|\`\`\`\s*$","",raw.strip(),flags=re.IGNORECASE)
-        data=json.loads(raw)
-        if not isinstance(data, list):
-            raise TypeError("expected list")
         clean = []
         seen = set()
-        for item in data:
-            question=str(item["question"]).strip()
-            options=[str(x).strip() for x in item["options"]]
-            correct=int(item["correct_index"])
-            key=question.casefold()
-            if (question and len(question) <= 500 and len(options) == 4
-                    and all(option and len(option) <= 55 for option in options)
-                    and len({option.casefold() for option in options}) == 4
-                    and 0 <= correct < 4 and key not in seen):
-                seen.add(key)
-                clean.append((question, options, correct))
-            if len(clean) >= count:
-                break
+        attempts = 0
+        # Large counts are generated in batches so one reply never gets cut off.
+        while len(clean) < count and attempts < (count // AI_BATCH_SIZE) + 3:
+            attempts += 1
+            batch = min(AI_BATCH_SIZE, count - len(clean))
+            avoid = "؛ ".join(q for q, _o, _c in clean[-30:])
+            prompt=("أنشئ أسئلة اختيار من متعدد باللغة العربية بصيغة JSON فقط، مصفوفة عناصرها "
+                "question ونص السؤال، options أربعة نصوص، correct_index رقم من 0 إلى 3. "
+                f"المجال: {pending['category']}، المستوى: {pending['level']}، العدد: {batch}. "
+                "اجعل الأسئلة دقيقة ومتنوعة وغير مكررة، ولا تضع أي نص خارج JSON."
+                + (f" لا تكرر هذه الأسئلة: {avoid}" if avoid else ""))
+            result=await _ai.chat.completions.create(model=_ai_model,messages=[
+                {"role":"system","content":"أنت مولّد أسئلة مسابقات. أخرج JSON صحيحاً فقط، ولا تخمّن إجابات مشكوكاً فيها."},
+                {"role":"user","content":prompt}],temperature=0.35,max_tokens=7000)
+            raw=result.choices[0].message.content or ""
+            raw=re.sub(r"^\s*```(?:json)?|\`\`\`\s*$","",raw.strip(),flags=re.IGNORECASE)
+            try:
+                data=json.loads(raw)
+            except ValueError:
+                if clean:
+                    continue
+                raise
+            if not isinstance(data, list):
+                if clean:
+                    continue
+                raise TypeError("expected list")
+            for item in data:
+                try:
+                    question=str(item["question"]).strip()
+                    options=[str(x).strip() for x in item["options"]]
+                    correct=int(item["correct_index"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                key=question.casefold()
+                if (question and len(question) <= 500 and len(options) == 4
+                        and all(option and len(option) <= 55 for option in options)
+                        and len({option.casefold() for option in options}) == 4
+                        and 0 <= correct < 4 and key not in seen):
+                    seen.add(key)
+                    clean.append((question, options, correct))
+                if len(clean) >= count:
+                    break
         if not clean:
             raise ValueError("empty question set")
         for n,(question,options,correct) in enumerate(clean,1):
@@ -1012,14 +1055,24 @@ async def _question_timeout(bot,session_id,qno,duration):
         await _close_question(bot,session_id,qno,None,None)
 
 
-async def _close_question(bot, session_id, qno, winner_id, display_name, answer_event=None):
+async def _close_question(bot, session_id, qno, winner_id, display_name, answer_event=None, skipped=False):
     async with _session_lock(session_id):
         return await _close_question_locked(
-            bot, session_id, qno, winner_id, display_name, answer_event
+            bot, session_id, qno, winner_id, display_name, answer_event, skipped
         )
 
 
-async def _close_question_locked(bot, session_id, qno, winner_id, display_name, answer_event=None):
+async def _skip_question(bot, session_id, qno) -> bool:
+    """«⏭ تخطي السؤال»: reveal the correct answer, then send the next question."""
+    if not qno or not await _close_question(bot, session_id, qno, None, None, skipped=True):
+        return False
+    # Keep the reveal message on screen: the next question must not delete it.
+    await execute("UPDATE contest_sessions SET question_message_id=NULL WHERE id=?", (session_id,))
+    await _publish_next(bot, session_id)
+    return True
+
+
+async def _close_question_locked(bot, session_id, qno, winner_id, display_name, answer_event=None, skipped=False):
     session = await one(
         "SELECT chat_id,question_message_id,draft_id,status,current_no "
         "FROM contest_sessions WHERE id=?", (session_id,)
@@ -1072,27 +1125,29 @@ async def _close_question_locked(bot, session_id, qno, winner_id, display_name, 
         )
         if answer_event:
             await _safe_callback_answer(answer_event, "✅ إجابة صحيحة! سُجلت لك نقطة.")
+    elif skipped:
+        result_text = (
+            f"⏭ <b>تم تخطي السؤال {qno}</b>\n"
+            f"الإجابة الصحيحة: <b>{correct_text}</b>"
+        )
     else:
         result_text = (
-            f"{custom_emoji('⏳', 7)} <b>انتهى وقت السؤال {qno}</b>\n"
-            f"الإجابة الصحيحة: <b>{correct_text}</b>\nلم تُسجل نقطة لهذا السؤال."
+            f"{custom_emoji('⏳', 7)} <b>انتهى وقت السؤال {qno}</b> ولا أحد جاوب صح.\n"
+            f"✅ الإجابة الصحيحة: <b>{correct_text}</b>\nلم تُسجل نقطة لهذا السؤال."
         )
+    markup = None if skipped else _session_keyboard(session_id, "active")
     try:
         if session[1]:
             await bot.edit_message_text(
                 chat_id=session[0], message_id=session[1], text=result_text,
-                reply_markup=_session_keyboard(session_id, "active"),
+                reply_markup=markup,
             )
         else:
-            await bot.send_message(
-                session[0], result_text, reply_markup=_session_keyboard(session_id, "active")
-            )
+            await bot.send_message(session[0], result_text, reply_markup=markup)
     except TelegramAPIError:
         log.exception("Could not update result on question message for session %s", session_id)
         try:
-            await bot.send_message(
-                session[0], result_text, reply_markup=_session_keyboard(session_id, "active")
-            )
+            await bot.send_message(session[0], result_text, reply_markup=markup)
         except TelegramAPIError:
             log.exception("Could not send result message for contest session %s", session_id)
     return True
@@ -1348,6 +1403,22 @@ async def private_contest_wizard(message:Message):
     if not d:
         return
     draft_id,chat_id,_creator,_mode,_answer_mode,state,pending_json,_duration,mute=d
+    if state=="ai_count_input":
+        raw = message.text.strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+        if not raw.isdigit() or not 1 <= int(raw) <= MAX_AI_QUESTIONS:
+            await message.answer(f"أرسل رقم فقط من 1 إلى {MAX_AI_QUESTIONS}.")
+            return
+        pending = json.loads(pending_json or "{}")
+        pending["count"] = int(raw)
+        await execute(
+            "UPDATE contest_drafts SET pending_json=?,state='ai_answer_mode' WHERE id=?",
+            (json.dumps(pending, ensure_ascii=False), draft_id),
+        )
+        await message.answer(
+            f"✅ العدد: {int(raw)} سؤال.\nكيف تريد استقبال الإجابات؟",
+            reply_markup=_answer_mode_keyboard(draft_id),
+        )
+        return
     if state=="question":
         question=message.text.strip()
         if len(question) < 3:

@@ -127,3 +127,22 @@ class AIQuizSessionTests(unittest.IsolatedAsyncioTestCase):
         query.message.edit_text.assert_awaited_once_with(
             ai_quiz.CORRECT_RESULT_TEXT, reply_markup=None
         )
+
+    async def test_timeout_without_correct_answer_reveals_the_answer(self):
+        quiz_id = await self._create_active_quiz(correct_option_id=3)
+        bot = SimpleNamespace(edit_message_text=AsyncMock())
+        await ai_quiz._expire_after(bot, -100, 55, quiz_id, 0)
+        self.assertEqual(
+            await db_module.one("SELECT status FROM ai_quiz_sessions WHERE id=?", (quiz_id,)), ("expired",)
+        )
+        text = bot.edit_message_text.await_args.kwargs["text"]
+        self.assertIn("الإجابة الصحيحة", text)
+        self.assertIn("د", text)
+
+    async def test_timeout_does_nothing_after_the_quiz_was_answered(self):
+        quiz_id = await self._create_active_quiz(correct_option_id=2)
+        await ai_quiz.ai_quiz_answer(self._callback(quiz_id, 2))
+        bot = SimpleNamespace(edit_message_text=AsyncMock())
+        await ai_quiz._expire_after(bot, -100, 55, quiz_id, 0)
+        bot.edit_message_text.assert_not_awaited()
+

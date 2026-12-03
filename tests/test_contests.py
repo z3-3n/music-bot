@@ -387,5 +387,141 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    async def _ai_draft(self, state="ai_count", pending=None):
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,state,pending_json) VALUES(-100123,55,'ai',?,?)",
+            (state, json.dumps(pending or {"category": "علوم", "level": "سهل"}, ensure_ascii=False)),
+        )
+        return draft.lastrowid
+
+    async def test_ai_count_keyboard_offers_custom_count_after_thirty(self):
+        draft_id = await self._ai_draft(state="ai_level")
+        query = SimpleNamespace(
+            id="lvl", data=f"ct:level:0:{draft_id}", from_user=SimpleNamespace(id=55),
+            answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock()),
+        )
+        await contests.contest_callbacks(query)
+        markup = query.message.edit_text.await_args.kwargs["reply_markup"]
+        labels = [b.text for row in markup.inline_keyboard for b in row]
+        self.assertEqual(labels[-2:], ["30", "✏️ اختيار عدد الأسئلة"])
+
+    async def test_custom_ai_question_count_is_asked_then_saved(self):
+        draft_id = await self._ai_draft()
+        query = SimpleNamespace(
+            id="cnt", data=f"ct:count:custom:{draft_id}", from_user=SimpleNamespace(id=55),
+            answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock()),
+        )
+        await contests.contest_callbacks(query)
+        self.assertEqual(await db.one("SELECT state FROM contest_drafts WHERE id=?", (draft_id,)), ("ai_count_input",))
+        self.assertIn("أرسل عدد الأسئلة", query.message.edit_text.await_args.args[0])
+
+        def private(text):
+            return SimpleNamespace(
+                chat=SimpleNamespace(type="private", id=55), from_user=SimpleNamespace(id=55),
+                text=text, bot=SimpleNamespace(), answer=AsyncMock(),
+            )
+
+        bad = private("100")
+        self.assertEqual((await contests._private_draft(55))[5], "ai_count_input")
+        await contests.private_contest_wizard(bad)
+        self.assertIn("من 1 إلى", bad.answer.await_args.args[0])
+        good = private("٢٣")
+        await contests.private_contest_wizard(good)
+        state, pending = await db.one("SELECT state,pending_json FROM contest_drafts WHERE id=?", (draft_id,))
+        self.assertEqual((state, json.loads(pending)["count"]), ("ai_answer_mode", 23))
+
+    async def test_large_ai_counts_are_generated_in_batches(self):
+        draft_id = await self._ai_draft(state="ai_generate")
+        calls = []
+
+        async def create(**kwargs):
+            calls.append(kwargs["messages"][1]["content"])
+            start = len(calls) * 100
+            items = [
+                {"question": f"سؤال رقم {start + i}", "options": ["أ", "ب", "ج", "د"], "correct_index": 1}
+                for i in range(15)
+            ]
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps(items, ensure_ascii=False)))])
+
+        fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        message = SimpleNamespace(answer=AsyncMock())
+        with patch.object(contests, "_ai", fake_ai):
+            await contests._generate_ai_questions(
+                message, draft_id, {"category": "علوم", "level": "سهل", "count": 40}
+            )
+        self.assertEqual(len(calls), 3)
+        self.assertIn("العدد: 10", calls[-1])
+        self.assertEqual(
+            await db.one("SELECT COUNT(*) FROM contest_questions WHERE draft_id=?", (draft_id,)), (40,)
+        )
+
+    async def _live_session(self, questions=2):
+        draft = await db.execute(
+            "INSERT INTO contest_drafts(chat_id,creator_id,mode,answer_mode,state) "
+            "VALUES(-100123,55,'manual','buttons','launched')"
+        )
+        for n in range(1, questions + 1):
+            await db.execute(
+                "INSERT INTO contest_questions(draft_id,question_no,question,options_json,correct_index,sent) "
+                "VALUES(?,?,?,?,1,?)",
+                (draft.lastrowid, n, f"سؤال {n}", json.dumps(["أ", "ب", "ج", "د"], ensure_ascii=False),
+                 1 if n == 1 else 0),
+            )
+        await db.execute(
+            "INSERT INTO contest_question_orders(session_id,question_no,order_json) VALUES(1,1,'[0,1,2,3]')"
+        )
+        session = await db.execute(
+            "INSERT INTO contest_sessions(draft_id,chat_id,creator_id,status,current_no,question_message_id) "
+            "VALUES(?,-100123,55,'active',1,900)", (draft.lastrowid,)
+        )
+        return draft.lastrowid, session.lastrowid
+
+    async def test_question_keyboard_has_skip_button(self):
+        datas = [b.callback_data for row in contests._question_keyboard(7).inline_keyboard for b in row]
+        self.assertIn("ct:skip:7", datas)
+
+    async def test_skip_reveals_answer_keeps_it_and_sends_next_question(self):
+        draft_id, session_id = await self._live_session()
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(), delete_message=AsyncMock(),
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=901)),
+        )
+        query = SimpleNamespace(
+            id="skip", data=f"ct:skip:{session_id}", from_user=SimpleNamespace(id=55), bot=bot,
+            answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()),
+        )
+        await contests.contest_callbacks(query)
+        reveal = bot.edit_message_text.await_args.kwargs
+        self.assertIn("تم تخطي السؤال 1", reveal["text"])
+        self.assertIn("الإجابة الصحيحة: <b>ب</b>", reveal["text"])
+        self.assertIsNone(reveal["reply_markup"])
+        bot.delete_message.assert_not_awaited()  # the reveal stays visible
+        self.assertEqual(
+            await db.one("SELECT current_no,question_message_id FROM contest_sessions WHERE id=?", (session_id,)),
+            (2, 901),
+        )
+        self.assertIn("السؤال 2", bot.send_message.await_args.args[1])
+
+    async def test_skip_is_only_for_the_contest_controller(self):
+        _draft_id, session_id = await self._live_session()
+        bot = SimpleNamespace(edit_message_text=AsyncMock(), send_message=AsyncMock())
+        query = SimpleNamespace(
+            id="skip2", data=f"ct:skip:{session_id}", from_user=SimpleNamespace(id=99), bot=bot,
+            answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()),
+        )
+        with patch.object(contests, "is_group_creator", new=AsyncMock(return_value=False)):
+            await contests.contest_callbacks(query)
+        bot.edit_message_text.assert_not_awaited()
+
+    async def test_timeout_without_winner_shows_the_correct_answer(self):
+        _draft_id, session_id = await self._live_session(questions=1)
+        bot = SimpleNamespace(edit_message_text=AsyncMock(), send_message=AsyncMock())
+        self.assertTrue(await contests._close_question(bot, session_id, 1, None, None))
+        text = bot.edit_message_text.await_args.kwargs["text"]
+        self.assertIn("ولا أحد جاوب صح", text)
+        self.assertIn("الإجابة الصحيحة: <b>ب</b>", text)
+
+
 if __name__ == "__main__":
     unittest.main()
