@@ -214,6 +214,12 @@ class VoiceGuardPunishTests(unittest.IsolatedAsyncioTestCase):
         G.mute_in_call.assert_awaited_once_with(-5, 42)
         self.assertIn("انكتم بالمكالمة", E.send.await_args.args[1])
 
+    async def test_first_offender_punished_right_after_server_boot(self):
+        # بعد تشغيل السيرفر مباشرة time.monotonic() تكون صغيرة (أقل من مهلة الـ60 ثانية)
+        with patch.object(G.time, "monotonic", return_value=5.0):
+            await G.punish(-5, 44)
+        self.punish.assert_awaited_once()
+
     async def test_admins_and_assistant_are_exempt(self):
         with patch("zina.roles.can_manage_group", new=AsyncMock(return_value=True)):
             await G.punish(-5, 43)

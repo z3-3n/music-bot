@@ -217,7 +217,7 @@ async def user_for_ssrc(chat_id: int, ssrc: int) -> int | None:
     if ssrc in users:
         return users[ssrc]
     now = time.monotonic()
-    if now - SSRC_REFRESHED.get(chat_id, 0) < 2:
+    if now - SSRC_REFRESHED.get(chat_id, float("-inf")) < 2:
         return None
     SSRC_REFRESHED[chat_id] = now
     try:
@@ -270,7 +270,7 @@ async def punish(chat_id: int, user_id: int) -> None:
         return
     key = (chat_id, user_id)
     now = time.monotonic()
-    if now - LAST_PUNISH.get(key, 0) < PUNISH_COOLDOWN:
+    if now - LAST_PUNISH.get(key, float("-inf")) < PUNISH_COOLDOWN:  # -inf: يشتغل حتى لو السيرفر تو اشتغل
         return
     bot = E.BOT
     if await has_bot_role(chat_id, user_id) or await can_manage_group(bot, chat_id, user_id):
