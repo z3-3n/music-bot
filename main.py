@@ -52,6 +52,7 @@ from zina.handlers import welcome_router
 from zina.media_commands import router as media_router
 from zina.member_replies import router as member_replies_router
 from zina.music import router as music_router
+from zina.tops import router as tops_router
 from zina.music import fav_name_router as music_fav_name_router
 from zina.music import start_music, stop_music
 from zina.owner_commands import router as owner_router
@@ -160,6 +161,7 @@ async def main():
     dp.include_router(media_router)
     dp.include_router(owner_router)
     dp.include_router(bank_router)
+    dp.include_router(tops_router)
     dp.include_router(games_router)
     dp.include_router(ai_quiz_router)
     dp.include_router(polls_router)
