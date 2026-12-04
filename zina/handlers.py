@@ -529,7 +529,15 @@ async def _command_catalog(chat_id: int, user_id: int, mode: str):
     return [unique[key] for key in sorted(unique)], locks
 
 
-def _command_menu_markup(token: str, page: int, commands: list[str], locks: dict[str, str], mode: str):
+def _locks_back_markup(owner_id: int) -> InlineKeyboardMarkup:
+    """زر الرجوع لقسم الأوامر في لوحة الإعدادات (مربوط بصاحب اللوحة)."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data=_panel_callback(owner_id, "locks"))
+    ]])
+
+
+def _command_menu_markup(token: str, page: int, commands: list[str], locks: dict[str, str], mode: str,
+                         owner_id: int = 0):
     page_size = 12
     start = page * page_size
     chunk = commands[start:start + page_size]
@@ -554,6 +562,8 @@ def _command_menu_markup(token: str, page: int, commands: list[str], locks: dict
     if navigation:
         rows.append(navigation)
     rows.append([InlineKeyboardButton(text="إلغاء", callback_data=f"cmdctl:cancel:{token}")])
+    if owner_id:
+        rows.append([InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data=_panel_callback(owner_id, "locks"))])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -561,7 +571,7 @@ async def _send_command_menu(message, user_id: int, mode: str):
     commands, locks = await _command_catalog(message.chat.id, user_id, mode)
     if mode == "unlock" and not commands:
         if message.from_user and message.from_user.is_bot:
-            await message.edit_text("لا توجد أوامر مقفلة في هذه المجموعة.")
+            await message.edit_text("لا توجد أوامر مقفلة في هذه المجموعة.", reply_markup=_locks_back_markup(user_id))
         else:
             await message.answer("لا توجد أوامر مقفلة في هذه المجموعة.")
         return
@@ -572,7 +582,7 @@ async def _send_command_menu(message, user_id: int, mode: str):
     }
     heading = "اختر أمراً لقفله؛ الرتبة المختارة وما فوقها ستتمكن من استخدامه." if mode == "lock" else "اختر أمراً لفتحه. تظهر الرتبة الحالية بجانب الأمر المقفول."
     text = f"🔐 <b>{'قفل' if mode == 'lock' else 'فتح'} الأوامر</b>\n{heading}\nالحالة 🔒 مقفول / 🔓 مفتوح — الصفحة 1 من {max(1, (len(commands) + 11) // 12)}"
-    markup = _command_menu_markup(token, 0, commands, locks, mode)
+    markup = _command_menu_markup(token, 0, commands, locks, mode, user_id)
     if message.from_user and message.from_user.is_bot and getattr(message, "message_id", None):
         await message.edit_text(text, reply_markup=markup)
     else:
@@ -602,7 +612,7 @@ async def command_lock_menu_callback(query: CallbackQuery):
     if action == "cancel":
         command_menu_sessions.pop((chat_id, user_id), None)
         command_role_sessions.pop((chat_id, user_id), None)
-        await query.message.edit_text("تم إلغاء إدارة الأوامر.")
+        await query.message.edit_text("تم إلغاء إدارة الأوامر.", reply_markup=_locks_back_markup(user_id))
         await query.answer()
         return
     if action == "page":
@@ -618,7 +628,7 @@ async def command_lock_menu_callback(query: CallbackQuery):
         mode = state["mode"]
         heading = "اختر أمراً لقفله؛ الرتبة المختارة وما فوقها ستتمكن من استخدامه." if mode == "lock" else "اختر أمراً لفتحه. تظهر الرتبة الحالية بجانب الأمر المقفول."
         text = f"🔐 <b>{'قفل' if mode == 'lock' else 'فتح'} الأوامر</b>\n{heading}\nالحالة 🔒 مقفول / 🔓 مفتوح — الصفحة {page + 1} من {max(1, (len(commands) + 11) // 12)}"
-        await query.message.edit_text(text, reply_markup=_command_menu_markup(token, page, commands, locks, mode))
+        await query.message.edit_text(text, reply_markup=_command_menu_markup(token, page, commands, locks, mode, user_id))
         await query.answer()
         return
     if action == "pick":
@@ -647,7 +657,10 @@ async def command_lock_menu_callback(query: CallbackQuery):
             await execute("DELETE FROM command_locks WHERE chat_id=? AND command=?", (chat_id, command))
             invalidate_command_lock_cache(chat_id)
             command_menu_sessions.pop((chat_id, user_id), None)
-            await query.message.edit_text(f"🔓 تم فتح الأمر <b>{html.escape(command)}</b> وإعادته لصلاحياته الطبيعية.")
+            await query.message.edit_text(
+                f"🔓 تم فتح الأمر <b>{html.escape(command)}</b> وإعادته لصلاحياته الطبيعية.",
+                reply_markup=_locks_back_markup(user_id),
+            )
             await query.answer("تم فتح الأمر.")
             return
         existing = await one(
@@ -685,7 +698,7 @@ async def command_lock_menu_callback(query: CallbackQuery):
         page = 0
         await query.message.edit_text(
             f"🔐 <b>{'قفل' if menu['mode'] == 'lock' else 'فتح'} الأوامر</b>\nاختر أمراً من القائمة.",
-            reply_markup=_command_menu_markup(menu["token"], page, menu["commands"], menu["locks"], menu["mode"]),
+            reply_markup=_command_menu_markup(menu["token"], page, menu["commands"], menu["locks"], menu["mode"], user_id),
         )
         await query.answer()
         return
@@ -713,7 +726,8 @@ async def command_lock_menu_callback(query: CallbackQuery):
         command_role_sessions.pop((chat_id, user_id), None)
         command_menu_sessions.pop((chat_id, user_id), None)
         await query.message.edit_text(
-            f"🔒 تم قفل <b>{html.escape(command)}</b> للرتبة <b>{html.escape(role)}</b> وما فوق."
+            f"🔒 تم قفل <b>{html.escape(command)}</b> للرتبة <b>{html.escape(role)}</b> وما فوق.",
+            reply_markup=_locks_back_markup(user_id),
         )
         await query.answer("تم حفظ قفل الأمر.")
         return
@@ -784,6 +798,16 @@ async def _feature_panel_state(chat_id: int) -> dict[str, bool]:
     return state
 
 
+def _pick(selected: bool, text: str) -> str:
+    """✅ على الخيار المختار حالياً، والخيار الثاني بدون علامة."""
+    return f"✅ {text}" if selected else text
+
+
+def _switch(enabled: bool, name: str) -> str:
+    """زر تبديل واحد: يوضح الحالة الحالية بعلامة."""
+    return f"{'✅' if enabled else '❌'} {name}: {'مفعّل' if enabled else 'معطّل'} · اضغط {'للتعطيل' if enabled else 'للتفعيل'}"
+
+
 def submenu_keyboard(
     section,
     cfg,
@@ -796,13 +820,14 @@ def submenu_keyboard(
     rows = []
     if section == "security":
         punishment = (feature_state or {}).get("protection_punishment", "restrict")
+        master = bool((feature_state or {}).get("protection_master", True))
         rows = [
             [
-                InlineKeyboardButton(text="🟢 الحماية مفعّلة" if (feature_state or {}).get("protection_master", True) else "🟢 تشغيل الحماية", callback_data="zina:protection_set:1"),
-                InlineKeyboardButton(text="🔴 تعطيل الحماية" if (feature_state or {}).get("protection_master", True) else "🔴 الحماية متوقفة", callback_data="zina:protection_set:0"),
+                InlineKeyboardButton(text=_pick(master, "الحماية مفعّلة" if master else "تفعيل الحماية"), callback_data="zina:protection_set:1"),
+                InlineKeyboardButton(text=_pick(not master, "الحماية معطّلة" if not master else "تعطيل الحماية"), callback_data="zina:protection_set:0"),
             ],
-            [InlineKeyboardButton(text=f"{'🟢 منع التكرار مفعّل' if cfg[1] else '🔴 منع التكرار متوقف'} · تبديل", callback_data="zina:toggle:antiflood")],
-            [InlineKeyboardButton(text=f"{'🟢 منع الروابط مفعّل' if cfg[2] else '🔴 منع الروابط متوقف'} · تبديل", callback_data="zina:toggle:anti_links")],
+            [InlineKeyboardButton(text=_switch(bool(cfg[1]), "منع التكرار"), callback_data="zina:toggle:antiflood")],
+            [InlineKeyboardButton(text=_switch(bool(cfg[2]), "منع الروابط"), callback_data="zina:toggle:anti_links")],
             [InlineKeyboardButton(text="🔐 أقفال أنواع المحتوى", callback_data="zina:content_locks")],
             [
                 InlineKeyboardButton(text=f"{'✅ بالتقييد' if punishment == 'restrict' else 'بالتقييد'}", callback_data="zina:punishment:restrict"),
@@ -810,9 +835,9 @@ def submenu_keyboard(
             ],
         ]
     elif section == "welcome":
-        rows = [[InlineKeyboardButton(text=f"{'🟢 الترحيب مفعّل' if cfg[0] else '🔴 الترحيب متوقف'} · تبديل", callback_data="zina:toggle:welcome")]]
+        rows = [[InlineKeyboardButton(text=_switch(bool(cfg[0]), "الترحيب"), callback_data="zina:toggle:welcome")]]
     elif section == "links":
-        rows = [[InlineKeyboardButton(text=f"{'🟢 منع الروابط مفعّل' if cfg[2] else '🔴 منع الروابط متوقف'} · تبديل", callback_data="zina:toggle:anti_links")]]
+        rows = [[InlineKeyboardButton(text=_switch(bool(cfg[2]), "منع الروابط"), callback_data="zina:toggle:anti_links")]]
     elif section == "responses":
         rows = [
             [InlineKeyboardButton(text="💬 الردود العادية", callback_data="zina:response_type:normal")],
@@ -840,11 +865,13 @@ def submenu_keyboard(
         rows = [
             [
                 InlineKeyboardButton(
-                    text=f"{'🟢 مقفول' if content_lock_state.get(lock_type, False) else '🔒 قفل'} {label}",
+                    text=_pick(content_lock_state.get(lock_type, False),
+                               f"{'مقفول' if content_lock_state.get(lock_type, False) else '🔒 قفل'} {label}"),
                     callback_data=f"zina:content_set:{lock_type}:1",
                 ),
                 InlineKeyboardButton(
-                    text=f"{'⛔ فتح' if content_lock_state.get(lock_type, False) else '🔴 مفتوح'} {label}",
+                    text=_pick(not content_lock_state.get(lock_type, False),
+                               f"{'🔓 فتح' if content_lock_state.get(lock_type, False) else 'مفتوح'} {label}"),
                     callback_data=f"zina:content_set:{lock_type}:0",
                 ),
             ]
@@ -857,11 +884,13 @@ def submenu_keyboard(
         rows = [
             [
                 InlineKeyboardButton(
-                    text=f"{'🟢 مفعّل' if feature_state.get(key, default) else '✅ تفعيل'} {label}",
+                    text=_pick(feature_state.get(key, default),
+                               f"{'مفعّل' if feature_state.get(key, default) else 'تفعيل'} {label}"),
                     callback_data=f"zina:feature_set:{key}:1",
                 ),
                 InlineKeyboardButton(
-                    text=f"{'⛔ تعطيل' if feature_state.get(key, default) else '🔴 متوقف'} {label}",
+                    text=_pick(not feature_state.get(key, default),
+                               f"{'تعطيل' if feature_state.get(key, default) else 'معطّل'} {label}"),
                     callback_data=f"zina:feature_set:{key}:0",
                 ),
             ]
@@ -869,18 +898,18 @@ def submenu_keyboard(
         ]
     elif section == "alerts":
         rows = [[InlineKeyboardButton(
-            text=f"{'🟢 تنبيهات المالك مفعّلة' if alert_enabled else '🔴 تنبيهات المالك متوقفة'} · تبديل",
+            text=_switch(bool(alert_enabled), "تنبيهات المالك"),
             callback_data="zina:owner_alerts_toggle",
         )]]
     elif section == "ai":
         rows = [
             [
                 InlineKeyboardButton(
-                    text="✅ الذكاء يعمل" if ai_enabled else "▶️ تشغيل الذكاء",
+                    text=_pick(ai_enabled, "الذكاء يعمل" if ai_enabled else "▶️ تشغيل الذكاء"),
                     callback_data="zina:ai_set:1",
                 ),
                 InlineKeyboardButton(
-                    text="⛔ إيقاف الذكاء" if ai_enabled else "✅ الذكاء متوقف",
+                    text=_pick(not ai_enabled, "⛔ إيقاف الذكاء" if ai_enabled else "الذكاء متوقف"),
                     callback_data="zina:ai_set:0",
                 ),
             ],
@@ -1040,7 +1069,7 @@ async def settings_callback(q: CallbackQuery):
         await q.message.edit_text(
             "🧩 <b>ميزات المجموعة</b>\nتم حفظ الإعدادات:",
             reply_markup=submenu_keyboard(
-                "features", cfg, feature_state=await _feature_panel_state(chat_id)
+                "features", cfg, feature_state=await _feature_panel_state(chat_id), owner_id=q.from_user.id
             ),
         )
         await q.answer("تم حفظ الإعداد.")
@@ -1372,7 +1401,7 @@ async def settings_callback(q: CallbackQuery):
     info = {
         "show_rules": None,
         "roles_info": "ترتيب الرتب من الأعلى إلى الأقل: مطور ثانوي، مطور، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز.\nبالرد على العضو: رفع اسم الرتبة أو تنزيل اسم الرتبة. رتبة اساسي متاحة لشخصين كحد أقصى.\n«رفع استثناء» ليس رتبة: يعفي العضو من الحذف والكتم التلقائي (الكلمات الممنوعة، التنظيف، كتم المسابقات) ويمنحه صاحب القروب أو الأساسي.",
-        "locks_info": "اكتب قفل امر ثم اسم الأمر. سيعرض زينا قائمة من 7 رتب؛ اختر رقم الرتبة. الرتبة المختارة وما فوقها تستطيع تنفيذ الأمر. لفتح أمر اكتب فتح امر ثم اسمه.",
+        "locks_info": "من اللوحة: اضغط «🔒 قفل أمر» واختر الأمر ثم أدنى رتبة مسموح لها، أو «🔓 فتح أمر» واختر الأمر المقفول.\nأو بالكتابة: قفل امر ثم اسم الأمر، وفتح امر ثم اسمه. الرتبة المختارة وما فوقها تستطيع تنفيذ الأمر.",
         "ai_info": "اسأل زينا: سؤال+ ثم اكتب سؤالك، وتابع بأسئلتك في نفس المحادثة؛ يحتفظ زينا بالسياق لمدة 7 أيام.\nتشغيل/إيقاف الذكاء لهذه المجموعة متاح لمالك المجموعة والأساسي وما فوق.\nتشغيل/إيقاف الذكاء لجميع المجموعات للمطور ومطور ثانوي فقط. يتطلب GROQ_API_KEY في إعدادات الاستضافة.",
         "moderation_info": "أوامر الإدارة (بالرد على العضو): حظر، فك حظر، طرد، كتم، فك كتم، تحذير، مسح، تثبيت.\nيجب ترقية زينا مشرفاً ومنحه الصلاحيات المطلوبة.",
         "fun_info": "أوامر الترفيه: نكتة، حقيقة، تحدي، لغز، تصويت السؤال | خيار 1 | خيار 2، شغل اسم الأغنية (اكتب اوامر الموسيقى للتفاصيل).",

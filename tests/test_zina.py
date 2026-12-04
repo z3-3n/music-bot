@@ -188,8 +188,8 @@ class ZinaCoreTests(unittest.TestCase):
 
         enabled = submenu_keyboard("welcome", (1, 1, 0), owner_id=55)
         disabled = submenu_keyboard("welcome", (0, 1, 0), owner_id=55)
-        self.assertIn("🟢 الترحيب مفعّل", enabled.inline_keyboard[0][0].text)
-        self.assertIn("🔴 الترحيب متوقف", disabled.inline_keyboard[0][0].text)
+        self.assertIn("✅ الترحيب: مفعّل", enabled.inline_keyboard[0][0].text)
+        self.assertIn("❌ الترحيب: معطّل", disabled.inline_keyboard[0][0].text)
 
     def test_ai_submenu_shows_state_with_clear_green_and_red_labels(self):
         enabled = submenu_keyboard("ai", (1, 1, 0), ai_enabled=True, owner_id=55)
@@ -213,17 +213,17 @@ class ZinaCoreTests(unittest.TestCase):
             for callback in (f"zina:55:feature_set:{key}:0", f"zina:55:feature_set:{key}:1")
         }.issubset(callbacks))
         labels = [button.text for button in buttons]
-        self.assertIn("🟢 مفعّل ردود الأعضاء", labels)
-        self.assertIn("✅ تفعيل التشويش التلقائي", labels)
-        self.assertIn("⛔ تعطيل الهمس", labels)
+        self.assertIn("✅ مفعّل ردود الأعضاء", labels)
+        self.assertIn("تفعيل التشويش التلقائي", labels)
+        self.assertIn("تعطيل الهمس", labels)
 
     def test_owner_alerts_submenu_shows_current_state(self):
         enabled = submenu_keyboard("alerts", (1, 1, 0), alert_enabled=True)
         disabled = submenu_keyboard("alerts", (1, 1, 0), alert_enabled=False)
         enabled_labels = [button.text for row in enabled.inline_keyboard for button in row]
         disabled_labels = [button.text for row in disabled.inline_keyboard for button in row]
-        self.assertIn("🟢 تنبيهات المالك مفعّلة · تبديل", enabled_labels)
-        self.assertIn("🔴 تنبيهات المالك متوقفة · تبديل", disabled_labels)
+        self.assertIn("✅ تنبيهات المالك: مفعّل · اضغط للتعطيل", enabled_labels)
+        self.assertIn("❌ تنبيهات المالك: معطّل · اضغط للتفعيل", disabled_labels)
 
     def test_database_schema_initializes(self):
         connection = sqlite3.connect(":memory:")

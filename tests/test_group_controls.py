@@ -39,12 +39,12 @@ class GroupControlCommandTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(action_row[0].callback_data, f"gctl:-10055:{feature}:55:1")
                 self.assertEqual(action_row[1].callback_data, f"gctl:-10055:{feature}:55:0")
                 self.assertTrue("مفعّل" in action_row[0].text or "تفعيل" in action_row[0].text)
-                self.assertTrue("متوقف" in action_row[1].text or "تعطيل" in action_row[1].text)
+                self.assertTrue("معطّل" in action_row[1].text or "تعطيل" in action_row[1].text)
                 self.assertEqual(
                     values,
                     {f"gctl:-10055:{feature}:55:0", f"gctl:-10055:{feature}:55:1"},
                 )
-                self.assertTrue(any("✅" in button.text or "⛔" in button.text for button in buttons))
+                self.assertTrue(sum("✅" in button.text for button in buttons) == 1)
                 message.reply.reset_mock()
             self.assertEqual(save.await_count, len(group_controls.TEXT_CONTROLS))
             self.assertEqual(

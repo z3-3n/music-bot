@@ -100,11 +100,11 @@ FEATURE_DEFAULTS = {
 def _toggle_keyboard(chat_id: int, feature: str, enabled: bool, owner_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
-            text="🟢 مفعّل" if enabled else "✅ تفعيل",
+            text="✅ مفعّل" if enabled else "تفعيل",
             callback_data=f"gctl:{chat_id}:{feature}:{owner_id}:1",
         ),
         InlineKeyboardButton(
-            text="🔴 متوقف" if not enabled else "⛔ تعطيل",
+            text="✅ معطّل" if not enabled else "تعطيل",
             callback_data=f"gctl:{chat_id}:{feature}:{owner_id}:0",
         ),
     ]])
