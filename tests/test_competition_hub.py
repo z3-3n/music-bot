@@ -497,11 +497,10 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertTrue(hub.contains_deserving_phrase(text), text)
 
-    def test_refusals_and_unrelated_comments_are_not_votes(self):
-        for text in (
-            "ما يستحق", "لا يستحق", "مو مستاهل", "اكيد لا", "مب موافق", "ابد ما يستاهل",
-            "متى تبدأ المسابقة", "اي وقت النتائج؟", "السلام عليكم", "", "يستحقون",
-        ):
+    def test_unrelated_comments_are_not_votes_but_any_yastahiq_is(self):
+        for text in ("ما شاء الله يستحق", "ما يستحقها غيرها", "والله يستحق"):
+            self.assertTrue(hub.contains_deserving_phrase(text), text)
+        for text in ("متى تبدأ المسابقة", "اي وقت النتائج؟", "السلام عليكم", "", "يستحقون"):
             self.assertFalse(hub.contains_deserving_phrase(text), text)
 
     async def _channel_deserves_campaign(self):
@@ -536,8 +535,7 @@ class CompetitionHubTests(unittest.IsolatedAsyncioTestCase):
         # thread id only (no reply object)
         self.assertEqual(await flt(self._comment("نعم", thread_id=502)),
                          {"deserving_candidate": (noor.lastrowid, cid)})
-        # a refusal or a comment outside any contestant thread is ignored
-        self.assertFalse(await flt(self._comment("ما يستحق", reply_id=501, thread_id=501)))
+        # a comment outside any contestant thread is ignored
         self.assertFalse(await flt(self._comment("يستحق", reply_id=999, thread_id=999)))
         self.assertFalse(await flt(self._comment("يستحق")))
 

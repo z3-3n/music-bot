@@ -319,27 +319,13 @@ _VOTE_PATTERNS = tuple(
     re.compile(rf"(?<!\w){re.escape(normalize_vote_text(phrase))}(?!\w)") for phrase in VOTE_PHRASES
 )
 _WHOLE_REPLIES = {normalize_vote_text(word) for word in VOTE_WHOLE_REPLIES}
-# «ما يستحق»، «لا يستحق»، «مو مستاهل»، «اكيد لا» = رفض، مو تصويت.
-_NEGATIONS = {normalize_vote_text(word) for word in (
-    "ما", "لا", "مو", "مب", "مش", "ماهو", "ماهي", "مهو", "مهي", "ليس", "ليست", "غير", "مافي", "ابد", "ابدا", "مستحيل",
-)}
-
-
-def _negated(normalized: str, start: int, end: int) -> bool:
-    before = normalized[:start].split()
-    after = normalized[end:].split()
-    return bool((before and before[-1] in _NEGATIONS) or (after and after[0] in {"لا", "ابدا", "ابد"}))
-
-
 def contains_deserving_phrase(text: str) -> bool:
     """تعليق فيه موافقة أو تأييد: يستحق، ايوه، نعم، اكيد، طبعاً، 👍 ..."""
     normalized = normalize_vote_text(text)
     if not normalized:
         return False
-    for pattern in _VOTE_PATTERNS:
-        for match in pattern.finditer(normalized):
-            if not _negated(normalized, match.start(), match.end()):
-                return True
+    if any(pattern.search(normalized) for pattern in _VOTE_PATTERNS):
+        return True
     bare = re.sub(r"[\s.!؟?,،:;~\-ـ]+", " ", normalized).strip()
     return bare in _WHOLE_REPLIES or (bool(bare) and all(part in _WHOLE_REPLIES for part in bare.split()))
 
