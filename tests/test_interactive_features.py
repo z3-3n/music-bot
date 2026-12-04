@@ -117,7 +117,8 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_general_reply_commands_start_the_existing_add_flows(self):
         normal = self.message("اضف رد عام")
         special = self.message("اضف رد مميز عام")
-        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)):
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)), \
+                patch.object(owner_commands, "power", new=AsyncMock(return_value=600)):
             await owner_commands.add_normal_reply(normal)
             await owner_commands.add_special_reply(special)
         self.assertEqual(owner_commands.pending_normal_replies[(-100123, 11)]["stage"], "keyword")
@@ -128,7 +129,9 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_general_normal_and_special_reply_commands_strip_the_scope_word(self):
         normal = self.message("اضف رد عام سلام = أهلاً")
         special = self.message("اضف رد مميز عام تحية = مرحباً")
-        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)):
+        # A group owner (not a developer) keeps the old behaviour: saved for the group.
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)), \
+                patch.object(owner_commands, "power", new=AsyncMock(return_value=600)):
             await owner_commands.add_normal_reply(normal)
             await owner_commands.add_special_reply(special)
 
@@ -140,6 +143,59 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
             await db.one("SELECT keyword,answer FROM special_replies WHERE chat_id=?", (-100123,)),
             ("تحية", "مرحباً"),
         )
+
+    async def test_developer_general_replies_are_stored_for_all_groups_and_match_everywhere(self):
+        normal = self.message("اضف رد عام سلام = أهلاً عام")
+        special = self.message("اضف رد مميز عام تحية = مرحباً عام")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)), \
+                patch.object(owner_commands, "power", new=AsyncMock(return_value=900)):
+            await owner_commands.add_normal_reply(normal)
+            await owner_commands.add_special_reply(special)
+        self.assertEqual(await db.one("SELECT keyword,answer FROM filters WHERE chat_id=0"), ("سلام", "أهلاً عام"))
+        self.assertEqual(
+            await db.one("SELECT keyword,answer FROM special_replies WHERE chat_id=0"), ("تحية", "مرحباً عام")
+        )
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM filters WHERE chat_id=-100123"), (0,))
+        self.assertIn("كل المجموعات", normal.reply.await_args.args[0])
+        # Saved-trigger detection sees the global replies in any other group.
+        self.assertTrue(await handlers._is_saved_reply_trigger(-100999, "سلام"))
+        self.assertTrue(await handlers._is_saved_reply_trigger(-100999, "يا تحية الصباح"))
+        listed, _ = await owner_commands._reply_list_page(-100999, "special", 0, 11)
+        self.assertIn("🌐", listed)
+        self.assertIn("تحية", listed)
+
+    async def test_general_special_reply_wizard_saves_under_global_scope(self):
+        start = self.message("اضف رد مميز عام")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)), \
+                patch.object(owner_commands, "power", new=AsyncMock(return_value=1000)):
+            await owner_commands.add_special_reply(start)
+            await owner_commands.continue_special_reply(self.message("هلا"))
+            await owner_commands.continue_special_reply(self.message("هلا والله"))
+            query = SimpleNamespace(
+                data="sr:done:-100123:11", from_user=SimpleNamespace(id=11),
+                message=SimpleNamespace(chat=SimpleNamespace(id=-100123), edit_text=AsyncMock(), answer=AsyncMock()),
+                bot=SimpleNamespace(), answer=AsyncMock(),
+            )
+            await owner_commands.special_reply_flow_callback(query)
+            query.data = "sr:count:-100123:11:1"
+            await owner_commands.special_reply_flow_callback(query)
+        self.assertEqual(await db.one("SELECT keyword FROM special_replies WHERE chat_id=0"), ("هلا",))
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM special_replies WHERE chat_id=-100123"), (0,))
+
+    async def test_group_reply_wins_over_global_and_dev_can_delete_global(self):
+        await db.execute("INSERT INTO filters(chat_id,keyword,answer) VALUES(0,'سلام','عام')")
+        await db.execute("INSERT INTO filters(chat_id,keyword,answer) VALUES(-100123,'سلام','محلي')")
+        row = await db.one(
+            "SELECT answer FROM filters WHERE chat_id IN (?,0) AND keyword=? ORDER BY chat_id=0 LIMIT 1",
+            (-100123, "سلام"),
+        )
+        self.assertEqual(row, ("محلي",))
+        delete = self.message("حذف رد عام سلام")
+        with patch.object(owner_commands, "require_owner_basic", new=AsyncMock(return_value=True)), \
+                patch.object(owner_commands, "power", new=AsyncMock(return_value=900)):
+            await owner_commands.delete_normal_reply(delete)
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM filters WHERE chat_id=0"), (0,))
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM filters WHERE chat_id=-100123"), (1,))
 
     async def test_delete_custom_alias_accepts_delete_and_clear_forms(self):
         await db.execute(

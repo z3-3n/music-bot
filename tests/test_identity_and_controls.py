@@ -183,10 +183,10 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
     async def test_lock_rank_keyboard_routes_each_rank_to_an_indexed_callback(self):
         keyboard = _command_lock_keyboard(55, "session-token")
         values = [button.callback_data for row in keyboard.inline_keyboard for button in row]
-        self.assertEqual(len(values), 8)
+        self.assertEqual(len(values), 7)  # «استثناء» is not a rank any more
         self.assertEqual(values[0], "lockrole:55:session-token:0")
-        self.assertEqual(values[-1], "lockrole:55:session-token:7")
-        self.assertTrue(all(len(row) == 2 for row in keyboard.inline_keyboard))
+        self.assertEqual(values[-1], "lockrole:55:session-token:6")
+        self.assertTrue(all(1 <= len(row) <= 2 for row in keyboard.inline_keyboard))
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from zina import ai_pool
 
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
-from zina.roles import ROLE_POWER, has_bot_role, is_group_creator, power
+from zina.roles import ROLE_POWER, has_bot_role, is_exempt, is_group_creator, power
 
 router = Router(name="contests")
 log = logging.getLogger(__name__)
@@ -51,6 +51,8 @@ _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 CONTEST_START_PATTERN = r"^/start\s+contest_(?:manual|ai)_-?\d+_\d+$|^/start\s+contest_more_\d+$"
 LETTERS = ("أ", "ب", "ج", "د")
 DURATIONS = (0, 5, 10, 15, 20, 30, 45, 60)
+MAX_AI_QUESTIONS = 100
+AI_BATCH_SIZE = 15
 CATEGORIES = ("دينية", "ثقافية", "رياضيات", "علوم", "تاريخ", "جغرافيا", "ألغاز وذكاء", "رياضة", "تقنية", "معلومات عامة", "منوعات")
 LEVELS = ("سهل", "متوسط", "صعب")
 
@@ -74,7 +76,7 @@ class PrivateWizardFilter(BaseFilter):
         if whisper_input:
             return False
         row = await _private_draft(message.from_user.id, message.bot)
-        return bool(row and row[5] in ("question", "options", "delete_number"))
+        return bool(row and row[5] in ("question", "options", "delete_number", "ai_count_input"))
 
 
 class NumericContestFilter(BaseFilter):
@@ -108,7 +110,9 @@ class ContestNoiseFilter(BaseFilter):
             return False
         if row[2] in ("number", "number_en") and re.fullmatch(r"\s*[1-4١٢٣٤]\s*", text):
             return False
-        return not await has_bot_role(message.chat.id, message.from_user.id)
+        if await has_bot_role(message.chat.id, message.from_user.id):
+            return False
+        return not await is_exempt(message.chat.id, message.from_user.id)
 
 
 async def init_contests_db():
@@ -233,6 +237,92 @@ async def _is_contest_starter(session_id: int, user_id: int) -> bool:
     return bool(row and int(row[0]) == user_id)
 
 
+PURGE_DRAFTS_TEXTS = {"مسح المسودات", "مسح مسودات المسابقات", "مسح مسودات المسابقه", "مسح مسودات المسابقة"}
+
+
+def purge_drafts_keyboard(chat_id: int):
+    return _kb([[InlineKeyboardButton(text="🗑 مسح مسودات المسابقات", callback_data=f"ct:purge:{int(chat_id)}")]])
+
+
+async def can_purge_drafts(bot, chat_id: int, user_id: int) -> bool:
+    """Group owner level (مالك اساسي+) or whoever started a contest in this chat."""
+    try:
+        if await power(bot, chat_id, user_id) >= ROLE_POWER["مالك اساسي"]:
+            return True
+    except TelegramAPIError:
+        pass
+    row = await one("SELECT 1 FROM contest_sessions WHERE chat_id=? AND creator_id=? LIMIT 1", (chat_id, user_id))
+    if row:
+        return True
+    try:
+        row = await one(
+            "SELECT 1 FROM vote_campaigns WHERE control_chat_id=? AND creator_id=? LIMIT 1", (chat_id, user_id)
+        )
+    except Exception:  # vote tables are created by competition_hub
+        row = None
+    return bool(row)
+
+
+async def purge_contest_drafts(chat_id: int) -> dict:
+    """Delete everything left over from previous contests in ``chat_id``.
+
+    Live contests (active / paused / awaiting more questions) are never touched;
+    final scores and winners of finished contests are kept for the records.
+    """
+    live = {row[0] for row in await all_rows(
+        "SELECT draft_id FROM contest_sessions WHERE chat_id=? AND status IN ('active','paused','awaiting_more')",
+        (chat_id,),
+    )}
+    unlaunched = [row[0] for row in await all_rows(
+        "SELECT id FROM contest_drafts WHERE chat_id=? AND state<>'launched'", (chat_id,)
+    ) if row[0] not in live]
+    finished = await all_rows(
+        "SELECT id,draft_id FROM contest_sessions WHERE chat_id=? AND status='finished'", (chat_id,)
+    )
+    questions = 0
+    for draft_id in unlaunched:
+        cur = await execute("DELETE FROM contest_questions WHERE draft_id=?", (draft_id,))
+        questions += max(cur.rowcount, 0)
+        await execute("DELETE FROM contest_drafts WHERE id=?", (draft_id,))
+    for session_id, draft_id in finished:
+        if draft_id in live:
+            continue
+        cur = await execute("DELETE FROM contest_questions WHERE draft_id=?", (draft_id,))
+        questions += max(cur.rowcount, 0)
+        await execute("DELETE FROM contest_question_orders WHERE session_id=?", (session_id,))
+        await execute("DELETE FROM contest_attempts WHERE session_id=?", (session_id,))
+        await execute("DELETE FROM contest_delegations WHERE session_id=?", (session_id,))
+    votes = 0
+    try:
+        stale = [row[0] for row in await all_rows(
+            "SELECT id FROM vote_campaigns WHERE control_chat_id=? AND status='draft'", (chat_id,)
+        )]
+        for campaign_id in stale:
+            await execute("DELETE FROM vote_candidates WHERE campaign_id=?", (campaign_id,))
+            await execute("DELETE FROM vote_campaigns WHERE id=? AND status='draft'", (campaign_id,))
+        votes = len(stale)
+        if stale:
+            await execute(
+                "DELETE FROM competition_ui_states WHERE chat_id=? AND state LIKE 'campaign_%'", (chat_id,)
+            )
+    except Exception:
+        log.debug("Vote campaign tables unavailable while purging drafts", exc_info=True)
+    return {"drafts": len(unlaunched), "finished": len(finished), "questions": questions, "votes": votes}
+
+
+def purge_report(result: dict) -> str:
+    if not any(result.values()):
+        return "✅ لا توجد مسودات قديمة؛ كل شيء نظيف."
+    return (
+        "🗑 <b>تم مسح مسودات المسابقات</b>\n"
+        f"مسودات أسئلة غير منشورة: {result['drafts']}\n"
+        f"أسئلة محذوفة: {result['questions']}\n"
+        f"مسابقات منتهية نُظفت: {result['finished']}\n"
+        f"مسودات تصويت: {result['votes']}\n"
+        "النتائج النهائية محفوظة، والمسابقات الجارية لم تُلمس."
+    )
+
+
 async def _can_stop(bot, session_id: int, user_id: int) -> bool:
     """Only the group creator, question author, or a delegate controls a live session."""
     session = await one(
@@ -273,7 +363,7 @@ async def _private_draft(user_id, bot=None):
         "FROM contest_drafts WHERE creator_id=? AND state NOT IN ('launched','cancelled') "
         "ORDER BY id DESC LIMIT 1", (user_id,)
     )
-    if own and own[5] in ("question", "options", "delete_number"):
+    if own and own[5] in ("question", "options", "delete_number", "ai_count_input"):
         return own
     if bot is None:
         return own
@@ -426,6 +516,26 @@ async def contest_callbacks(q: CallbackQuery):
         await _safe_callback_answer(q, "تم حفظ الإجابة الصحيحة.")
         return
 
+    if action == "purge":
+        try:
+            chat_id = int(parts[2])
+        except (IndexError, ValueError):
+            return
+        if not await can_purge_drafts(q.bot, chat_id, user_id):
+            await _safe_callback_answer(q, "مسح المسودات لمالك المجموعة أو من بدأ المسابقة.", show_alert=True)
+            return
+        result = await purge_contest_drafts(chat_id)
+        try:
+            await q.message.edit_reply_markup(reply_markup=None)
+        except (TelegramAPIError, AttributeError):
+            pass
+        try:
+            await q.message.answer(purge_report(result))
+        except (TelegramAPIError, AttributeError):
+            pass
+        await _safe_callback_answer(q, "تم مسح المسودات.")
+        return
+
     if action == "finish":
         session_id=int(parts[2])
         s=await one("SELECT status FROM contest_sessions WHERE id=?",(session_id,))
@@ -439,7 +549,9 @@ async def contest_callbacks(q: CallbackQuery):
         if not can_transition_contest(s[0], "finish"):
             await _safe_callback_answer(q, "هذه المسابقة منتهية بالفعل.", show_alert=True)
             return
-        finished=await _finish_contest(q.bot,session_id)
+        finished=await _finish_contest(
+            q.bot,session_id,getattr(q.message, "message_id", None) if q.message else None
+        )
         await _safe_callback_answer(q, "تم إنهاء المسابقة." if finished else "المسابقة منتهية بالفعل.",show_alert=not finished)
         return
 
@@ -559,7 +671,10 @@ async def contest_callbacks(q: CallbackQuery):
             await execute("UPDATE contest_drafts SET pending_json=?,state='ai_count' WHERE id=?", (json.dumps(pending,ensure_ascii=False),draft_id))
             await q.message.edit_text("كم سؤالاً تريد؟", reply_markup=_kb([
                 [InlineKeyboardButton(text=str(n),callback_data=f"ct:count:{n}:{draft_id}")] for n in (5,10,15,20,30)
-            ]))
+            ] + [[InlineKeyboardButton(text="✏️ اختيار عدد الأسئلة",callback_data=f"ct:count:custom:{draft_id}")]]))
+        elif action == "count" and parts[2] == "custom":
+            await execute("UPDATE contest_drafts SET state='ai_count_input' WHERE id=?", (draft_id,))
+            await q.message.edit_text(f"✏️ أرسل عدد الأسئلة اللي تبيها (من 1 إلى {MAX_AI_QUESTIONS}).")
         elif action == "count":
             pending = json.loads(d[6] or "{}")
             pending["count"] = int(parts[2])
@@ -666,6 +781,26 @@ async def contest_callbacks(q: CallbackQuery):
         await q.message.edit_text("✅ تم حفظ مدة الإجابة: "+("بدون مؤقت" if duration==0 else f"{duration} ثانية"))
         return
 
+    if action == "skip":
+        session_id=int(parts[2])
+        s=await one("SELECT status,current_no FROM contest_sessions WHERE id=?",(session_id,))
+        if not s:
+            await _safe_callback_answer(q, "المسابقة غير موجودة.", show_alert=True)
+            return
+        if not await _is_contest_starter(session_id,user_id):
+            await _safe_callback_answer(
+                q, "تخطي السؤال متاح لمن أعدّ المسابقة أو مالك المجموعة أو من وُكّل.", show_alert=True,
+            )
+            return
+        if s[0] != "active":
+            await _safe_callback_answer(q, "المسابقة متوقفة أو منتهية.", show_alert=True)
+            return
+        skipped = await _skip_question(q.bot, session_id, s[1])
+        await _safe_callback_answer(
+            q, "⏭ تم تخطي السؤال." if skipped else "السؤال انحسم بالفعل.", show_alert=not skipped,
+        )
+        return
+
     if action in ("next","pause","resume"):
         session_id=int(parts[2])
         s=await one("SELECT id,draft_id,chat_id,creator_id,status,current_no,intro_message_id,question_message_id FROM contest_sessions WHERE id=?",(session_id,))
@@ -743,6 +878,7 @@ def _session_keyboard(session_id,status):
 
 def _question_keyboard(session_id: int, answer_rows=None):
     rows = list(answer_rows or [])
+    rows.append([InlineKeyboardButton(text="⏭ تخطي السؤال", callback_data=f"ct:skip:{session_id}")])
     rows.append([
         InlineKeyboardButton(text="⏸ إيقاف مؤقت", callback_data=f"ct:pause:{session_id}"),
         InlineKeyboardButton(text="🛑 إنهاء المسابقة", callback_data=f"ct:finish:{session_id}"),
@@ -824,35 +960,52 @@ async def _generate_ai_questions(message,draft_id,pending):
         await message.answer("لم يتم ربط الذكاء الاصطناعي. أضف GROQ_API_KEY إلى أسرار الاستضافة ثم أعد إعداد المسابقة.")
         await execute("UPDATE contest_drafts SET state='ai_error' WHERE id=?", (draft_id,))
         return
-    count=int(pending["count"])
-    prompt=("أنشئ أسئلة اختيار من متعدد باللغة العربية بصيغة JSON فقط، مصفوفة عناصرها "
-        "question ونص السؤال، options أربعة نصوص، correct_index رقم من 0 إلى 3. "
-        f"المجال: {pending['category']}، المستوى: {pending['level']}، العدد: {count}. "
-        "اجعل الأسئلة دقيقة ومتنوعة وغير مكررة، ولا تضع أي نص خارج JSON.")
+    count=max(1, min(int(pending["count"]), MAX_AI_QUESTIONS))
     try:
-        result=await _ai.chat.completions.create(model=_ai_model,messages=[
-            {"role":"system","content":"أنت مولّد أسئلة مسابقات. أخرج JSON صحيحاً فقط، ولا تخمّن إجابات مشكوكاً فيها."},
-            {"role":"user","content":prompt}],temperature=0.35,max_tokens=7000)
-        raw=result.choices[0].message.content or ""
-        raw=re.sub(r"^\s*```(?:json)?|\`\`\`\s*$","",raw.strip(),flags=re.IGNORECASE)
-        data=json.loads(raw)
-        if not isinstance(data, list):
-            raise TypeError("expected list")
         clean = []
         seen = set()
-        for item in data:
-            question=str(item["question"]).strip()
-            options=[str(x).strip() for x in item["options"]]
-            correct=int(item["correct_index"])
-            key=question.casefold()
-            if (question and len(question) <= 500 and len(options) == 4
-                    and all(option and len(option) <= 55 for option in options)
-                    and len({option.casefold() for option in options}) == 4
-                    and 0 <= correct < 4 and key not in seen):
-                seen.add(key)
-                clean.append((question, options, correct))
-            if len(clean) >= count:
-                break
+        attempts = 0
+        # Large counts are generated in batches so one reply never gets cut off.
+        while len(clean) < count and attempts < (count // AI_BATCH_SIZE) + 3:
+            attempts += 1
+            batch = min(AI_BATCH_SIZE, count - len(clean))
+            avoid = "؛ ".join(q for q, _o, _c in clean[-30:])
+            prompt=("أنشئ أسئلة اختيار من متعدد باللغة العربية بصيغة JSON فقط، مصفوفة عناصرها "
+                "question ونص السؤال، options أربعة نصوص، correct_index رقم من 0 إلى 3. "
+                f"المجال: {pending['category']}، المستوى: {pending['level']}، العدد: {batch}. "
+                "اجعل الأسئلة دقيقة ومتنوعة وغير مكررة، ولا تضع أي نص خارج JSON."
+                + (f" لا تكرر هذه الأسئلة: {avoid}" if avoid else ""))
+            result=await _ai.chat.completions.create(model=_ai_model,messages=[
+                {"role":"system","content":"أنت مولّد أسئلة مسابقات. أخرج JSON صحيحاً فقط، ولا تخمّن إجابات مشكوكاً فيها."},
+                {"role":"user","content":prompt}],temperature=0.35,max_tokens=7000)
+            raw=result.choices[0].message.content or ""
+            raw=re.sub(r"^\s*```(?:json)?|\`\`\`\s*$","",raw.strip(),flags=re.IGNORECASE)
+            try:
+                data=json.loads(raw)
+            except ValueError:
+                if clean:
+                    continue
+                raise
+            if not isinstance(data, list):
+                if clean:
+                    continue
+                raise TypeError("expected list")
+            for item in data:
+                try:
+                    question=str(item["question"]).strip()
+                    options=[str(x).strip() for x in item["options"]]
+                    correct=int(item["correct_index"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                key=question.casefold()
+                if (question and len(question) <= 500 and len(options) == 4
+                        and all(option and len(option) <= 55 for option in options)
+                        and len({option.casefold() for option in options}) == 4
+                        and 0 <= correct < 4 and key not in seen):
+                    seen.add(key)
+                    clean.append((question, options, correct))
+                if len(clean) >= count:
+                    break
         if not clean:
             raise ValueError("empty question set")
         for n,(question,options,correct) in enumerate(clean,1):
@@ -1010,14 +1163,24 @@ async def _question_timeout(bot,session_id,qno,duration):
         await _close_question(bot,session_id,qno,None,None)
 
 
-async def _close_question(bot, session_id, qno, winner_id, display_name, answer_event=None):
+async def _close_question(bot, session_id, qno, winner_id, display_name, answer_event=None, skipped=False):
     async with _session_lock(session_id):
         return await _close_question_locked(
-            bot, session_id, qno, winner_id, display_name, answer_event
+            bot, session_id, qno, winner_id, display_name, answer_event, skipped
         )
 
 
-async def _close_question_locked(bot, session_id, qno, winner_id, display_name, answer_event=None):
+async def _skip_question(bot, session_id, qno) -> bool:
+    """«⏭ تخطي السؤال»: reveal the correct answer, then send the next question."""
+    if not qno or not await _close_question(bot, session_id, qno, None, None, skipped=True):
+        return False
+    # Keep the reveal message on screen: the next question must not delete it.
+    await execute("UPDATE contest_sessions SET question_message_id=NULL WHERE id=?", (session_id,))
+    await _publish_next(bot, session_id)
+    return True
+
+
+async def _close_question_locked(bot, session_id, qno, winner_id, display_name, answer_event=None, skipped=False):
     session = await one(
         "SELECT chat_id,question_message_id,draft_id,status,current_no "
         "FROM contest_sessions WHERE id=?", (session_id,)
@@ -1070,27 +1233,29 @@ async def _close_question_locked(bot, session_id, qno, winner_id, display_name, 
         )
         if answer_event:
             await _safe_callback_answer(answer_event, "✅ إجابة صحيحة! سُجلت لك نقطة.")
+    elif skipped:
+        result_text = (
+            f"⏭ <b>تم تخطي السؤال {qno}</b>\n"
+            f"الإجابة الصحيحة: <b>{correct_text}</b>"
+        )
     else:
         result_text = (
-            f"{custom_emoji('⏳', 7)} <b>انتهى وقت السؤال {qno}</b>\n"
-            f"الإجابة الصحيحة: <b>{correct_text}</b>\nلم تُسجل نقطة لهذا السؤال."
+            f"{custom_emoji('⏳', 7)} <b>انتهى وقت السؤال {qno}</b> ولا أحد جاوب صح.\n"
+            f"✅ الإجابة الصحيحة: <b>{correct_text}</b>\nلم تُسجل نقطة لهذا السؤال."
         )
+    markup = None if skipped else _session_keyboard(session_id, "active")
     try:
         if session[1]:
             await bot.edit_message_text(
                 chat_id=session[0], message_id=session[1], text=result_text,
-                reply_markup=_session_keyboard(session_id, "active"),
+                reply_markup=markup,
             )
         else:
-            await bot.send_message(
-                session[0], result_text, reply_markup=_session_keyboard(session_id, "active")
-            )
+            await bot.send_message(session[0], result_text, reply_markup=markup)
     except TelegramAPIError:
         log.exception("Could not update result on question message for session %s", session_id)
         try:
-            await bot.send_message(
-                session[0], result_text, reply_markup=_session_keyboard(session_id, "active")
-            )
+            await bot.send_message(session[0], result_text, reply_markup=markup)
         except TelegramAPIError:
             log.exception("Could not send result message for contest session %s", session_id)
     return True
@@ -1108,7 +1273,7 @@ async def _submit_answer_feedback(event, text):
 async def _cleanup_numeric_message(event, mute_noise: bool):
     if not mute_noise or not isinstance(event, Message) or not event.from_user:
         return
-    if await has_bot_role(event.chat.id, event.from_user.id):
+    if await has_bot_role(event.chat.id, event.from_user.id) or await is_exempt(event.chat.id, event.from_user.id):
         return
     try:
         await event.delete()
@@ -1275,6 +1440,14 @@ async def disable_contest_cleanup(message:Message):
     await message.reply("تم إيقاف تنظيف المحادثة.")
 
 
+@router.message(F.chat.type.in_({"group", "supergroup"}), F.text.func(lambda t: (t or "").strip().lstrip(".") in PURGE_DRAFTS_TEXTS))
+async def purge_drafts_command(message: Message):
+    if not message.from_user or not await can_purge_drafts(message.bot, message.chat.id, message.from_user.id):
+        await message.reply("مسح مسودات المسابقات لمالك المجموعة أو من بدأ المسابقة.")
+        return
+    await message.reply(purge_report(await purge_contest_drafts(message.chat.id)))
+
+
 @router.message(ContestNoiseFilter())
 async def contest_noise_cleanup(message:Message):
     try:
@@ -1283,12 +1456,63 @@ async def contest_noise_cleanup(message:Message):
         pass
 
 
-async def _finish_contest(bot,session_id):
+async def _finish_contest(bot,session_id,trigger_message_id=None):
     async with _session_lock(session_id):
-        return await _finish_contest_locked(bot,session_id)
+        return await _finish_contest_locked(bot,session_id,trigger_message_id)
 
 
-async def _finish_contest_locked(bot,session_id):
+async def _contest_answer_counts(session_id: int, draft_id: int) -> tuple[int, int]:
+    row = await one(
+        "SELECT COALESCE(SUM(CASE WHEN a.selected_index=q.correct_index THEN 1 ELSE 0 END),0),"
+        "COALESCE(SUM(CASE WHEN a.selected_index<>q.correct_index THEN 1 ELSE 0 END),0) "
+        "FROM contest_attempts a JOIN contest_questions q "
+        "ON q.draft_id=? AND q.question_no=a.question_no WHERE a.session_id=?",
+        (draft_id, session_id),
+    )
+    return (int(row[0]), int(row[1])) if row else (0, 0)
+
+
+async def _contest_results_text(session_id: int, draft_id: int) -> str:
+    rows=await all_rows(
+        "SELECT user_id,display_name,rank_label,points FROM contest_scores "
+        "WHERE session_id=? AND points>0 ORDER BY points DESC,user_id LIMIT 20",
+        (session_id,),
+    )
+    lines=["🏁 <b>انتهت المسابقة!</b>",""]
+    if rows:
+        winner_id, winner_name, _rank, winner_points = rows[0]
+        lines.append(
+            f'🏆 <b>الفائز:</b> <a href="tg://user?id={winner_id}">{html.escape(winner_name or "لاعب")}</a>'
+            f" — {winner_points} نقطة"
+        )
+        lines += ["", "<b>ترتيب النقاط:</b>"]
+        medals=("🥇","🥈","🥉")
+        for i,(user_id,name,rank_label,points) in enumerate(rows,1):
+            medal = medals[i-1] if i<=3 else f"{i}."
+            linked_name = f'<a href="tg://user?id={user_id}">{html.escape(name or "لاعب")}</a>'
+            lines.append(
+                f"{medal} {linked_name} — {points} نقطة "
+                f"<i>({html.escape(rank_label or 'عضو')})</i>"
+            )
+    else:
+        lines.append("لم تُسجل إجابات صحيحة أو نقاط في هذه المسابقة.")
+    correct, wrong = await _contest_answer_counts(session_id, draft_id)
+    asked = await one(
+        "SELECT COUNT(*) FROM contest_questions WHERE draft_id=? AND sent>0", (draft_id,)
+    )
+    lines += [
+        "",
+        "📊 <b>إحصائيات الإجابات:</b>",
+        f"❓ الأسئلة المطروحة: {asked[0] if asked else 0}",
+        f"✅ إجابات صحيحة: {correct}",
+        f"❌ إجابات خاطئة: {wrong}",
+        "",
+        "يمكن إعداد مسابقة جديدة من أمر «المسابقات».",
+    ]
+    return "\n".join(lines)
+
+
+async def _finish_contest_locked(bot,session_id,trigger_message_id=None):
     s=await one("SELECT chat_id,draft_id,intro_message_id,current_no,status,question_message_id FROM contest_sessions WHERE id=?",(session_id,))
     if not s or not can_transition_contest(s[4], "finish"):
         return False
@@ -1302,30 +1526,9 @@ async def _finish_contest_locked(bot,session_id):
     task=_question_tasks.pop((session_id,s[3]),None)
     if task and not task.done():
         task.cancel()
-    rows=await all_rows(
-        "SELECT user_id,display_name,rank_label,points FROM contest_scores "
-        "WHERE session_id=? AND points>0 ORDER BY points DESC,user_id LIMIT 20",
-        (session_id,),
-    )
-    lines=["🏁 <b>انتهت المسابقة!</b>","", "<b>توب النقاط — الإجابات الصحيحة فقط:</b>"]
-    if rows:
-        medals=("🥇","🥈","🥉")
-        for i,(user_id,name,rank_label,points) in enumerate(rows,1):
-            medal = medals[i-1] if i<=3 else f"{i}."
-            linked_name = f'<a href="tg://user?id={user_id}">{html.escape(name or "لاعب")}</a>'
-            lines.append(
-                f"{medal} {linked_name} — {points} نقطة "
-                f"<i>({html.escape(rank_label or 'عضو')})</i>"
-            )
-    else:
-        lines.append("لم تُسجل إجابات صحيحة أو نقاط في هذه المسابقة.")
-    lines.append("\nيمكن إعداد مسابقة جديدة من أمر «المسابقات».")
-    result_text = "\n".join(lines)
+    result_text = await _contest_results_text(session_id, s[1])
     try:
-        if s[5]:
-            await bot.edit_message_text(s[0],s[5],result_text,reply_markup=None)
-        else:
-            await bot.send_message(s[0],result_text)
+        await bot.send_message(s[0], result_text, reply_markup=purge_drafts_keyboard(s[0]))
     except TelegramAPIError:
         await execute("UPDATE contest_sessions SET status=?,ended_at=NULL WHERE id=? AND status='finished'", (s[4], session_id))
         if s[4] == "active" and s[3]:
@@ -1335,6 +1538,36 @@ async def _finish_contest_locked(bot,session_id):
                 _schedule_question_timeout(bot, session_id, s[3], draft[0])
         log.exception("Could not publish final contest results for session %s", session_id)
         return False
+    # The last question/result message carries «🚀 إرسال السؤال التالي»: never
+    # leave it usable after the contest ends.
+    if s[5]:
+        open_question = None
+        if s[3]:
+            open_question = await one(
+                "SELECT options_json,correct_index FROM contest_questions "
+                "WHERE draft_id=? AND question_no=? AND sent=1", (s[1], s[3]),
+            )
+        try:
+            if open_question:
+                options = json.loads(open_question[0])
+                await bot.edit_message_text(
+                    text=(f"🛑 <b>انتهت المسابقة قبل حسم السؤال {s[3]}</b>\n"
+                          f"الإجابة الصحيحة: <b>{html.escape(options[open_question[1]])}</b>"),
+                    chat_id=s[0], message_id=s[5], reply_markup=None,
+                )
+            else:
+                await bot.edit_message_reply_markup(chat_id=s[0], message_id=s[5], reply_markup=None)
+        except (TelegramAPIError, IndexError, ValueError, TypeError):
+            try:
+                await bot.delete_message(s[0], s[5])
+            except TelegramAPIError:
+                log.info("Could not clear the last contest message %s", s[5])
+    # «انتهت الأسئلة المحفوظة… ➕ إضافة / 🏆 إنهاء» prompt that triggered the finish.
+    if trigger_message_id and trigger_message_id != s[5]:
+        try:
+            await bot.delete_message(s[0], trigger_message_id)
+        except TelegramAPIError:
+            log.info("Could not delete contest prompt %s", trigger_message_id)
     return True
 
 
@@ -1346,6 +1579,22 @@ async def private_contest_wizard(message:Message):
     if not d:
         return
     draft_id,chat_id,_creator,_mode,_answer_mode,state,pending_json,_duration,mute=d
+    if state=="ai_count_input":
+        raw = message.text.strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+        if not raw.isdigit() or not 1 <= int(raw) <= MAX_AI_QUESTIONS:
+            await message.answer(f"أرسل رقم فقط من 1 إلى {MAX_AI_QUESTIONS}.")
+            return
+        pending = json.loads(pending_json or "{}")
+        pending["count"] = int(raw)
+        await execute(
+            "UPDATE contest_drafts SET pending_json=?,state='ai_answer_mode' WHERE id=?",
+            (json.dumps(pending, ensure_ascii=False), draft_id),
+        )
+        await message.answer(
+            f"✅ العدد: {int(raw)} سؤال.\nكيف تريد استقبال الإجابات؟",
+            reply_markup=_answer_mode_keyboard(draft_id),
+        )
+        return
     if state=="question":
         question=message.text.strip()
         if len(question) < 3:

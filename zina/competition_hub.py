@@ -3,6 +3,7 @@
 The legacy question contest, Telegram Poll/Quiz, and giveaway tables remain in
 place. This module adds an entry hub and independent campaign tables around them.
 """
+import asyncio
 import html
 import json
 import logging
@@ -11,8 +12,9 @@ import time
 
 import aiosqlite
 from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import BaseFilter, Command
+from aiogram.filters import BaseFilter, Command, CommandStart
 from aiogram.types import (
     CallbackQuery,
     ChatMemberUpdated,
@@ -22,6 +24,7 @@ from aiogram.types import (
     MessageReactionCountUpdated,
 )
 
+from zina import roulette_refs, vote_refs
 from zina.config import DB_PATH
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
@@ -30,7 +33,25 @@ from zina.roles import ROLE_POWER, power
 router = Router(name="competition_hub")
 log = logging.getLogger(__name__)
 
-VOTE_PHRASES = ("يستحق", "تستحق", "يستاهل", "تستاهل", "يستاهلون", "تستاهلون")
+# كلمات الموافقة/التأييد: تُقبل في أي مكان داخل التعليق (ككلمة كاملة).
+VOTE_PHRASES = (
+    "يستحق", "تستحق", "استحق", "مستحق", "مستحقه", "مستحقة",
+    "يستحقها", "تستحقها", "يستحقه", "تستحقه", "تستحقين", "تستاهلين", "تستاهلي",
+    "يستاهل", "تستاهل", "يستاهلون", "تستاهلون", "يستاهلها", "تستاهلها", "مستاهل", "مستاهله",
+    "ايوه", "ايوة", "ايوا", "ايوى", "ايه والله", "اي والله", "ايوه والله",
+    "نعم", "اكيد", "بالتاكيد", "اكيييد", "طبعا", "طبعاً", "اكيد طبعا",
+    "موافق", "موافقه", "موافقة", "اوافق", "اؤيد", "مؤيد", "مويد", "اويد", "معه", "معها", "معاه", "معاها",
+    "اصوت له", "اصوت لها", "صوتي له", "صوتي لها", "صوتي", "يفوز", "تفوز", "الفوز له", "الفوز لها",
+    "فايز", "فايزه", "فائز", "فائزة", "كفو", "كفوو", "يستحق الفوز", "تستحق الفوز",
+)
+# ردود قصيرة تُقبل فقط إذا كانت هي التعليق كله (حتى ما تنحسب «اي» داخل جملة عادية).
+VOTE_WHOLE_REPLIES = (
+    "اي", "ايه", "ايي", "ايوه", "يب", "يس", "yes", "yep", "ok", "اوك", "تم", "تمام", "صح", "اكيد",
+    "👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿", "✅", "✔", "✔️", "💯", "❤", "❤️", "🔥", "👌", "🏆", "🥇",
+)
+START_VOTE_PAYLOAD = "vote"
+START_NOTICE_SECONDS = 120
+_background_tasks: set = set()
 MAX_HOURS = 24 * 30
 MAX_TARGET_VOTES = 1_000_000
 
@@ -78,6 +99,7 @@ def _like_home_keyboard(campaign_id: int, owner_id: int):
 def _settings_keyboard(campaign_id: int):
     return _kb([
         [InlineKeyboardButton(text="📣 إعلان المسابقة", callback_data=f"comp:ad:{campaign_id}")],
+        [InlineKeyboardButton(text="📍 مكان النشر", callback_data=f"comp:target:{campaign_id}")],
         [InlineKeyboardButton(text="⚙️ نوع المسابقة", callback_data=f"comp:type:{campaign_id}")],
         [InlineKeyboardButton(text="⏱ مدة المسابقة", callback_data=f"comp:duration:{campaign_id}")],
         [InlineKeyboardButton(text="↩️ رجوع", callback_data=f"comp:home_campaign:{campaign_id}")],
@@ -114,6 +136,119 @@ def _duration_keyboard(campaign_id: int):
     ])
 
 
+PUBLISH_TARGETS = {"group": "👥 المجموعة", "channel": "📢 القناة", "both": "📢+👥 القناة والمجموعة"}
+
+
+def _target_keyboard(campaign_id: int, current: str | None):
+    rows = [
+        [InlineKeyboardButton(text=("✅ " if current == key else "") + label, callback_data=f"comp:target_set:{key}:{campaign_id}")]
+        for key, label in PUBLISH_TARGETS.items()
+    ]
+    rows.append([InlineKeyboardButton(text="↩️ رجوع", callback_data=f"comp:settings:{campaign_id}")])
+    return _kb(rows)
+
+
+def _channel_link_keyboard(bot_username: str | None, campaign_id: int, linked_channel=None):
+    rows = []
+    if linked_channel:
+        rows.append([InlineKeyboardButton(text="🔗 استخدام القناة المرتبطة بالمجموعة", callback_data=f"comp:target_linked:{campaign_id}")])
+    if bot_username:
+        rows.append([InlineKeyboardButton(text="✏️ أرسل رابط القناة في الخاص", url=f"https://t.me/{bot_username}?start=camptarget_{campaign_id}")])
+    rows.append([InlineKeyboardButton(text="↩️ رجوع", callback_data=f"comp:target:{campaign_id}")])
+    return _kb(rows)
+
+
+def _post_chats(campaign) -> list[int]:
+    """Where the announcement and candidates are published, primary first."""
+    target = campaign.get("publish_target")
+    if target == "group":
+        return [campaign["control_chat_id"]]
+    if target == "both" and campaign["channel_id"] and campaign["channel_id"] != campaign["control_chat_id"]:
+        return [campaign["channel_id"], campaign["control_chat_id"]]
+    return [campaign["channel_id"] or campaign["control_chat_id"]]
+
+
+def parse_channel_reference(message) -> int | str | None:
+    """Channel id from a forwarded post, an @username, a t.me link or a -100 id."""
+    origin = getattr(message, "forward_origin", None)
+    origin_chat = getattr(origin, "chat", None) if origin else None
+    if origin_chat is None:
+        origin_chat = getattr(message, "forward_from_chat", None)
+    if origin_chat is not None and getattr(origin_chat, "type", None) == "channel":
+        return origin_chat.id
+    text = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+    if not text:
+        return None
+    match = re.search(r"t(?:elegram)?\.me/c/(\d+)", text)
+    if match:
+        return int(f"-100{match.group(1)}")
+    match = re.search(r"t(?:elegram)?\.me/([A-Za-z][A-Za-z0-9_]{3,})", text)
+    if match and not text.split("t.me/")[-1].startswith(("+", "joinchat")):
+        return f"@{match.group(1)}"
+    match = re.fullmatch(r"@?([A-Za-z][A-Za-z0-9_]{3,})", text)
+    if match:
+        return f"@{match.group(1)}"
+    match = re.fullmatch(r"-100\d{5,}", text)
+    if match:
+        return int(text)
+    return None
+
+
+async def _bot_admin_problem(bot, chat_id: int, *, channel: bool) -> str:
+    """Empty string when the bot is an admin that can publish in ``chat_id``."""
+    place = "القناة" if channel else "المجموعة"
+    try:
+        me = await bot.get_me()
+        member = await bot.get_chat_member(chat_id, me.id)
+    except TelegramAPIError:
+        return f"البوت مو موجود في {place} أو ما يقدر يوصل لها."
+    if member.status != "administrator":
+        return f"ارفع البوت مشرف في {place} أولاً."
+    if channel and getattr(member, "can_post_messages", True) is False:
+        return "فعّل للبوت صلاحية «نشر الرسائل» في القناة."
+    return ""
+
+
+async def verify_channel_for_campaign(bot, ref, user_id: int):
+    """Return (chat, error). The bot must be a publishing admin and the user an admin too."""
+    try:
+        chat = await bot.get_chat(ref)
+    except TelegramAPIError:
+        return None, "ما قدرت أوصل للقناة. تأكد من المعرف أو حوّل منشور منها، وأن البوت مضاف فيها."
+    if getattr(chat, "type", None) != "channel":
+        return None, "هذا مو رابط قناة."
+    problem = await _bot_admin_problem(bot, chat.id, channel=True)
+    if problem:
+        return None, problem
+    try:
+        member = await bot.get_chat_member(chat.id, user_id)
+    except TelegramAPIError:
+        return None, "ما قدرت أتحقق إنك مشرف في القناة."
+    if member.status not in {"creator", "administrator"}:
+        return None, "لازم تكون مالك أو مشرف في القناة عشان تربطها بالمسابقة."
+    return chat, ""
+
+
+async def _linked_channel(bot, chat_id: int):
+    try:
+        chat = await bot.get_chat(chat_id)
+    except TelegramAPIError:
+        return None
+    return getattr(chat, "linked_chat_id", None)
+
+
+async def _save_campaign_channel(campaign, chat) -> None:
+    linked = getattr(chat, "linked_chat_id", None)
+    mode = campaign.get("publish_target") or "channel"
+    if mode == "both" and chat.id and linked == campaign["control_chat_id"]:
+        # The group is the channel's discussion: channel posts reach it automatically.
+        mode = "channel"
+    await execute(
+        "UPDATE vote_campaigns SET channel_id=?,discussion_chat_id=?,publish_target=? WHERE id=? AND status='draft'",
+        (chat.id, linked, mode, campaign["id"]),
+    )
+
+
 def _vote_button_label(campaign, ordinary: int, premium: int) -> str:
     button_votes = ordinary + premium * (2 if campaign["premium_choice"] else 1)
     return f"❤️ {button_votes}"
@@ -146,6 +281,10 @@ def _candidate_control_keyboard(campaign_id: int):
         [InlineKeyboardButton(text="➕ إضافة متسابق", callback_data=f"comp:add_candidate:{campaign_id}")],
         [InlineKeyboardButton(text="⏸ إيقاف مؤقت", callback_data=f"comp:pause:{campaign_id}")],
         [InlineKeyboardButton(text="📊 الإحصائيات", callback_data=f"comp:report:{campaign_id}")],
+        [
+            InlineKeyboardButton(text="🎡 روابط الروليت", callback_data=f"comp:rlinks:{campaign_id}"),
+            InlineKeyboardButton(text="🎡 إحصائيات الروليت", callback_data=f"comp:rstats:{campaign_id}"),
+        ],
         [InlineKeyboardButton(text="🏁 إنهاء المسابقة", callback_data=f"comp:finish:{campaign_id}")],
     ])
 
@@ -171,12 +310,24 @@ def _paused_keyboard(campaign_id: int):
 def normalize_vote_text(text: str) -> str:
     value = (text or "").casefold()
     value = re.sub(r"[\u064b-\u065f\u0670ـ]", "", value)
+    value = re.sub(r"[أإآ]", "ا", value).replace("ة", "ه").replace("ى", "ي").replace("ؤ", "ؤ")
+    value = re.sub(r"(.)\1+", r"\1", value)  # «ايوووه» = «ايوه»، «اكيييد» = «اكيد»
     return " ".join(value.split())
 
 
+_VOTE_PATTERNS = tuple(
+    re.compile(rf"(?<!\w){re.escape(normalize_vote_text(phrase))}(?!\w)") for phrase in VOTE_PHRASES
+)
+_WHOLE_REPLIES = {normalize_vote_text(word) for word in VOTE_WHOLE_REPLIES}
 def contains_deserving_phrase(text: str) -> bool:
+    """تعليق فيه موافقة أو تأييد: يستحق، ايوه، نعم، اكيد، طبعاً، 👍 ..."""
     normalized = normalize_vote_text(text)
-    return any(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", normalized) for phrase in VOTE_PHRASES)
+    if not normalized:
+        return False
+    if any(pattern.search(normalized) for pattern in _VOTE_PATTERNS):
+        return True
+    bare = re.sub(r"[\s.!؟?,،:;~\-ـ]+", " ", normalized).strip()
+    return bare in _WHOLE_REPLIES or (bool(bare) and all(part in _WHOLE_REPLIES for part in bare.split()))
 
 
 def is_member_status(status: str, is_member: bool | None = None) -> bool:
@@ -263,6 +414,26 @@ async def init_competition_db():
     # Recover draft transitions interrupted by a process restart before delivery completed.
     await execute("UPDATE vote_campaigns SET status='draft' WHERE status='starting'")
     await execute("UPDATE vote_candidates SET status='pending' WHERE status='publishing'")
+    campaign_columns = {row[1] for row in await all_rows("PRAGMA table_info(vote_campaigns)")}
+    if "publish_target" not in campaign_columns:
+        await execute("ALTER TABLE vote_campaigns ADD COLUMN publish_target TEXT")
+    candidate_columns = {row[1] for row in await all_rows("PRAGMA table_info(vote_candidates)")}
+    if "group_message_id" not in candidate_columns:
+        await execute("ALTER TABLE vote_candidates ADD COLUMN group_message_id INTEGER")
+    await execute("""CREATE TABLE IF NOT EXISTS vote_pending_starts(
+        campaign_id INTEGER NOT NULL,
+        candidate_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        is_premium INTEGER NOT NULL DEFAULT 0,
+        chat_id INTEGER,
+        notice_message_id INTEGER,
+        created_at REAL NOT NULL,
+        PRIMARY KEY(campaign_id,candidate_id,user_id)
+    )""")
+    await execute("CREATE INDEX IF NOT EXISTS idx_vote_pending_user ON vote_pending_starts(user_id)")
+    await execute("CREATE TABLE IF NOT EXISTS bot_starters(user_id INTEGER PRIMARY KEY, started_at REAL NOT NULL)")
+    await roulette_refs.init_roulette_db()
+    await vote_refs.init_vote_refs_db()
     await execute("""CREATE TABLE IF NOT EXISTS competition_ui_states(
         user_id INTEGER NOT NULL,
         chat_id INTEGER NOT NULL,
@@ -337,7 +508,7 @@ async def _campaign(campaign_id: int):
     row = await one(
         "SELECT id,control_chat_id,channel_id,discussion_chat_id,creator_id,vote_mode,status,"
         "announcement_chat_id,announcement_message_id,stars_choice,votes_per_star,premium_choice,"
-        "duration_mode,duration_hours,target_votes,started_at,ends_at,paused_at,control_message_id "
+        "duration_mode,duration_hours,target_votes,started_at,ends_at,paused_at,control_message_id,publish_target "
         "FROM vote_campaigns WHERE id=?", (campaign_id,),
     )
     if not row:
@@ -346,6 +517,7 @@ async def _campaign(campaign_id: int):
         "id", "control_chat_id", "channel_id", "discussion_chat_id", "creator_id", "vote_mode", "status",
         "announcement_chat_id", "announcement_message_id", "stars_choice", "votes_per_star", "premium_choice",
         "duration_mode", "duration_hours", "target_votes", "started_at", "ends_at", "paused_at", "control_message_id",
+        "publish_target",
     )
     return dict(zip(names, row))
 
@@ -382,22 +554,6 @@ async def _refresh_control_keyboard(bot, campaign, *, paused=False, closed=False
         log.info("Could not refresh control keyboard for vote campaign %s", campaign["id"])
 
 
-async def _campaign_targets(bot, chat_id: int):
-    channel_id = None
-    discussion_chat_id = chat_id if str(chat_id).startswith("-100") else None
-    post_chat_id = chat_id
-    try:
-        chat = await bot.get_chat(chat_id)
-        linked = getattr(chat, "linked_chat_id", None)
-        if linked:
-            channel_id = linked if chat.type != "channel" else chat_id
-            discussion_chat_id = chat_id if chat.type != "channel" else linked
-            post_chat_id = channel_id
-    except TelegramAPIError:
-        pass
-    return post_chat_id, channel_id, discussion_chat_id
-
-
 async def _can_open_here(message: Message, min_power: int = ROLE_POWER["مالك اساسي"]) -> bool:
     if not message.from_user or message.from_user.is_bot or message.chat.type == "private":
         await message.answer("افتح المسابقات من مجموعة تملكها أو لديك صلاحية إدارتها.")
@@ -422,6 +578,7 @@ def _draw_keyboard(owner_id: int):
     return _kb([
         [InlineKeyboardButton(text="➕ إنشاء سحب", callback_data=_owner_callback(owner_id, "draw:new"))],
         [InlineKeyboardButton(text="📋 السحوبات النشطة", callback_data=_owner_callback(owner_id, "draw:list"))],
+        [InlineKeyboardButton(text="🎡 روليت خارجي (رابط لكل متسابق)", callback_data=_owner_callback(owner_id, "draw:roulette"))],
         [InlineKeyboardButton(text="↩️ رجوع", callback_data=_owner_callback(owner_id, "home"))],
     ])
 
@@ -447,6 +604,42 @@ async def vote_entry(message: Message):
     if not await _can_open_here(message, ROLE_POWER["مدير"]):
         return
     await message.answer("🗳 <b>التصويت</b>\nاختر طريقة التصويت:", reply_markup=_vote_type_keyboard(message.from_user.id))
+
+
+ROULETTE_LINKS_TEXTS = {"روابط الروليت", "روابط المتسابقين", "روابط روليت المتسابقين"}
+ROULETTE_STATS_TEXTS = {"احصائيات الروليت", "إحصائيات الروليت", "عداد روليت المتسابقين", "نتائج روليت المتسابقين"}
+
+
+@router.message(
+    F.chat.type.in_({"group", "supergroup"}),
+    F.text.func(lambda t: (t or "").strip().lstrip(".") in ROULETTE_LINKS_TEXTS | ROULETTE_STATS_TEXTS),
+)
+async def contestant_roulette_command(message: Message):
+    if not message.from_user:
+        return
+    row = await one(
+        "SELECT id FROM vote_campaigns WHERE control_chat_id=? AND status IN ('active','paused','ended') "
+        "ORDER BY CASE WHEN status='ended' THEN 1 ELSE 0 END, id DESC LIMIT 1",
+        (message.chat.id,),
+    )
+    if not row:
+        await message.reply("ما فيه مسابقة تصويت في هذي المجموعة.")
+        return
+    campaign = await _campaign(row[0])
+    if not await _authorized(message.bot, campaign, message.from_user.id):
+        await message.reply("هذا الأمر لصاحب المسابقة أو المخولين فقط.")
+        return
+    text = (message.text or "").strip().lstrip(".")
+    if text in ROULETTE_STATS_TEXTS:
+        for chunk in _split_report(vote_refs.stats_text(campaign["id"], await vote_refs.stats(campaign["id"]))):
+            await message.reply(chunk)
+        return
+    if campaign["status"] == "ended":
+        await message.reply("آخر مسابقة منتهية؛ الروابط للمسابقات الجارية فقط.")
+        return
+    username = (await message.bot.get_me()).username
+    for chunk in _split_report(vote_refs.links_text(campaign["id"], username, await vote_refs.candidate_links(campaign["id"]))):
+        await message.reply(chunk, disable_web_page_preview=True)
 
 
 @router.callback_query(F.data.startswith("comp:"))
@@ -508,6 +701,13 @@ async def competition_callbacks(query: CallbackQuery):
             await _begin_giveaway_wizard(query)
         elif len(parts) > 2 and parts[2] == "list":
             await _show_giveaway_list(query)
+        elif len(parts) > 2 and parts[2] == "roulette":
+            chat_id = query.message.chat.id
+            if not await roulette_refs.can_manage(query.bot, chat_id, user_id):
+                await query.answer("إنشاء الروليت للمدير فما فوق.", show_alert=True)
+                return
+            created = await roulette_refs.create_roulette(query.bot, chat_id, user_id)
+            await query.answer("تم نشر الروليت." if created else "تعذر نشر الروليت.", show_alert=not created)
         elif len(parts) > 2 and parts[2] == "cancel":
             await _clear_state(user_id, query.message.chat.id)
             await query.answer("تم إلغاء الإدخال.")
@@ -517,7 +717,8 @@ async def competition_callbacks(query: CallbackQuery):
     if action.startswith("settings") or action in {
         "settings", "type", "stars", "premium", "premium_set", "duration", "duration_set",
         "home_campaign", "ad", "start", "add_candidate", "publish_candidate", "pause", "resume",
-        "finish", "report", "candidate_report", "draw",
+        "target", "target_set", "target_linked",
+        "finish", "report", "candidate_report", "draw", "rlinks", "rstats",
     }:
         await _campaign_action(query, parts)
         return
@@ -545,11 +746,12 @@ async def _new_campaign(query: CallbackQuery, mode: str):
     ):
         await query.answer("لا تملك صلاحية إنشاء هذه المسابقة.", show_alert=True)
         return
-    post_chat_id, channel_id, discussion_chat_id = await _campaign_targets(query.bot, query.message.chat.id)
+    chat_id = query.message.chat.id
+    discussion_chat_id = chat_id if str(chat_id).startswith("-100") else None
     result = await execute(
         "INSERT INTO vote_campaigns(control_chat_id,channel_id,discussion_chat_id,creator_id,vote_mode,created_at) "
-        "VALUES(?,?,?,?,?,?)",
-        (query.message.chat.id, channel_id, discussion_chat_id, query.from_user.id, mode, time.time()),
+        "VALUES(?,NULL,?,?,?,?)",
+        (chat_id, discussion_chat_id, query.from_user.id, mode, time.time()),
     )
     campaign_id = result.lastrowid
     await query.answer("تم إنشاء مسودة التصويت.")
@@ -557,7 +759,8 @@ async def _new_campaign(query: CallbackQuery, mode: str):
         query,
         f"🗳 <b>مسودة التصويت #{campaign_id}</b>\n"
         f"النوع: {'لايكي ❤️' if mode == 'like' else 'يستحق'}\n"
-        f"مكان النشر: <code>{post_chat_id}</code>\nاضبط الإعدادات قبل البدء.",
+        "مكان النشر: لم يُحدد بعد — من «⚙️ إعدادات المسابقة» ثم «📍 مكان النشر».\n"
+        "اضبط الإعدادات قبل البدء.",
         _like_home_keyboard(campaign_id, query.from_user.id),
     )
 
@@ -590,6 +793,11 @@ async def _campaign_action(query: CallbackQuery, parts: list[str]):
         await _set_state(query.from_user.id, chat_id, "campaign_ad", {"campaign_id": campaign_id})
         await query.answer()
         await query.message.answer("أرسل الآن رسالة الإعلان؛ سيحفظها البوت بالنسخ المباشر كي تبقى تنسيقاتها وإيموجياتها.")
+    elif action in {"target", "target_set", "target_linked"}:
+        if campaign["status"] != "draft":
+            await query.answer("لا يمكن تغيير مكان النشر بعد البدء.", show_alert=True)
+            return
+        await _target_action(query, campaign, action, parts)
     elif action == "type":
         if campaign["status"] != "draft":
             await query.answer("المسابقة بدأت بالفعل.", show_alert=True)
@@ -652,6 +860,10 @@ async def _campaign_action(query: CallbackQuery, parts: list[str]):
         missing = []
         if campaign["announcement_message_id"] is None:
             missing.append("الإعلان")
+        if not campaign["publish_target"]:
+            missing.append("مكان النشر")
+        elif campaign["publish_target"] in {"channel", "both"} and not campaign["channel_id"]:
+            missing.append("ربط القناة")
         if campaign["stars_choice"] is None:
             missing.append("اختيار قبول/رفض النجوم")
         if campaign["premium_choice"] is None:
@@ -659,7 +871,7 @@ async def _campaign_action(query: CallbackQuery, parts: list[str]):
         if campaign["duration_mode"] is None:
             missing.append("المدة")
         if missing:
-            await query.answer("يرجى ضبط إعدادات المسابقة أولاً.", show_alert=True)
+            await query.answer("اضبط إعدادات المسابقة أولاً. الناقص: " + "، ".join(missing), show_alert=True)
             return
         await _start_campaign(query, campaign)
     elif action == "add_candidate":
@@ -695,6 +907,13 @@ async def _campaign_action(query: CallbackQuery, parts: list[str]):
         await query.answer()
         for chunk in _split_report(await _format_report(campaign_id)):
             await query.message.answer(chunk)
+    elif action == "rlinks":
+        await _send_roulette_links(query, campaign)
+    elif action == "rstats":
+        await query.answer()
+        text = vote_refs.stats_text(campaign_id, await vote_refs.stats(campaign_id))
+        for chunk in _split_report(text):
+            await query.message.answer(chunk)
     elif action == "finish":
         if campaign["status"] not in {"active", "paused"}:
             await query.answer("المسابقة غير نشطة.", show_alert=True)
@@ -705,36 +924,119 @@ async def _campaign_action(query: CallbackQuery, parts: list[str]):
         await query.answer("الإجراء غير معروف.", show_alert=True)
 
 
+async def _target_action(query: CallbackQuery, campaign, action: str, parts: list[str]):
+    campaign_id = campaign["id"]
+    if action == "target":
+        await query.answer()
+        await _edit_or_reply(
+            query,
+            "📍 <b>مكان نشر المسابقة</b>\nوين تبي يُنشر الإعلان والمتسابقين؟\n"
+            "• القناة أو الاثنين: بعدها ترسل رابط القناة في خاص البوت، ولازم البوت يكون مشرف فيها.",
+            _target_keyboard(campaign_id, campaign["publish_target"]),
+        )
+        return
+    if action == "target_linked":
+        linked = await _linked_channel(query.bot, campaign["control_chat_id"])
+        if not linked:
+            await query.answer("المجموعة ما لها قناة مرتبطة؛ أرسل رابط القناة في الخاص.", show_alert=True)
+            return
+        chat, error = await verify_channel_for_campaign(query.bot, linked, query.from_user.id)
+        if not chat:
+            await query.answer(error, show_alert=True)
+            return
+        await _save_campaign_channel(campaign, chat)
+        await query.answer("تم ربط القناة.")
+        await _edit_or_reply(query, f"✅ تم ربط القناة <b>{html.escape(chat.title or str(chat.id))}</b>.", _settings_keyboard(campaign_id))
+        return
+    mode = parts[2] if len(parts) > 3 else ""
+    if mode not in PUBLISH_TARGETS:
+        await query.answer("اختيار غير صالح.", show_alert=True)
+        return
+    if mode == "group":
+        problem = await _bot_admin_problem(query.bot, campaign["control_chat_id"], channel=False)
+        if problem:
+            await query.answer(problem, show_alert=True)
+            return
+        chat_id = campaign["control_chat_id"]
+        await execute(
+            "UPDATE vote_campaigns SET publish_target='group',channel_id=NULL,discussion_chat_id=? WHERE id=? AND status='draft'",
+            (chat_id if str(chat_id).startswith("-100") else None, campaign_id),
+        )
+        await query.answer("تم: النشر في المجموعة.")
+        await _edit_or_reply(query, "✅ مكان النشر: 👥 المجموعة.", _settings_keyboard(campaign_id))
+        return
+    if mode == "both":
+        problem = await _bot_admin_problem(query.bot, campaign["control_chat_id"], channel=False)
+        if problem:
+            await query.answer(problem, show_alert=True)
+            return
+    await execute(
+        "UPDATE vote_campaigns SET publish_target=?,channel_id=NULL WHERE id=? AND status='draft'", (mode, campaign_id)
+    )
+    try:
+        username = (await query.bot.get_me()).username
+    except TelegramAPIError:
+        username = None
+    linked = await _linked_channel(query.bot, campaign["control_chat_id"])
+    await query.answer()
+    await _edit_or_reply(
+        query,
+        f"✅ مكان النشر: {PUBLISH_TARGETS[mode]}.\n"
+        "الحين اربط القناة: اضغط «✏️ أرسل رابط القناة في الخاص» وأرسل معرفها (@) أو رابطها أو حوّل منشور منها.\n"
+        "⚠️ لازم البوت يكون مشرف في القناة بصلاحية النشر.",
+        _channel_link_keyboard(username, campaign_id, linked),
+    )
+
+
 async def _start_campaign(query: CallbackQuery, campaign):
     bot = query.bot
     campaign_id = campaign["id"]
-    post_chat = campaign["channel_id"] or campaign["control_chat_id"]
+    post_chats = _post_chats(campaign)
+    for chat_id in post_chats:
+        is_channel = bool(campaign["channel_id"]) and chat_id == campaign["channel_id"]
+        problem = await _bot_admin_problem(bot, chat_id, channel=is_channel)
+        if problem:
+            await query.answer(f"تعذر البدء: {problem}", show_alert=True)
+            return
     claim = await execute("UPDATE vote_campaigns SET status='starting' WHERE id=? AND status='draft'", (campaign_id,))
     if claim.rowcount != 1:
         await query.answer("المسابقة قيد البدء أو تغيرت حالتها؛ أعد فتح اللوحة.", show_alert=True)
         return
-    try:
-        start_message = await bot.send_message(
-            post_chat,
-            f"{custom_emoji('🏆', 0)} <b>بدأ التصويت #{campaign_id}</b>\n"
-            "يمكنكم التصويت للمتسابقين أدناه.",
-        )
-        copied = await bot.copy_message(
-            chat_id=post_chat,
-            from_chat_id=campaign["announcement_chat_id"],
-            message_id=campaign["announcement_message_id"],
-        )
-    except TelegramAPIError:
-        log.exception("Unable to start vote campaign %s", campaign_id)
-        await execute("UPDATE vote_campaigns SET status='draft' WHERE id=? AND status='starting'", (campaign_id,))
-        await query.answer("تعذر النشر. تأكد من صلاحيات البوت في القناة/المجموعة والإعلان الأصلي.", show_alert=True)
-        return
+    copies = []
+    start_message = None
+    for chat_id in post_chats:
+        place = "القناة" if chat_id == campaign["channel_id"] else "المجموعة"
+        try:
+            sent = await bot.send_message(
+                chat_id,
+                f"{custom_emoji('🏆', 0)} <b>بدأ التصويت #{campaign_id}</b>\n"
+                "يمكنكم التصويت للمتسابقين أدناه.",
+            )
+            start_message = start_message or sent
+        except TelegramAPIError:
+            log.exception("Unable to start vote campaign %s in %s", campaign_id, chat_id)
+            await execute("UPDATE vote_campaigns SET status='draft' WHERE id=? AND status='starting'", (campaign_id,))
+            await query.answer(f"تعذر النشر في {place}. تأكد إن البوت مشرف وعنده صلاحية النشر.", show_alert=True)
+            return
+        try:
+            copied = await bot.copy_message(
+                chat_id=chat_id,
+                from_chat_id=campaign["announcement_chat_id"],
+                message_id=campaign["announcement_message_id"],
+            )
+        except TelegramAPIError:
+            log.exception("Unable to copy vote campaign %s announcement", campaign_id)
+            await execute("UPDATE vote_campaigns SET status='draft' WHERE id=? AND status='starting'", (campaign_id,))
+            await query.answer("تعذر نسخ الإعلان؛ يمكن انحذفت رسالته الأصلية. أعد ضبط «📣 إعلان المسابقة».", show_alert=True)
+            return
+        copies.append((chat_id, copied.message_id))
+    post_chat, announcement_id = copies[0]
     end_time = None
     if campaign["duration_mode"] in {"time", "both"}:
         end_time = time.time() + int(campaign["duration_hours"] or 1) * 3600
     await execute(
         "UPDATE vote_campaigns SET status='active',started_at=?,ends_at=?,announcement_chat_id=?,announcement_message_id=? WHERE id=? AND status='starting'",
-        (time.time(), end_time, post_chat, copied.message_id, campaign_id),
+        (time.time(), end_time, post_chat, announcement_id, campaign_id),
     )
     try:
         control = await bot.send_message(
@@ -765,7 +1067,8 @@ async def _publish_candidate(query: CallbackQuery, campaign, parts):
     if claim.rowcount != 1:
         await query.answer("المتسابق قيد النشر بالفعل.", show_alert=True)
         return
-    post_chat = campaign["channel_id"] or campaign["control_chat_id"]
+    post_chats = _post_chats(campaign)
+    post_chat = post_chats[0]
     button_rows = []
     if campaign["vote_mode"] == "like":
         button_rows.append([InlineKeyboardButton(text="❤️ 0", callback_data=f"comp:like_vote:{campaign_id}:{candidate_id}")])
@@ -776,9 +1079,16 @@ async def _publish_candidate(query: CallbackQuery, campaign, parts):
         await execute("UPDATE vote_candidates SET status='pending' WHERE id=? AND status='publishing'", (candidate_id,))
         await query.answer("تعذر نشر المتسابق. تحقق من صلاحيات البوت في مكان النشر.", show_alert=True)
         return
+    group_message_id = None
+    for extra_chat in post_chats[1:]:
+        try:
+            extra = await query.bot.send_message(extra_chat, f"هل يستحق {html.escape(candidate_name)} الفوز؟", reply_markup=button)
+            group_message_id = extra.message_id
+        except TelegramAPIError:
+            log.info("Could not mirror candidate %s into %s", candidate_id, extra_chat)
     await execute(
-        "UPDATE vote_candidates SET channel_message_id=?,discussion_message_id=?,status='active' WHERE id=? AND status='publishing'",
-        (message.message_id, message.message_id if post_chat == campaign["discussion_chat_id"] else None, candidate_id),
+        "UPDATE vote_candidates SET channel_message_id=?,discussion_message_id=?,group_message_id=?,status='active' WHERE id=? AND status='publishing'",
+        (message.message_id, message.message_id if post_chat == campaign["discussion_chat_id"] else None, group_message_id, candidate_id),
     )
     await _log_event(campaign_id, candidate_id, query.from_user.id, "candidate_added", "manager", 0, candidate_name)
     await query.answer("تم نشر المتسابق.")
@@ -827,6 +1137,31 @@ async def competition_wizard_input(message: Message, competition_input_state):
             await message.reply("انتهت خطوة إعداد المسابقة أو لم تعد تملك صلاحيتها.")
             return
         campaign_id = campaign["id"]
+        if state == "campaign_channel_link":
+            ref = parse_channel_reference(message)
+            if ref is None:
+                await message.reply("ما فهمت الرابط. أرسل @معرف القناة أو رابطها، أو حوّل منشور منها.")
+                return
+            chat, error = await verify_channel_for_campaign(message.bot, ref, message.from_user.id)
+            if not chat:
+                await message.reply(f"❌ {error}\nصلّح المشكلة وأرسل الرابط مرة ثانية.")
+                return
+            await _save_campaign_channel(campaign, chat)
+            await _clear_state(message.from_user.id, message.chat.id)
+            title = html.escape(chat.title or str(chat.id))
+            note = ""
+            if campaign["vote_mode"] == "deserves" and not getattr(chat, "linked_chat_id", None) and campaign["publish_target"] != "both":
+                note = "\n⚠️ القناة ما لها مجموعة مناقشة، وتصويت «يستحق» يحتاج تعليقات؛ فعّل المناقشة أو اختر «القناة والمجموعة»."
+            await message.reply(f"✅ تم ربط القناة <b>{title}</b> بمسابقة #{campaign_id}.\nارجع للمجموعة واضغط «🚀 بدء المسابقة».{note}")
+            try:
+                await message.bot.send_message(
+                    campaign["control_chat_id"],
+                    f"✅ تم ربط القناة <b>{title}</b> بمسابقة التصويت #{campaign_id}.",
+                    reply_markup=_like_home_keyboard(campaign_id, campaign["creator_id"]),
+                )
+            except TelegramAPIError:
+                log.info("Could not confirm channel link in control chat for campaign %s", campaign_id)
+            return
         if state == "campaign_ad":
             if not (message.text or message.caption or message.photo or message.video or message.document or message.animation):
                 await message.reply("أرسل نصاً أو صورة/فيديو مع الإعلان.")
@@ -987,15 +1322,20 @@ async def _candidate_tally(campaign, candidate_id: int):
 
 
 async def _refresh_candidate_button(bot, campaign, candidate_id: int):
-    candidate = await one("SELECT channel_message_id,status FROM vote_candidates WHERE id=? AND campaign_id=?", (candidate_id, campaign["id"]))
+    candidate = await one("SELECT channel_message_id,status,group_message_id FROM vote_candidates WHERE id=? AND campaign_id=?", (candidate_id, campaign["id"]))
     if not candidate or campaign["vote_mode"] != "like" or not candidate[0]:
         return
     ordinary, premium, _, _, _ = await _candidate_tally(campaign, candidate_id)
-    try:
-        markup = _kb([[InlineKeyboardButton(text=_vote_button_label(campaign, ordinary, premium), callback_data=f"comp:like_vote:{campaign['id']}:{candidate_id}")]])
-        await bot.edit_message_reply_markup(campaign["channel_id"] or campaign["control_chat_id"], candidate[0], reply_markup=markup if candidate[1] == "active" else None)
-    except TelegramAPIError:
-        log.info("Could not refresh vote button for candidate %s", candidate_id)
+    markup = _kb([[InlineKeyboardButton(text=_vote_button_label(campaign, ordinary, premium), callback_data=f"comp:like_vote:{campaign['id']}:{candidate_id}")]])
+    chats = _post_chats(campaign)
+    targets = [(chats[0], candidate[0])]
+    if candidate[2] and len(chats) > 1:
+        targets.append((chats[1], candidate[2]))
+    for chat_id, message_id in targets:
+        try:
+            await bot.edit_message_reply_markup(chat_id, message_id, reply_markup=markup if candidate[1] == "active" else None)
+        except TelegramAPIError:
+            log.info("Could not refresh vote button for candidate %s", candidate_id)
 
 
 async def _record_like_vote(query: CallbackQuery, campaign_id: int, candidate_id: int):
@@ -1048,9 +1388,74 @@ async def _refresh_all_like_buttons(bot, campaign, user_id):
         await _refresh_candidate_button(bot, campaign, row[0])
 
 
+def _spawn(coro):
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+async def _delete_later(bot, chat_id: int, message_id: int, delay: float):
+    await asyncio.sleep(delay)
+    try:
+        await bot.delete_message(chat_id, message_id)
+    except TelegramAPIError:
+        pass
+
+
+async def _temp_notice(bot, chat_id: int, text: str, *, reply_markup=None, ttl: float = 20):
+    try:
+        sent = await bot.send_message(chat_id, text, reply_markup=reply_markup)
+    except TelegramAPIError:
+        return None
+    message_id = getattr(sent, "message_id", None)
+    if message_id:
+        _spawn(_delete_later(bot, chat_id, message_id, ttl))
+    return message_id
+
+
+def _mention(user) -> str:
+    name = html.escape(getattr(user, "full_name", None) or getattr(user, "first_name", None) or "عضو")
+    return f'<a href="tg://user?id={user.id}">{name}</a>'
+
+
+async def remember_bot_starter(user_id: int):
+    await execute("INSERT OR IGNORE INTO bot_starters(user_id,started_at) VALUES(?,?)", (user_id, time.time()))
+
+
+async def _has_started_bot(bot, user_id: int) -> bool:
+    """True when the bot can reach the user privately (they pressed Start before)."""
+    if await one("SELECT 1 FROM bot_starters WHERE user_id=?", (user_id,)):
+        return True
+    try:
+        await bot.send_chat_action(user_id, "typing")
+    except TelegramAPIError:
+        return False
+    await remember_bot_starter(user_id)
+    return True
+
+
+async def _count_deserving_vote(bot, campaign, candidate_id: int, user_id: int, is_premium: bool) -> bool:
+    """Insert one «يستحق» vote. Returns False when it was already counted."""
+    campaign_id = campaign["id"]
+    weight = 2 if is_premium and campaign["premium_choice"] else 1
+    try:
+        await execute(
+            "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,is_premium,weight,created_at) "
+            "VALUES(?,?,?,'deserves',?,?,?)",
+            (campaign_id, candidate_id, user_id, int(is_premium), weight, time.time()),
+        )
+    except aiosqlite.IntegrityError:
+        await _log_event(campaign_id, candidate_id, user_id, "duplicate", "deserves", 0, "same_candidate")
+        return False
+    await _log_event(campaign_id, candidate_id, user_id, "vote_added", "deserves", weight)
+    await _check_candidate_target(bot, campaign_id, candidate_id)
+    return True
+
+
 async def _record_deserving_vote(message: Message, campaign_id: int, candidate_id: int):
     campaign = await _campaign(campaign_id)
-    candidate = await one("SELECT status FROM vote_candidates WHERE id=? AND campaign_id=?", (candidate_id, campaign_id))
+    candidate = await one("SELECT status,display_name FROM vote_candidates WHERE id=? AND campaign_id=?", (candidate_id, campaign_id))
     if not campaign or campaign["status"] != "active" or campaign["paused_at"] is not None or not candidate or candidate[0] != "active":
         await message.reply("التصويت متوقف أو انتهى؛ لم تُحتسب رسالتك.")
         return
@@ -1059,21 +1464,248 @@ async def _record_deserving_vote(message: Message, campaign_id: int, candidate_i
         await _log_event(campaign_id, candidate_id, message.from_user.id, "rejected_membership", "deserves", 0, reason)
         await message.reply(reason)
         return
-    is_premium = bool(getattr(message.from_user, "is_premium", False))
-    weight = 2 if is_premium and campaign["premium_choice"] else 1
+    bot = message.bot
+    user = message.from_user
+    chat_id = message.chat.id
+    name = html.escape(candidate[1])
+    is_premium = bool(getattr(user, "is_premium", False))
+    started = await _has_started_bot(bot, user.id)
+    # The comment itself is removed so the discussion stays clean; the vote is
+    # kept in the database (counted now, or as soon as the voter presses Start).
     try:
+        await message.delete()
+    except TelegramAPIError:
+        log.info("Could not delete deserving vote message in %s", chat_id)
+    if not started:
+        if await one(
+            "SELECT 1 FROM vote_campaign_votes WHERE campaign_id=? AND candidate_id=? AND user_id=?",
+            (campaign_id, candidate_id, user.id),
+        ):
+            await _log_event(campaign_id, candidate_id, user.id, "duplicate", "deserves", 0, "same_candidate")
+            await _temp_notice(bot, chat_id, f"{_mention(user)} صوتك لـ <b>{name}</b> مسجل من قبل.")
+            return
         await execute(
-            "INSERT INTO vote_campaign_votes(campaign_id,candidate_id,user_id,vote_mode,is_premium,weight,created_at) "
-            "VALUES(?,?,?,'deserves',?,?,?)",
-            (campaign_id, candidate_id, message.from_user.id, int(is_premium), weight, time.time()),
+            "INSERT OR REPLACE INTO vote_pending_starts(campaign_id,candidate_id,user_id,is_premium,chat_id,notice_message_id,created_at) "
+            "VALUES(?,?,?,?,?,NULL,?)",
+            (campaign_id, candidate_id, user.id, int(is_premium), chat_id, time.time()),
         )
-    except aiosqlite.IntegrityError:
-        await _log_event(campaign_id, candidate_id, message.from_user.id, "duplicate", "deserves", 0, "same_candidate")
-        await message.reply("لم يُحتسب التصويت المكرر؛ صوتك لهذا المتسابق مسجل من قبل.")
+        await _log_event(campaign_id, candidate_id, user.id, "pending_start", "deserves", 0)
+        try:
+            username = (await bot.get_me()).username
+        except TelegramAPIError:
+            username = None
+        markup = _kb([[InlineKeyboardButton(text="▶️ ابدأ البوت لاحتساب صوتك", url=f"https://t.me/{username}?start={START_VOTE_PAYLOAD}")]]) if username else None
+        notice_id = await _temp_notice(
+            bot, chat_id,
+            f"🗳 {_mention(user)}، استلمنا تصويتك لـ <b>{name}</b>.\n"
+            "اضغط الزر وبعدها <b>Start</b> (ابدأ) في البوت، وبيُحتسب صوتك تلقائياً بدون ما تعيد الكتابة.",
+            reply_markup=markup, ttl=START_NOTICE_SECONDS,
+        )
+        if notice_id:
+            await execute(
+                "UPDATE vote_pending_starts SET notice_message_id=? WHERE campaign_id=? AND candidate_id=? AND user_id=?",
+                (notice_id, campaign_id, candidate_id, user.id),
+            )
         return
-    await _log_event(campaign_id, candidate_id, message.from_user.id, "vote_added", "deserves", weight)
-    await _check_candidate_target(message.bot, campaign_id, candidate_id)
-    await message.reply("✅ تم تسجيل صوتك.")
+    added = await _count_deserving_vote(bot, campaign, candidate_id, user.id, is_premium)
+    text = (
+        f"✅ تم احتساب صوتك لـ <b>{name}</b> في مسابقة #{campaign_id}."
+        if added else f"صوتك لـ <b>{name}</b> مسجل من قبل؛ ما يُحتسب مرتين."
+    )
+    try:
+        await bot.send_message(user.id, text)
+    except TelegramAPIError:
+        await _temp_notice(bot, chat_id, f"{_mention(user)} {text}")
+
+
+async def count_pending_start_votes(bot, user) -> list[str]:
+    """Count every «يستحق» vote this user left before starting the bot."""
+    rows = await all_rows(
+        "SELECT campaign_id,candidate_id,is_premium,chat_id,notice_message_id FROM vote_pending_starts WHERE user_id=?",
+        (user.id,),
+    )
+    lines = []
+    for campaign_id, candidate_id, is_premium, chat_id, notice_id in rows:
+        await execute(
+            "DELETE FROM vote_pending_starts WHERE campaign_id=? AND candidate_id=? AND user_id=?",
+            (campaign_id, candidate_id, user.id),
+        )
+        if chat_id and notice_id:
+            try:
+                await bot.delete_message(chat_id, notice_id)
+            except TelegramAPIError:
+                pass
+        campaign = await _campaign(campaign_id)
+        candidate = await one("SELECT status,display_name FROM vote_candidates WHERE id=? AND campaign_id=?", (candidate_id, campaign_id))
+        if not candidate:
+            continue
+        name = html.escape(candidate[1])
+        if not campaign or campaign["status"] != "active" or campaign["paused_at"] is not None or candidate[0] != "active":
+            lines.append(f"⌛ صوتك لـ <b>{name}</b> ما انحسب لأن التصويت توقف أو انتهى.")
+            continue
+        allowed, reason = await _member_allowed(bot, campaign["channel_id"], campaign["discussion_chat_id"], user.id)
+        if not allowed:
+            await _log_event(campaign_id, candidate_id, user.id, "rejected_membership", "deserves", 0, reason)
+            lines.append(f"❌ صوتك لـ <b>{name}</b> ما انحسب: {html.escape(reason)}")
+            continue
+        if await _count_deserving_vote(bot, campaign, candidate_id, user.id, bool(is_premium)):
+            lines.append(f"✅ تم احتساب صوتك لـ <b>{name}</b> في مسابقة #{campaign_id}.")
+        else:
+            lines.append(f"صوتك لـ <b>{name}</b> مسجل من قبل.")
+    return lines
+
+
+async def _begin_private_channel_link(message: Message, payload: str):
+    try:
+        campaign_id = int(payload.split("_", 1)[1])
+    except (IndexError, ValueError):
+        await message.answer("رابط ربط القناة غير صالح.")
+        return
+    campaign = await _campaign(campaign_id)
+    if not campaign or not await _authorized(message.bot, campaign, message.from_user.id):
+        await message.answer("هذا الرابط يخص صاحب المسابقة فقط.")
+        return
+    if campaign["status"] != "draft":
+        await message.answer("المسابقة بدأت؛ ما يمكن تغيير مكان النشر.")
+        return
+    await _set_state(message.from_user.id, message.chat.id, "campaign_channel_link", {"campaign_id": campaign_id})
+    await message.answer(
+        f"📢 <b>ربط قناة مسابقة #{campaign_id}</b>\n"
+        "أرسل الحين واحد من هذي:\n"
+        "• معرف القناة مثل <code>@MyChannel</code>\n"
+        "• رابطها مثل <code>https://t.me/MyChannel</code>\n"
+        "• أو حوّل (Forward) أي منشور من القناة هنا.\n\n"
+        "⚠️ قبلها ارفع البوت مشرف في القناة وفعّل له صلاحية النشر."
+    )
+
+
+def _start_payload(text: str) -> str:
+    parts = (text or "").split(maxsplit=1)
+    return parts[1].strip() if len(parts) > 1 else ""
+
+
+class PrivateStartFilter(BaseFilter):
+    async def __call__(self, message: Message):
+        return bool(message.from_user and message.chat.type == "private")
+
+
+@router.message(CommandStart(), PrivateStartFilter())
+async def competition_private_start(message: Message):
+    """Runs before every other /start handler: counts pending votes, then lets
+    the normal /start (welcome, whispers, contests…) continue."""
+    is_new = not await one("SELECT 1 FROM bot_starters WHERE user_id=?", (message.from_user.id,))
+    await remember_bot_starter(message.from_user.id)
+    lines = await count_pending_start_votes(message.bot, message.from_user)
+    payload = _start_payload(message.text)
+    if payload.startswith(vote_refs.PREFIX):
+        await _contestant_roulette_start(message, payload, is_new)
+        if lines:
+            await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+        return
+    if payload.startswith(roulette_refs.JOIN_PREFIX):
+        await roulette_refs.handle_join_start(message, payload)
+        return
+    if payload.startswith(roulette_refs.REF_PREFIX) and await roulette_refs.handle_ref_start(message, payload, is_new):
+        raise SkipHandler
+    if lines:
+        await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+    if payload.startswith("camptarget_"):
+        await _begin_private_channel_link(message, payload)
+        return
+    if payload == START_VOTE_PAYLOAD:
+        if not lines:
+            await message.answer("ما عندك أصوات معلقة؛ إذا صوّتت من قبل فصوتك محسوب ✅")
+        return
+    raise SkipHandler
+
+
+async def _post_url(bot, chat_id: int | None, message_id: int | None) -> str | None:
+    """رابط منشور المتسابق (قناة/مجموعة عامة أو خاصة)."""
+    if not chat_id or not message_id:
+        return None
+    try:
+        chat = await bot.get_chat(chat_id)
+        username = getattr(chat, "username", None)
+        if username:
+            return f"https://t.me/{username}/{message_id}"
+    except TelegramAPIError:
+        pass
+    raw = str(chat_id)
+    if raw.startswith("-100"):
+        return f"https://t.me/c/{raw[4:]}/{message_id}"
+    return None
+
+
+async def _candidate_post_url(bot, campaign, candidate_id: int) -> str | None:
+    row = await one("SELECT channel_message_id,group_message_id FROM vote_candidates WHERE id=?", (candidate_id,))
+    if not row:
+        return None
+    chats = _post_chats(campaign)
+    url = await _post_url(bot, chats[0], row[0])
+    if not url and row[1] and len(chats) > 1:
+        url = await _post_url(bot, chats[1], row[1])
+    return url
+
+
+async def _send_roulette_links(query: CallbackQuery, campaign):
+    """يرسل رابط كل متسابق (للروليت الخارجي) لصاحب الأمر في الخاص، وإلا هنا."""
+    if campaign["status"] not in {"active", "paused"}:
+        await query.answer("الروابط للمسابقات الجارية فقط.", show_alert=True)
+        return
+    try:
+        username = (await query.bot.get_me()).username
+    except TelegramAPIError:
+        username = None
+    if not username:
+        await query.answer("تعذر جلب معرف البوت، جرب بعد شوي.", show_alert=True)
+        return
+    text = vote_refs.links_text(campaign["id"], username, await vote_refs.candidate_links(campaign["id"]))
+    try:
+        for chunk in _split_report(text):
+            await query.bot.send_message(query.from_user.id, chunk, disable_web_page_preview=True)
+        await query.answer("أرسلت لك الروابط في الخاص ✅")
+    except TelegramAPIError:
+        await query.answer()
+        for chunk in _split_report(text):
+            await query.message.answer(chunk, disable_web_page_preview=True)
+
+
+async def _contestant_roulette_start(message: Message, payload: str, is_new: bool):
+    """``/start cv_<code>`` — شخص جاي من زر «صوّت لفلان» في بوت الروليت."""
+    found = await vote_refs.resolve(payload)
+    if not found:
+        await message.answer("رابط المتسابق غير صالح.")
+        return
+    campaign_id, candidate_id, name, candidate_status = found
+    campaign = await _campaign(campaign_id)
+    if not campaign or campaign["status"] != "active":
+        await message.answer(f"مسابقة <b>{html.escape(name)}</b> انتهت أو متوقفة، ما ينحسب الدخول الحين.")
+        return
+    counted = await vote_refs.record_visit(campaign_id, candidate_id, message.from_user, is_new)
+    if counted:
+        await _log_event(campaign_id, candidate_id, message.from_user.id, "roulette_visit", "roulette", 0)
+    already = await one(
+        "SELECT 1 FROM vote_campaign_votes WHERE campaign_id=? AND candidate_id=? AND user_id=?",
+        (campaign_id, candidate_id, message.from_user.id),
+    )
+    rows = []
+    if campaign["vote_mode"] == "like" and candidate_status == "active" and not already:
+        rows.append([InlineKeyboardButton(
+            text=f"❤️ صوّت لـ {name}"[:60], callback_data=f"comp:like_vote:{campaign_id}:{candidate_id}",
+        )])
+    url = await _candidate_post_url(message.bot, campaign, candidate_id)
+    if url:
+        rows.append([InlineKeyboardButton(text="📢 افتح منشور المتسابق", url=url)])
+    head = f"🎡 أهلاً فيك! دخولك من الروليت {'انحسب' if counted else 'محسوب من قبل'} لـ <b>{html.escape(name)}</b> ✅"
+    if already:
+        how = "وصوتك له مسجل من قبل 🗳"
+    elif candidate_status != "active":
+        how = "المتسابق وصل للحد أو مقفول، ما يستقبل أصوات جديدة."
+    elif campaign["vote_mode"] == "like":
+        how = "للتصويت: اشترك بالقناة ومجموعة المناقشة، وبعدها اضغط ❤️ تحت أو على منشوره."
+    else:
+        how = "للتصويت: اشترك بالقناة ومجموعة المناقشة، وافتح منشوره وعلّق بأي كلمة موافقة (يستحق، ايوه، نعم، اكيد…)."
+    await message.answer(f"{head}\n{how}", reply_markup=_kb(rows) if rows else None)
 
 
 async def _format_report(campaign_id: int) -> str:
@@ -1161,6 +1793,62 @@ async def _check_end_conditions(bot, campaign_id: int):
             await _finish_campaign(bot, campaign_id, "target")
 
 
+FINISH_REASONS = {"manual": "إنهاء يدوي", "time": "انتهى الوقت", "target": "وصل الجميع للحد المطلوب"}
+
+
+async def _final_summary(campaign_id: int) -> str:
+    """Winner first, then every contestant by name with their votes, then vote counts."""
+    campaign = await _campaign(campaign_id)
+    if not campaign:
+        return ""
+    candidates = await all_rows(
+        "SELECT id,display_name FROM vote_candidates WHERE campaign_id=? AND status<>'pending'",
+        (campaign_id,),
+    )
+    ranked = []
+    for candidate_id, name in candidates:
+        *_, total = await _candidate_tally(campaign, candidate_id)
+        ranked.append((total, candidate_id, name))
+    ranked.sort(key=lambda row: (-row[0], row[1]))
+    if not ranked:
+        return "لم يشارك أي متسابق."
+    lines = []
+    top = ranked[0][0]
+    winners = [row for row in ranked if row[0] == top]
+    if top <= 0:
+        lines.append("🏆 لا يوجد فائز — لم يحصل أي متسابق على أصوات.")
+    elif len(winners) > 1:
+        names = "، ".join(f"<b>{html.escape(row[2])}</b>" for row in winners)
+        lines.append(f"🏆 <b>تعادل على المركز الأول:</b> {names} — {top} صوت")
+    else:
+        lines.append(f"🏆 <b>الفائز:</b> <b>{html.escape(ranked[0][2])}</b> — {top} صوت")
+    lines += ["", "<b>الترتيب بالأسماء:</b>"]
+    medals = ("🥇", "🥈", "🥉")
+    for index, (total, _cid, name) in enumerate(ranked, 1):
+        badge = medals[index - 1] if index <= 3 else f"{index}."
+        lines.append(f"{badge} {html.escape(name)} — {total} صوت")
+    counts = dict(await all_rows(
+        "SELECT CASE WHEN event_type='vote_added' THEN 'ok' "
+        "WHEN event_type='duplicate' OR event_type LIKE 'rejected%' THEN 'bad' ELSE 'other' END k,COUNT(*) "
+        "FROM vote_campaign_events WHERE campaign_id=? GROUP BY k",
+        (campaign_id,),
+    ))
+    voters = await one("SELECT COUNT(DISTINCT user_id) FROM vote_campaign_votes WHERE campaign_id=?", (campaign_id,))
+    lines += [
+        "",
+        "📊 <b>إحصائيات الأصوات:</b>",
+        f"👥 المصوتون: {voters[0] if voters else 0}",
+        f"✅ أصوات محتسبة: {counts.get('ok', 0)}",
+        f"❌ أصوات مرفوضة أو مكررة: {counts.get('bad', 0)}",
+    ]
+    roulette = [row for row in await vote_refs.stats(campaign_id) if row["visits"]]
+    if roulette:
+        lines += ["", "🎡 <b>من الروليت:</b>"]
+        for row in roulette:
+            lines.append(f"• {html.escape(row['name'])}: دخل {row['visits']}، صوّت {row['voted']}")
+    return "\n".join(lines)
+
+
 async def _finish_campaign(bot, campaign_id: int, reason: str):
     now = time.time()
     async with aiosqlite.connect(DB_PATH) as conn:
@@ -1187,12 +1875,19 @@ async def _finish_campaign(bot, campaign_id: int, reason: str):
         await _refresh_candidate_button(bot, campaign, candidate_id)
     await _refresh_control_keyboard(bot, campaign, closed=True)
     report = await _format_report(campaign_id)
-    final = f"🏁 انتهت المسابقة ({html.escape(reason)}).\n\n{report}"
+    summary = await _final_summary(campaign_id)
+    final = f"🏁 <b>انتهت المسابقة #{campaign_id}</b> ({FINISH_REASONS.get(reason, html.escape(reason))}).\n\n{summary}\n\n{report}"
     targets = list(dict.fromkeys(chat_id for chat_id in (campaign["control_chat_id"], campaign["channel_id"]) if chat_id))
     try:
         for target in targets:
-            for chunk in _split_report(final):
-                await bot.send_message(target, chunk)
+            chunks = _split_report(final)
+            for index, chunk in enumerate(chunks):
+                markup = None
+                if index == len(chunks) - 1 and target == campaign["control_chat_id"]:
+                    from zina.contests import purge_drafts_keyboard
+
+                    markup = purge_drafts_keyboard(target)
+                await bot.send_message(target, chunk, reply_markup=markup)
     except TelegramAPIError:
         log.exception("Could not publish final report for campaign %s", campaign_id)
     return True
@@ -1210,19 +1905,47 @@ async def competition_worker(bot):
         await asyncio.sleep(10)
 
 
-class DeservingReplyFilter(BaseFilter):
-    async def __call__(self, message: Message):
-        if not message.from_user or message.from_user.is_bot or message.chat.type == "private" or not message.reply_to_message:
-            return False
-        if not contains_deserving_phrase(message.text or message.caption or ""):
-            return False
+def _comment_anchors(message: Message) -> list[int]:
+    """رسائل المتسابق المحتملة لهذا التعليق: الرسالة المردود عليها، ثم أصل
+    سلسلة المناقشة (تعليق داخل مناقشة المنشور حتى لو كان رداً على تعليق آخر)."""
+    anchors = []
+    reply = getattr(message, "reply_to_message", None)
+    if reply is not None and getattr(reply, "message_id", None):
+        anchors.append(reply.message_id)
+    thread_id = getattr(message, "message_thread_id", None)
+    if thread_id and thread_id not in anchors:
+        anchors.append(thread_id)
+    return anchors
+
+
+async def find_comment_candidate(chat_id: int, anchors: list[int]):
+    """(candidate_id, campaign_id) للمتسابق اللي التعليق في مناقشته."""
+    for anchor in anchors:
         row = await one(
             "SELECT c.id,c.campaign_id FROM vote_candidates c "
             "JOIN vote_campaigns p ON p.id=c.campaign_id "
-            "WHERE p.vote_mode='deserves' AND p.status='active' AND p.paused_at IS NULL "
-            "AND p.discussion_chat_id=? AND c.discussion_message_id=? AND c.status='active' LIMIT 1",
-            (message.chat.id, message.reply_to_message.message_id),
+            "WHERE p.vote_mode='deserves' AND p.status='active' AND p.paused_at IS NULL AND c.status='active' "
+            "AND ((p.discussion_chat_id=? AND c.discussion_message_id=?) OR (p.control_chat_id=? AND c.group_message_id=?)) "
+            "ORDER BY c.id DESC LIMIT 1",
+            (chat_id, anchor, chat_id, anchor),
         )
+        if row:
+            return row
+    return None
+
+
+class DeservingReplyFilter(BaseFilter):
+    async def __call__(self, message: Message):
+        if not message.from_user or message.from_user.is_bot or message.chat.type == "private":
+            return False
+        if getattr(message, "is_automatic_forward", None):
+            return False
+        anchors = _comment_anchors(message)
+        if not anchors:
+            return False
+        if not contains_deserving_phrase(message.text or message.caption or ""):
+            return False
+        row = await find_comment_candidate(message.chat.id, anchors)
         return {"deserving_candidate": row} if row else False
 
 
@@ -1248,6 +1971,62 @@ async def link_discussion_copy(message: Message):
     )
     if candidate:
         await execute("UPDATE vote_candidates SET discussion_message_id=? WHERE id=?", (message.message_id, candidate[0]))
+        return
+    await _register_manual_candidate_post(message, original_chat.id, original_message_id)
+
+
+_HASHTAG_RE = re.compile(r"#([^\s#]+)")
+_DESERVES_IN_POST = re.compile(r"(?:هل\s+)?(?:ي|ت)?(?:ستحق|ستاهل)\S*\s*(.*)")
+
+
+def candidate_name_from_post(text: str) -> str | None:
+    """«هل يستحق #سارة_محمد الفوز؟» ← «سارة محمد». None إذا ما هو منشور متسابق."""
+    text = (text or "").strip()
+    if not text or not re.search(r"(?:يستحق|تستحق|يستاهل|تستاهل)", normalize_vote_text(text)):
+        return None
+    tags = [tag.replace("_", " ").strip(" ؟?!.،") for tag in _HASHTAG_RE.findall(text)]
+    tags = [tag for tag in tags if tag]
+    if tags:
+        return " ".join(tags)[:100]
+    first_line = text.splitlines()[0]
+    match = _DESERVES_IN_POST.search(first_line)
+    name = match.group(1) if match else ""
+    name = re.sub(r"\s*(?:الفوز|اللقب|الجائزة|الجائزه)?\s*[؟?!.]*\s*$", "", name).strip()
+    return name[:100] or None
+
+
+async def _register_manual_candidate_post(message: Message, channel_id: int, channel_message_id: int):
+    """منشور «هل يستحق #الاسم» نزّله مالك القناة بنفسه: يصير متسابق تلقائياً."""
+    name = candidate_name_from_post(message.text or message.caption or "")
+    if not name:
+        return
+    campaign_row = await one(
+        "SELECT id FROM vote_campaigns WHERE channel_id=? AND discussion_chat_id=? AND vote_mode='deserves' "
+        "AND status='active' ORDER BY id DESC LIMIT 1",
+        (channel_id, message.chat.id),
+    )
+    if not campaign_row:
+        return
+    campaign_id = campaign_row[0]
+    if await one(
+        "SELECT 1 FROM vote_candidates WHERE campaign_id=? AND channel_message_id=?", (campaign_id, channel_message_id)
+    ):
+        return
+    result = await execute(
+        "INSERT INTO vote_candidates(campaign_id,display_name,channel_message_id,discussion_message_id,created_at,status) "
+        "VALUES(?,?,?,?,?,'active')",
+        (campaign_id, name, channel_message_id, message.message_id, time.time()),
+    )
+    await _log_event(campaign_id, result.lastrowid, None, "candidate_added", "channel_post", 0, name)
+    campaign = await _campaign(campaign_id)
+    try:
+        await message.bot.send_message(
+            campaign["control_chat_id"],
+            f"➕ أُضيف المتسابق <b>{html.escape(name)}</b> تلقائياً من منشور القناة (مسابقة #{campaign_id}).\n"
+            "أي تعليق موافقة في مناقشة منشوره (يستحق، ايوه، نعم، اكيد…) ينحسب له.",
+        )
+    except TelegramAPIError:
+        log.info("Could not announce manual candidate for campaign %s", campaign_id)
 
 
 @router.message_reaction_count()

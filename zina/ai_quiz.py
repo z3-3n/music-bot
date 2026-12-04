@@ -33,6 +33,56 @@ AI_QUIZ_COMMANDS = {".سؤال ذكاء", ".سؤال الذكاء", ".سؤال �
 _AI = ai_pool.client(timeout=25.0)
 _AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 _chat_start_locks: dict[int, asyncio.Lock] = {}
+_timeout_tasks: set[asyncio.Task] = set()
+
+
+def _correct_answer_text(options_json, correct_option_id) -> str:
+    try:
+        return str(json.loads(options_json)[int(correct_option_id)])
+    except (IndexError, TypeError, ValueError, json.JSONDecodeError):
+        return "تعذر تحديدها"
+
+
+def _timeout_text(correct_answer: str) -> str:
+    return (
+        "⌛ <b>انتهى وقت سؤال الذكاء</b> ولا أحد جاوب صح.\n"
+        f"✅ الإجابة الصحيحة: <b>{html.escape(correct_answer)}</b>"
+    )
+
+
+async def _expire_after(bot, chat_id: int, message_id: int, quiz_id: int, delay: float) -> None:
+    """Reveal the correct answer when time runs out without a correct answer."""
+    try:
+        await asyncio.sleep(delay)
+    except asyncio.CancelledError:
+        return
+    async with _connect() as db:
+        cursor = await db.execute(
+            "SELECT options_json,correct_option_id FROM ai_quiz_sessions WHERE id=? AND status='active'",
+            (quiz_id,),
+        )
+        row = await cursor.fetchone()
+        if not row:
+            return
+        changed = await db.execute(
+            "UPDATE ai_quiz_sessions SET status='expired' WHERE id=? AND status='active'", (quiz_id,)
+        )
+        await db.commit()
+        if changed.rowcount != 1:
+            return
+    try:
+        await bot.edit_message_text(
+            text=_timeout_text(_correct_answer_text(row[0], row[1])),
+            chat_id=chat_id, message_id=message_id, reply_markup=None,
+        )
+    except TelegramAPIError:
+        logger.info("Could not reveal expired AI quiz %s", quiz_id)
+
+
+def _schedule_expiry(bot, chat_id: int, message_id: int, quiz_id: int) -> None:
+    task = asyncio.create_task(_expire_after(bot, chat_id, message_id, quiz_id, QUIZ_DURATION_SECONDS))
+    _timeout_tasks.add(task)
+    task.add_done_callback(_timeout_tasks.discard)
 
 
 class AIQuizFormatError(ValueError):
@@ -187,6 +237,7 @@ async def start_ai_quiz(message: Message):
                 "WHERE id=? AND status='generating'",
                 (sent.message_id, time.time() + QUIZ_DURATION_SECONDS, quiz_id),
             )
+            _schedule_expiry(message.bot, message.chat.id, sent.message_id, quiz_id)
         except Exception as exc:  # noqa: BLE001 - normalize provider, format, DB, and Telegram failures
             await execute(
                 "UPDATE ai_quiz_sessions SET status='failed' WHERE id=? AND status='generating'",
@@ -299,7 +350,7 @@ async def ai_quiz_answer(query: CallbackQuery):
     if status == "expired":
         try:
             await query.message.edit_text(
-                "⌛ انتهى وقت سؤال الذكاء. ابدأوا سؤالاً جديداً.", reply_markup=None
+                _timeout_text(_correct_answer_text(options_json, correct_option_id)), reply_markup=None
             )
         except TelegramAPIError:
             logger.info("Could not mark expired AI quiz %s", quiz_id)

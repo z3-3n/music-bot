@@ -8,8 +8,9 @@ from zina.db import one
 
 # Higher number = higher authority. The group creator and the two Basic deputies
 # have owner-level moderation powers; only the actual group owner appoints Basic.
+# «استثناء» is deliberately NOT a rank: it is a protection exemption stored in
+# the separate ``exemptions`` table (see is_exempt) and grants no authority.
 ROLE_POWER = {
-    "استثناء": 50,
     "مميز": 100,
     "ادمن": 200,
     "مدير": 300,
@@ -22,7 +23,8 @@ ROLE_POWER = {
     "مطور": 900,
     "مطور ثانوي": 1000,
 }
-ROLE_NAMES = ("مطور ثانوي", "مطور", "مالك المجموعة", "اساسي", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء")
+ROLE_NAMES = ("مطور ثانوي", "مطور", "مالك المجموعة", "اساسي", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز")
+EXEMPTION_NAME = "استثناء"
 GLOBAL_DEVELOPER_POWER = ROLE_POWER["مطور"]
 GROUP_OWNER_POWER = ROLE_POWER["مالك المجموعة"]
 BASIC_POWER = ROLE_POWER["اساسي"]
@@ -60,7 +62,15 @@ async def get_role(chat_id: int, user_id: int):
 
 
 async def is_exempt(chat_id: int, user_id: int) -> bool:
-    return await get_role(chat_id, user_id) == "استثناء"
+    """Exempt from protection deletes/mutes (banned words, cleaning, quiz mute...)."""
+    return bool(await one(
+        "SELECT 1 FROM exemptions WHERE chat_id=? AND user_id=?", (chat_id, user_id)
+    ))
+
+
+async def can_manage_exemptions(bot: Bot, chat_id: int, user_id: int) -> bool:
+    """Only the group owner, «اساسي» and the bot developers grant exemptions."""
+    return await power(bot, chat_id, user_id) >= BASIC_POWER
 
 
 async def has_bot_role(chat_id: int, user_id: int) -> bool:
@@ -76,16 +86,12 @@ async def power(bot: Bot, chat_id: int, user_id: int) -> int:
     if user_id in OWNER_IDS:
         return 1100
     role = await get_role(chat_id, user_id)
-    if role == "استثناء":
-        return 1050
     telegram_power = 0
     status = await _get_member_status(bot, chat_id, user_id)
     if status == "creator":
         telegram_power = GROUP_OWNER_POWER
     elif status == "administrator":
         telegram_power = ROLE_POWER["مدير"]
-    # Group exceptions bypass rank/command restrictions in this group, but remain
-    # below the bot's global OWNER_IDS authority.
     return effective_power(telegram_power, role)
 
 
@@ -94,9 +100,7 @@ async def can_manage_group(bot: Bot, chat_id: int, user_id: int) -> bool:
 
 
 def effective_power(telegram_power: int, role: str | None) -> int:
-    """Resolve group rank; an explicit exception bypasses group rank thresholds."""
-    if role == "استثناء":
-        return 1050
+    """Resolve group rank (an exemption is not a rank and adds no power)."""
     custom_power = ROLE_POWER.get(role, 0) if role else 0
     return max(telegram_power, custom_power)
 

@@ -51,7 +51,8 @@ from zina.roles import (
     can_unlock_command,
     get_role,
     has_bot_role,
-    is_exempt,
+    can_manage_exemptions,
+    EXEMPTION_NAME,
     is_group_creator,
     power,
 )
@@ -112,7 +113,6 @@ async def _can_manage_word_reactions(bot, chat_id: int, user_id: int) -> bool:
         user_id in OWNER_IDS
         or await is_developer(user_id)
         or await is_group_creator(bot, chat_id, user_id)
-        or await is_exempt(chat_id, user_id)
     )
 
 
@@ -266,12 +266,12 @@ async def _is_saved_reply_trigger(chat_id: int, message_text: str) -> bool:
     ):
         return True
     if await one(
-        "SELECT 1 FROM filters WHERE chat_id=? AND keyword=?",
+        "SELECT 1 FROM filters WHERE chat_id IN (?,0) AND keyword=?",
         (chat_id, value.lower()),
     ):
         return True
     rows = await all_rows(
-        "SELECT keyword FROM special_replies WHERE chat_id=?",
+        "SELECT keyword FROM special_replies WHERE chat_id IN (?,0)",
         (chat_id,),
     )
     folded = value.casefold()
@@ -485,7 +485,7 @@ pending_custom_command = {}
 pending_word_reaction = {}
 command_menu_sessions = {}
 command_role_sessions = {}
-COMMAND_LOCK_ROLES = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء"]
+COMMAND_LOCK_ROLES = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
 DEVELOPER_ONLY_COMMANDS = {
     "لوحة المطورين", "فريق زينا", "فريق المطورين", "رتبتي المطور", "صلاحياتي كمطور",
     "تعيين مطور", "سحب رتبة مطور", "سجل المطورين", "إحصائيات زينا",
@@ -494,7 +494,7 @@ DEVELOPER_ONLY_COMMANDS = {
 
 
 def _command_lock_keyboard(user_id, session_token):
-    roles = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء"]
+    roles = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
     return InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(
@@ -957,7 +957,7 @@ async def command_lock_role_callback(q: CallbackQuery):
         pending_lock_role.pop(key, None)
         await q.answer("انتهت مهلة اختيار الرتبة. أعد أمر قفل امر.", show_alert=True)
         return
-    roles = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء"]
+    roles = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
     if not 0 <= index < len(roles):
         await q.answer("اختر رتبة من القائمة.", show_alert=True)
         return
@@ -1371,7 +1371,7 @@ async def settings_callback(q: CallbackQuery):
         return
     info = {
         "show_rules": None,
-        "roles_info": "ترتيب الرتب من الأعلى إلى الأقل: مطور ثانوي، مطور، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز، استثناء.\nبالرد على العضو: رفع اسم الرتبة أو تنزيل اسم الرتبة. رتبة اساسي متاحة لشخصين كحد أقصى.",
+        "roles_info": "ترتيب الرتب من الأعلى إلى الأقل: مطور ثانوي، مطور، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز.\nبالرد على العضو: رفع اسم الرتبة أو تنزيل اسم الرتبة. رتبة اساسي متاحة لشخصين كحد أقصى.\n«رفع استثناء» ليس رتبة: يعفي العضو من الحذف والكتم التلقائي (الكلمات الممنوعة، التنظيف، كتم المسابقات) ويمنحه صاحب القروب أو الأساسي.",
         "locks_info": "اكتب قفل امر ثم اسم الأمر. سيعرض زينا قائمة من 7 رتب؛ اختر رقم الرتبة. الرتبة المختارة وما فوقها تستطيع تنفيذ الأمر. لفتح أمر اكتب فتح امر ثم اسمه.",
         "ai_info": "اسأل زينا: سؤال+ ثم اكتب سؤالك، وتابع بأسئلتك في نفس المحادثة؛ يحتفظ زينا بالسياق لمدة 7 أيام.\nتشغيل/إيقاف الذكاء لهذه المجموعة متاح لمالك المجموعة والأساسي وما فوق.\nتشغيل/إيقاف الذكاء لجميع المجموعات للمطور ومطور ثانوي فقط. يتطلب GROQ_API_KEY في إعدادات الاستضافة.",
         "moderation_info": "أوامر الإدارة (بالرد على العضو): حظر، فك حظر، طرد، كتم، فك كتم، تحذير، مسح، تثبيت.\nيجب ترقية زينا مشرفاً ومنحه الصلاحيات المطلوبة.",
@@ -1601,7 +1601,7 @@ async def tag_specific_role(m: Message):
         "منشئين": ["منشئ"], "المنشئين": ["منشئ"],
         "مدراء": ["مدير"], "المدراء": ["مدير"],
         "ادمنية": ["ادمن"], "الادمنية": ["ادمن"],
-        "مميزين": ["مميز"], "مستثنين": ["استثناء"],
+        "مميزين": ["مميز"],
     }
     if label == "مشرفين":
         ids = []
@@ -1614,6 +1614,9 @@ async def tag_specific_role(m: Message):
             "SELECT user_id FROM roles WHERE chat_id=? AND role IN ('ادمن','مدير','منشئ','مالك','مالك اساسي','اساسي','أساسي','مالك المجموعة')",
             (m.chat.id,),
         )
+    elif label == "مستثنين":
+        rows = await all_rows("SELECT user_id FROM exemptions WHERE chat_id=?", (m.chat.id,))
+        ids = []
     else:
         roles = role_map.get(label, [])
         placeholders = ",".join("?" for _ in roles)
@@ -1624,6 +1627,33 @@ async def tag_specific_role(m: Message):
         ids = []
     ids.extend(row[0] for row in rows)
     await _send_member_tags(m, ids, extra_text, "تاك للمشرفين" if label == "مشرفين" else f"تاك لـ{label}")
+
+
+async def _change_exemption(m: Message, target, raising: bool) -> None:
+    """«رفع/تنزيل استثناء»: a protection exemption, not a rank."""
+    chat_id, uid = m.chat.id, m.from_user.id
+    if not await can_manage_exemptions(m.bot, chat_id, uid):
+        await m.reply("الاستثناء يمنحه مالك المجموعة أو الأساسي فقط.")
+        return
+    name = html.escape(getattr(target, "full_name", None) or getattr(target, "first_name", None) or "العضو")
+    if raising:
+        await execute(
+            "INSERT INTO exemptions(chat_id,user_id,granted_by) VALUES(?,?,?) "
+            "ON CONFLICT(chat_id,user_id) DO UPDATE SET granted_by=excluded.granted_by",
+            (chat_id, target.id, uid),
+        )
+        await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id, uid, "رفع استثناء", target.id))
+        await m.reply(
+            f"✅ {name} صار مستثنى من الحماية: ما تنحذف رسائله بالكلمات الممنوعة أو التنظيف، "
+            "وما ينكتم عند بدء المسابقات. (الاستثناء ليس رتبة ولا يعطي صلاحيات)"
+        )
+        return
+    cur = await execute("DELETE FROM exemptions WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+    if not cur.rowcount:
+        await m.reply("هذا العضو ليس مستثنى حالياً.")
+        return
+    await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id, uid, "تنزيل استثناء", target.id))
+    await m.reply(f"تم تنزيل الاستثناء عن {name}.")
 
 
 async def _send_filter_response(message: Message, row):
@@ -1668,7 +1698,7 @@ async def text_handler(m: Message):
             pending_lock_role.pop((chat_id, uid), None)
             await m.reply("هذا الإجراء لمالك المجموعة والأساسي وما فوق.")
             return
-        role_options = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز", "استثناء"]
+        role_options = ["مالك المجموعة", "مالك اساسي", "مالك", "منشئ", "مدير", "ادمن", "مميز"]
         choice = text.strip()
         try:
             index = int(choice) - 1
@@ -1676,7 +1706,7 @@ async def text_handler(m: Message):
         except ValueError:
             role_name = next((r for r in role_options if choice.casefold() == r.casefold()), None)
         if not role_name:
-            await m.reply("أرسل رقم الرتبة من 1 إلى 8.")
+            await m.reply(f"أرسل رقم الرتبة من 1 إلى {len(role_options)}.")
             return
         if await power(m.bot, chat_id, uid) < ROLE_POWER[role_name]:
             await m.reply("لا يمكنك تخصيص الأمر لرتبة أعلى من رتبتك.")
@@ -1986,30 +2016,18 @@ async def text_handler(m: Message):
             "أدمن": "ادمن",
             "اسثناء": "استثناء",
         }.get(role_name, role_name)
+        if role_name == EXEMPTION_NAME:
+            await _change_exemption(m, target, raising)
+            return
         if role_name not in ROLE_POWER or role_name == "مالك المجموعة":
             await m.reply("الرتبة غير معروفة. الرتب المتاحة: " + "، ".join(r for r in ROLE_NAMES if r != "مالك المجموعة"))
             return
         actor_power = await power(m.bot, chat_id, uid)
         target_power = await power(m.bot, chat_id, target.id)
         actor_is_creator = await is_group_creator(m.bot, chat_id, uid)
-        actor_role = await get_role(chat_id, uid)
-        if actor_role == "استثناء" and role_name != "استثناء":
-            await m.reply("الاستثناء يتجاوز قيود الأوامر، لكنه لا يمنح صلاحية إدارة رتب الأعضاء.")
-            return
         target_role = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, target.id))
         target_is_basic = bool(target_role and target_role[0] in ("اساسي", "أساسي"))
-        if role_name == "استثناء":
-            actor_role = await get_role(chat_id, uid)
-            can_manage_exemptions = actor_is_creator or actor_role in (
-                "اساسي", "أساسي", "مالك اساسي", "مالك أساسي"
-            )
-            if not can_manage_exemptions:
-                await m.reply("رفع أو تنزيل الاستثناء محصور بمالك المجموعة أو رتبة أساسي/مالك أساسي.")
-                return
-            if not raising and (not target_role or target_role[0] != "استثناء"):
-                await m.reply("هذا العضو ليس مستثنى حالياً.")
-                return
-        elif not can_change_group_role(
+        if not can_change_group_role(
             actor_power, target_power, role_name,
             actor_is_group_creator=actor_is_creator,
             target_is_basic=target_is_basic,
@@ -2235,7 +2253,9 @@ async def text_handler(m: Message):
                 await m.reply(rendered)
                 return
             row = await one(
-                "SELECT answer,content_type,media_file_id,caption FROM filters WHERE chat_id=? AND keyword=?",
+                # The group's own reply wins over an all-groups (chat_id=0) reply.
+                "SELECT answer,content_type,media_file_id,caption FROM filters "
+                "WHERE chat_id IN (?,0) AND keyword=? ORDER BY chat_id=0 LIMIT 1",
                 (chat_id, text.lower()),
             )
             if row:
@@ -2243,7 +2263,7 @@ async def text_handler(m: Message):
                 return
             special_rows = await all_rows(
                 "SELECT keyword,answer,responses_per_trigger FROM special_replies "
-                "WHERE chat_id=? ORDER BY LENGTH(keyword) DESC",
+                "WHERE chat_id IN (?,0) ORDER BY chat_id=0, LENGTH(keyword) DESC",
                 (chat_id,),
             )
             lowered = text.casefold()
