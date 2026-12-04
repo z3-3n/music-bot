@@ -9,8 +9,9 @@
 - ``مسح + النوع``: يحذف الرسائل الحديثة من ذلك النوع التي شافها البوت.
 
 كل الأنواع افتراضياً «لا». المستثنون (رفع استثناء) وصاحب القروب/الأساسي لا
-تنحذف رسائلهم. فتح اللوحة لصاحب القروب أو الأساسي، والتفعيل بالأوامر للمالك
-فما فوق.
+تنحذف رسائلهم. فتح اللوحة (اختيار الأنواع) لصاحب القروب أو الأساسي، وبعدها
+التفعيل والتعطيل بالأوامر لأصحاب الرتب (ادمن فما فوق)، والوقت/العدد/الرسالة
+و«مسح + النوع» للمالك فما فوق.
 """
 
 from __future__ import annotations
@@ -33,7 +34,10 @@ router = Router(name="auto_clean")
 log = logging.getLogger(__name__)
 
 PANEL_POWER = ROLE_POWER["اساسي"]  # group owner (creator) or «اساسي»
-COMMAND_POWER = ROLE_POWER["مالك"]
+COMMAND_POWER = ROLE_POWER["مالك"]  # الوقت/العدد/الرسالة/مسح + النوع
+# بعد ما يجهّز الأساسي الأنواع من اللوحة، أصحاب الرتب (ادمن فما فوق + مشرفي تيليجرام)
+# يفعّلون ويعطّلون التنظيف عادي.
+TOGGLE_POWER = ROLE_POWER["ادمن"]
 DEFAULT_DELAY = 300
 DEFAULT_COUNT = 50
 MIN_DELAY, MAX_DELAY = 10, 24 * 3600
@@ -481,8 +485,8 @@ async def open_panel(message: Message):
 
 @router.message(_GROUP, F.text.regexp(TOGGLE_RE))
 async def toggle_command(message: Message):
-    if not message.from_user or not await _can(message.bot, message.chat.id, message.from_user.id, COMMAND_POWER):
-        await message.reply("أوامر التنظيف للمالك فما فوق.")
+    if not message.from_user or not await _can(message.bot, message.chat.id, message.from_user.id, TOGGLE_POWER):
+        await message.reply("تفعيل وتعطيل التنظيف لأصحاب الرتب (ادمن فما فوق).")
         return
     verb, name = TOGGLE_RE.match(message.text.strip()).groups()
     column = TOGGLES[name]

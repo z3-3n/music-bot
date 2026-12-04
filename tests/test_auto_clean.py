@@ -167,11 +167,19 @@ class AutoCleanTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await ac.get_settings(GROUP))["channels"])
 
     async def test_text_commands_need_owner_rank_and_parse_values(self):
-        self.power_mock.return_value = 400
+        self.power_mock.return_value = 100  # مميز: مو صاحب رتبة إدارية
         denied = msg(text="تفعيل التنظيف الذكي", bot=bot())
         await ac.toggle_command(denied)
-        self.assertIn("للمالك", denied.reply.await_args.args[0])
+        self.assertIn("لأصحاب الرتب", denied.reply.await_args.args[0])
         self.assertFalse((await ac.get_settings(GROUP))["smart_enabled"])
+        self.power_mock.return_value = 200  # ادمن يقدر يفعّل ويعطّل
+        await ac.toggle_command(msg(text=".تفعيل التنظيف الذكي", bot=bot()))
+        self.assertTrue((await ac.get_settings(GROUP))["smart_enabled"])
+        await ac.toggle_command(msg(text="تعطيل التنظيف الذكي", bot=bot()))
+        self.assertFalse((await ac.get_settings(GROUP))["smart_enabled"])
+        denied_delay = msg(text="ضع وقت التنظيف 5 دقائق", bot=bot())
+        await ac.delay_command(denied_delay)  # الإعدادات تبقى للمالك فما فوق
+        self.assertIn("للمالك", denied_delay.reply.await_args.args[0])
         self.power_mock.return_value = 500
         await ac.toggle_command(msg(text=".تفعيل التنظيف الذكي", bot=bot()))
         self.assertTrue((await ac.get_settings(GROUP))["smart_enabled"])
