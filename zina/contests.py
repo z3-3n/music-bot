@@ -237,6 +237,24 @@ async def _is_contest_starter(session_id: int, user_id: int) -> bool:
     return bool(row and int(row[0]) == user_id)
 
 
+async def _can_control_contest(bot, session_id: int, user_id: int) -> bool:
+    """بادئ المسابقة أو مالك المجموعة أو من وكّله أحدهما بأمر «توكيل»."""
+    row = await one("SELECT chat_id,creator_id FROM contest_sessions WHERE id=?", (session_id,))
+    if not row:
+        return False
+    chat_id, creator_id = row
+    if int(creator_id) == user_id:
+        return True
+    if await one(
+        "SELECT 1 FROM contest_delegations WHERE session_id=? AND user_id=?", (session_id, user_id)
+    ):
+        return True
+    try:
+        return await is_group_creator(bot, chat_id, user_id)
+    except TelegramAPIError:
+        return False
+
+
 PURGE_DRAFTS_TEXTS = {"مسح المسودات", "مسح مسودات المسابقات", "مسح مسودات المسابقه", "مسح مسودات المسابقة"}
 
 
@@ -381,7 +399,16 @@ async def _private_draft(user_id, bot=None):
 
 
 async def _can_edit_draft(bot, draft, user_id: int) -> bool:
-    return bool(draft and int(draft[2]) == user_id)
+    if not draft:
+        return False
+    if int(draft[2]) == user_id:
+        return True
+    # بعد الإطلاق: الموكَّل ومالك المجموعة يقدرون يضيفون أسئلة للمسابقة الجارية.
+    session = await one(
+        "SELECT id FROM contest_sessions WHERE draft_id=? AND status IN ('active','paused','awaiting_more')",
+        (draft[0],),
+    )
+    return bool(session and await _can_control_contest(bot, session[0], user_id))
 
 
 async def _ask_question(message, draft_id):
@@ -415,7 +442,7 @@ async def contest_deep_start(message: Message, command: CommandStart):
     if more:
         session_id = int(more.group(1))
         session = await one("SELECT draft_id,chat_id,current_no FROM contest_sessions WHERE id=? AND status='awaiting_more'", (session_id,))
-        if not session or not await _is_contest_starter(session_id, message.from_user.id):
+        if not session or not await _can_control_contest(message.bot, session_id, message.from_user.id):
             await message.answer("إضافة الأسئلة متاحة لمن أعدّ المسابقة أو مالك المجموعة أو من وُكّل.")
             return
         await execute("UPDATE contest_drafts SET state='ready' WHERE id=?", (session[0],))
@@ -539,7 +566,7 @@ async def contest_callbacks(q: CallbackQuery):
     if action == "finish":
         session_id=int(parts[2])
         s=await one("SELECT status FROM contest_sessions WHERE id=?",(session_id,))
-        if not s or not await _is_contest_starter(session_id,user_id):
+        if not s or not await _can_control_contest(q.bot, session_id, user_id):
             await _safe_callback_answer(
                 q,
                 "إنهاء المسابقة متاح لمالك المجموعة أو بادئ المسابقة أو من وكّله.",
@@ -576,7 +603,7 @@ async def contest_callbacks(q: CallbackQuery):
             )
             return
         session=await one("SELECT id,chat_id,question_message_id,current_no FROM contest_sessions WHERE draft_id=? AND status='awaiting_more'",(draft_id,))
-        if not session or not await _is_contest_starter(session[0],user_id):
+        if not session or not await _can_control_contest(q.bot, session[0], user_id):
             await _safe_callback_answer(
                 q, "لا توجد مسابقة تنتظر استكمال الأسئلة.", show_alert=True
             )
@@ -787,7 +814,7 @@ async def contest_callbacks(q: CallbackQuery):
         if not s:
             await _safe_callback_answer(q, "المسابقة غير موجودة.", show_alert=True)
             return
-        if not await _is_contest_starter(session_id,user_id):
+        if not await _can_control_contest(q.bot, session_id, user_id):
             await _safe_callback_answer(
                 q, "تخطي السؤال متاح لمن أعدّ المسابقة أو مالك المجموعة أو من وُكّل.", show_alert=True,
             )
@@ -808,14 +835,14 @@ async def contest_callbacks(q: CallbackQuery):
             await _safe_callback_answer(q, "المسابقة غير موجودة.", show_alert=True)
             return
         if action in ("pause", "resume"):
-            if not await _is_contest_starter(session_id,user_id):
+            if not await _can_control_contest(q.bot, session_id, user_id):
                 await _safe_callback_answer(
                     q,
                     "التحكم بإيقاف واستكمال المسابقة متاح لمالك المجموعة أو بادئها أو من وكّله.",
                     show_alert=True,
                 )
                 return
-        elif not await _is_contest_starter(session_id,user_id):
+        elif not await _can_control_contest(q.bot, session_id, user_id):
             await _safe_callback_answer(
                 q,
                 "إرسال الأسئلة متاح لمن أعدّها أو مالك المجموعة أو من وُكّل.",
@@ -1346,7 +1373,7 @@ async def _record_answer(event, session_id, qno, option):
     return True
 
 
-@router.message(F.text == "توكيل")
+@router.message(F.text.in_({"توكيل", ".توكيل"}))
 async def delegate_contest_control(message: Message):
     if message.chat.type == "private" or not message.from_user:
         return
@@ -1380,7 +1407,7 @@ async def delegate_contest_control(message: Message):
     )
     await message.reply(
         f"✅ تم توكيل {html.escape(target.full_name or str(target.id))} "
-        "للتحكم بإيقاف المسابقة واستكمالها وإنهائها."
+        "للتحكم بالمسابقة: إرسال الأسئلة، التخطي، الإيقاف المؤقت، الاستكمال، الإنهاء، وإضافة أسئلة."
     )
 
 

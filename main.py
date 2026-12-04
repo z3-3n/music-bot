@@ -121,18 +121,8 @@ async def _set_bot_commands(bot):
         )
 
 
-async def main():
-    if not BOT_TOKEN:
-        raise RuntimeError(
-            "BOT_TOKEN فارغ أو غير متاح. اضبطه في متغيرات التشغيل أو في ملف .env بجانب main.py."
-        )
-    await init_db()
-    await init_contests_db()
-    await init_competition_db()
-    await init_auto_clean_db()
-    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    bot.session.middleware(OutgoingPhotoBlurMiddleware())
-    await restore_contest_timers(bot)
+def build_dispatcher() -> Dispatcher:
+    """نفس ترتيب الراوترات والوسطاء في التشغيل الفعلي (تستخدمه الاختبارات أيضاً)."""
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
     # Apply command and content locks before handler filters, including to media.
@@ -174,6 +164,22 @@ async def main():
     # الموسيقى قبل الراوتر العام (core) لأن فيه معالج نصوص عام.
     dp.include_router(music_router)
     dp.include_router(core_router)
+    return dp
+
+
+async def main():
+    if not BOT_TOKEN:
+        raise RuntimeError(
+            "BOT_TOKEN فارغ أو غير متاح. اضبطه في متغيرات التشغيل أو في ملف .env بجانب main.py."
+        )
+    await init_db()
+    await init_contests_db()
+    await init_competition_db()
+    await init_auto_clean_db()
+    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(OutgoingPhotoBlurMiddleware())
+    await restore_contest_timers(bot)
+    dp = build_dispatcher()
     asyncio.create_task(giveaway_worker(bot))
     asyncio.create_task(competition_worker(bot))
     asyncio.create_task(auto_clean_worker(bot))
