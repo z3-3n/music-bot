@@ -198,6 +198,10 @@ class DispatcherRoutingTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(R, "power", new=AsyncMock(return_value=300)):
                     await self.feed("تخطي")                    # مدير
                 self.assertEqual(control.await_count, 2)
+                # الرد يوضح للقروب مين تخطى
+                self.assertIn("بواسطة", self.replies[-1])
+                self.assertIn("tg://user?id=55", self.replies[-1])
+                self.assertIn("Ctl", self.replies[-1])
         finally:
             E.STATES.pop(GROUP.id, None)
 
@@ -223,6 +227,39 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
     def cq(self, data, user_id=55, chat=GROUP):
         return CallbackQuery(id="1", from_user=User(id=user_id, is_bot=False, first_name="U"),
                              chat_instance="c", data=data, message=make_message("x", chat=chat))
+
+    async def test_skip_button_announces_who_skipped_to_the_group(self):
+        st = E.get_state(GROUP.id)
+        st.current = track("Skipped Song", requester_id=777)
+        try:
+            with patch.object(R, "power", new=AsyncMock(return_value=300)), \
+                 patch.object(E, "control", new=AsyncMock(return_value=("⏭ تم التخطي.", False))), \
+                 patch.object(E, "send", new=AsyncMock()) as send:
+                await R.music_callback(self.cq("mu:c:skip", user_id=55), bot=None)
+            R.answer.assert_awaited()
+            self.assertEqual(R.answer.await_args.args[1], "⏭ تم التخطي")
+            send.assert_awaited_once()
+            self.assertEqual(send.await_args.args[0], GROUP.id)
+            announcement = send.await_args.args[1]
+            self.assertIn("Skipped Song", announcement)
+            self.assertIn("tg://user?id=55", announcement)
+            self.assertIn("بواسطة", announcement)
+        finally:
+            E.STATES.pop(GROUP.id, None)
+
+    async def test_failed_skip_does_not_announce(self):
+        st = E.get_state(GROUP.id)
+        st.current = track("Mine", requester_id=777)
+        try:
+            with patch.object(R, "power", new=AsyncMock(return_value=100)), \
+                 patch.object(E, "control", new=AsyncMock()) as control, \
+                 patch.object(E, "send", new=AsyncMock()) as send:
+                await R.music_callback(self.cq("mu:c:skip", user_id=55), bot=None)
+            control.assert_not_awaited()
+            send.assert_not_awaited()
+            self.assertIn("🚫", R.answer.await_args.args[1])
+        finally:
+            E.STATES.pop(GROUP.id, None)
 
     async def test_favorite_button_saves_per_user(self):
         t = track("FavSong")

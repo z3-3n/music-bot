@@ -475,21 +475,35 @@ async def music_control(message: Message, bot: Bot, music_cmd: str):
         return
     if not await music_allowed(message):
         return
-    text, _ = await control_action(bot, message.chat.id, message.from_user.id, CONTROL_WORDS[music_cmd])
-    await message.reply(text)
+    text, _ = await control_action(
+        bot, message.chat.id, message.from_user.id, CONTROL_WORDS[music_cmd], actor=message.from_user
+    )
+    await message.reply(text, link_preview_options=E.NO_PREVIEW)
 
 
-async def control_action(bot: Bot, chat_id: int, user_id: int, action: str) -> tuple[str, bool]:
+def skip_announcement(title: str, user_id: int, name: str) -> str:
+    """يظهر للقروب كله مين تخطى الأغنية."""
+    return (
+        f"⏭ تم تخطي: <b>{E.esc(E.short(title, 60))}</b>\n"
+        f"👤 بواسطة: {E.mention(user_id, name)}"
+    )
+
+
+async def control_action(bot: Bot, chat_id: int, user_id: int, action: str, actor=None) -> tuple[str, bool]:
     st = E.STATES.get(chat_id)
     if not st or not st.current:
         return "📭 ما فيه شي يشتغل حالياً.", True
     if not await can_control(bot, chat_id, user_id):
         return "🚫 التحكم للمدير فما فوق وصاحب طلب الأغنية بس.", True
+    skipped_title = st.current.title
     try:
-        return await E.control(chat_id, action)
+        text, alert = await E.control(chat_id, action)
     except Exception as exc:  # noqa: BLE001
         log.exception("music control failed")
         return f"❌ خطأ: {str(exc)[:150]}", True
+    if action == "skip" and not alert and actor is not None:
+        text = skip_announcement(skipped_title, user_id, E.user_name(actor))
+    return text, alert
 
 
 # ═══════════════════════════ الأزرار ═══════════════════════════
@@ -537,7 +551,12 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
                 await E.send(chat_id, E.queue_text(E.STATES.get(chat_id)),
                              E.kb([[E.btn("❌ إغلاق", "x")]]), reply_to=message.message_id)
                 return
-            text, alert = await control_action(bot, chat_id, user.id, parts[1])
+            text, alert = await control_action(bot, chat_id, user.id, parts[1], actor=user)
+            if parts[1] == "skip" and not alert:
+                # إشعار الزر يظهر للضاغط بس، فنعلن بالقروب مين تخطى
+                await answer(cq, "⏭ تم التخطي")
+                await E.send(chat_id, text)
+                return
             await answer(cq, text, alert)
             return
 
