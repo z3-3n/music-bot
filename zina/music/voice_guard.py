@@ -427,6 +427,9 @@ def on_toggle(chat_id: int, enabled: bool) -> str:
         ENABLED_CHATS.discard(chat_id)
         if ACTIVE:
             _spawn(stop_listening(chat_id))
+        st = E.STATES.get(chat_id)
+        if not (st and st.current):
+            E.schedule_auto_leave(chat_id)  # ما عاد له شغل بالقروب
         return "المساعد بيوقف السمع، ويطلع من المكالمة إذا ما فيه أغاني شغالة."
     ENABLED_CHATS.add(chat_id)
     note = (

@@ -1361,6 +1361,7 @@ async def start_track(st: ChatState, track: Track, status: Message | None = None
         return "fatal"
     st.current = track
     st.mark_started(0)
+    cancel_auto_leave(st.chat_id)
     record_play(track)
     await show_panel(st, status)
     return "ok"
@@ -1384,6 +1385,85 @@ async def leave(chat_id: int, force: bool = False) -> None:
     _call_reset(chat_id)
 
 
+# ═══════════════════════ خروج المساعد من القروب بعد انتهاء التشغيل ═══════════════════════
+# بعد ما يخلص التشغيل بخمس دقايق (ASSISTANT_LEAVE_MINUTES، 0 = يبقى دائماً) المساعد يطلع من القروب،
+# ولو انطلبت أغنية قبلها ينلغي المؤقت. يرجع تلقائياً برابط الدعوة أول ما أحد يشغّل.
+ASSISTANT_LEAVE_SECONDS = max(0, _env_int("ASSISTANT_LEAVE_MINUTES", 5)) * 60
+_LEAVE_TASKS: dict[int, asyncio.Task] = {}
+
+
+def _status_name(member) -> str:
+    status = getattr(member, "status", "")
+    return str(getattr(status, "value", status)).lower()
+
+
+def cancel_auto_leave(chat_id: int) -> None:
+    task = _LEAVE_TASKS.pop(chat_id, None)
+    if task and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
+def schedule_auto_leave(chat_id: int) -> None:
+    if not ASSISTANT or ASSISTANT_LEAVE_SECONDS <= 0:
+        return
+    cancel_auto_leave(chat_id)
+    _LEAVE_TASKS[chat_id] = asyncio.create_task(
+        _auto_leave_after(chat_id, ASSISTANT_LEAVE_SECONDS), name=f"assistant-leave-{chat_id}"
+    )
+
+
+async def _auto_leave_after(chat_id: int, delay: float) -> None:
+    try:
+        await asyncio.sleep(delay)
+        await auto_leave_now(chat_id)
+    except asyncio.CancelledError:
+        pass
+    except Exception:  # noqa: BLE001
+        log.exception("خروج المساعد التلقائي من %s", chat_id)
+    finally:
+        if _LEAVE_TASKS.get(chat_id) is asyncio.current_task():
+            _LEAVE_TASKS.pop(chat_id, None)
+
+
+async def auto_leave_now(chat_id: int) -> bool:
+    """يطلع المساعد من القروب لو ما فيه تشغيل. يرجّع True لو طلع فعلاً."""
+    if not ASSISTANT:
+        return False
+    st = STATES.get(chat_id)
+    if st and (st.current or st.queue or st.lock.locked()):
+        return False
+    if KEEP_IN_CALL(chat_id):  # مراقبة سب المكالمات مفعلة: لازم يبقى
+        return False
+    status = ""
+    if BOT:
+        try:
+            status = _status_name(await BOT.get_chat_member(chat_id, ASSISTANT_ID))
+        except TelegramAPIError:
+            status = ""
+    if status in ("creator", "administrator"):
+        # مرفوع مشرف/مالك: لو طلع بيخسر الإشراف (ويحتاجه لفتح المكالمة)، فيبقى.
+        return False
+    if status in ("left", "kicked"):
+        ASSISTANT_READY.discard(chat_id)
+        return False
+    if CALLS:
+        try:
+            await CALLS.leave_call(chat_id)
+        except Exception:  # noqa: BLE001 — غالباً مو داخل مكالمة أصلاً
+            pass
+    try:
+        await ASSISTANT.leave_chat(chat_id)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("تعذّر خروج المساعد من %s: %s", chat_id, exc)
+        return False
+    ASSISTANT_READY.discard(chat_id)
+    _call_reset(chat_id)
+    if st and not st.current and not st.queue:
+        STATES.pop(chat_id, None)
+    log.info("🚪 المساعد طلع من %s بعد انتهاء التشغيل", chat_id)
+    return True
+
+
 async def reset_state(st: ChatState, text: str, do_leave: bool = True) -> None:
     old_tracks = ([st.current] if st.current else []) + st.queue + st.history
     st.current = None
@@ -1397,6 +1477,7 @@ async def reset_state(st: ChatState, text: str, do_leave: bool = True) -> None:
         st.panel_id = None
     for track in old_tracks:
         cleanup_track(track)
+    schedule_auto_leave(st.chat_id)
 
 
 async def play_next(chat_id: int, skip: bool = False, from_event: bool = False) -> None:
@@ -1436,6 +1517,7 @@ async def play_next(chat_id: int, skip: bool = False, from_event: bool = False) 
 async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
     """يشغّل فوراً لو ما فيه تشغيل، أو يضيف لقائمة الانتظار."""
     st = get_state(chat_id)
+    cancel_auto_leave(chat_id)  # طلب جديد: لا يطلع المساعد أثناء التحميل
     try:
         await ensure_assistant(chat_id)
         if status:
@@ -1443,10 +1525,14 @@ async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
         await prepare(track)
     except MusicError as exc:
         await notify(chat_id, f"❌ {esc(exc)}", status)
+        if not st.current:
+            schedule_auto_leave(chat_id)
         return
     except Exception as exc:  # noqa: BLE001
         log.exception("فشل التجهيز")
         await notify(chat_id, f"❌ فشل التجهيز: <code>{esc(str(exc)[:200])}</code>", status)
+        if not st.current:
+            schedule_auto_leave(chat_id)
         return
 
     async with st.lock:
@@ -1463,6 +1549,7 @@ async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
             return
         if await start_track(st, track, status) != "ok":
             cleanup_track(track)
+            schedule_auto_leave(chat_id)
 
 
 async def enqueue_many(chat_id: int, tracks: list[Track], status: Message | None) -> None:
@@ -1788,6 +1875,8 @@ async def stop_music() -> None:
     ENABLED = False
     if _WATCHDOG:
         _WATCHDOG.cancel()
+    for chat_id in list(_LEAVE_TASKS):
+        cancel_auto_leave(chat_id)
     try:
         from zina.music import voice_guard
 
