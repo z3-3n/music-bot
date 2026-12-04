@@ -74,11 +74,16 @@ def _env_int(name: str, default: int = 0) -> int:
 BASE_DIR = Path(__file__).resolve().parents[2]
 DOWNLOADS_DIR = BASE_DIR / "downloads"
 FAVORITES_FILE = Path(os.getenv("MUSIC_FAVORITES_FILE") or (BASE_DIR / "favorites.json"))
+PLAYS_FILE = Path(os.getenv("MUSIC_PLAYS_FILE") or (BASE_DIR / "music_plays.json"))
 
 SEARCH_PAGE_SIZE = 5
 SEARCH_RESULTS = 25
 FAV_PAGE_SIZE = 8
-MAX_FAVORITES = 300
+MAX_FAVORITES = 300          # لكل قائمة
+MAX_FAV_LISTS = 20           # قوائم المفضلة لكل عضو
+FAV_LIST_NAME_MAX = 30
+DEFAULT_FAV_LIST = "مفضلتي"   # اسم القائمة القديمة (قبل تقسيم المفضلة لقوائم)
+MAX_PLAY_STATS = 3000
 SEEK_STEP = 10
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
@@ -268,6 +273,7 @@ class JsonStore:
 
 
 FAVORITES = JsonStore(FAVORITES_FILE)
+PLAYS = JsonStore(PLAYS_FILE)
 
 
 # ═══════════════════════════ الأغاني ═══════════════════════════
@@ -942,17 +948,107 @@ def queue_text(st: ChatState | None) -> str:
     return "\n".join(lines)
 
 
-# ═══════════════════════════ المفضلة (لكل عضو لحاله) ═══════════════════════════
-def fav_list(user_id: int) -> list[dict]:
-    return FAVORITES.data.get(str(user_id), [])
+# ═══════════════════════════ المفضلة (لكل عضو لحاله، مقسمة لقوائم) ═══════════════════════════
+# الشكل: {"<user_id>": {"lists": [{"id": 1, "name": "عود", "items": [...]}, ...], "next": 2}}
+# الشكل القديم (قائمة وحدة): {"<user_id>": [...]} — يتحول تلقائياً لقائمة باسم «مفضلتي».
+def _fav_user(user_id: int, create: bool = False) -> dict | None:
+    key = str(user_id)
+    data = FAVORITES.data.get(key)
+    if isinstance(data, list):  # ترقية المفضلة القديمة بدون ما يضيع شي
+        data = {"lists": [{"id": 1, "name": DEFAULT_FAV_LIST, "items": data}] if data else [], "next": 2}
+        FAVORITES.data[key] = data
+        FAVORITES.save()
+    if not isinstance(data, dict):
+        if not create:
+            return None
+        data = FAVORITES.data[key] = {"lists": [], "next": 1}
+    return data
 
 
-def fav_add(user_id: int, track: Track) -> str:
-    items = FAVORITES.data.setdefault(str(user_id), [])
+def fav_lists(user_id: int) -> list[dict]:
+    data = _fav_user(user_id)
+    return data["lists"] if data else []
+
+
+def fav_get_list(user_id: int, list_id: int | None) -> dict | None:
+    for fav in fav_lists(user_id):
+        if fav["id"] == list_id:
+            return fav
+    return None
+
+
+def clean_list_name(text: str | None) -> str:
+    name = " ".join(str(text or "").split()).lstrip("./!").strip()
+    return name[:FAV_LIST_NAME_MAX]
+
+
+def fav_create_list(user_id: int, name: str) -> tuple[str, dict | None]:
+    """يرجّع (created / exists / full / invalid، القائمة)."""
+    name = clean_list_name(name)
+    if not name:
+        return "invalid", None
+    data = _fav_user(user_id, create=True)
+    for fav in data["lists"]:
+        if fav["name"].casefold() == name.casefold():
+            return "exists", fav
+    if len(data["lists"]) >= MAX_FAV_LISTS:
+        return "full", None
+    fav = {"id": int(data.get("next") or 1), "name": name, "items": []}
+    data["next"] = fav["id"] + 1
+    data["lists"].append(fav)
+    FAVORITES.save()
+    return "created", fav
+
+
+def fav_delete_list(user_id: int, list_id: int) -> dict | None:
+    data = _fav_user(user_id)
+    if not data:
+        return None
+    for index, fav in enumerate(data["lists"]):
+        if fav["id"] == list_id:
+            data["lists"].pop(index)
+            if not data["lists"]:
+                FAVORITES.data.pop(str(user_id), None)
+            FAVORITES.save()
+            return fav
+    return None
+
+
+def _default_list_id(user_id: int) -> int | None:
+    lists = fav_lists(user_id)
+    return lists[0]["id"] if lists else None
+
+
+def fav_list(user_id: int, list_id: int | None = None) -> list[dict]:
+    """أغاني قائمة وحدة، أو بدون list_id: كل أغاني العضو من كل قوائمه."""
+    if list_id is None:
+        return [item for fav in fav_lists(user_id) for item in fav["items"]]
+    fav = fav_get_list(user_id, list_id)
+    return fav["items"] if fav else []
+
+
+def _same_track(item: dict, track: Track) -> bool:
+    return (item.get("url") or item.get("file_id")) == track.key or bool(
+        track.file_id and item.get("file_id") == track.file_id
+    )
+
+
+def fav_contains(user_id: int, list_id: int, track: Track) -> bool:
+    return any(_same_track(item, track) for item in fav_list(user_id, list_id))
+
+
+def fav_add(user_id: int, track: Track, list_id: int | None = None) -> str:
+    """يرجّع added / exists / full / nolist. بدون list_id: أول قائمة (وتنشأ «مفضلتي» لو ما فيه)."""
+    if list_id is None:
+        list_id = _default_list_id(user_id)
+        if list_id is None:
+            list_id = fav_create_list(user_id, DEFAULT_FAV_LIST)[1]["id"]
+    fav = fav_get_list(user_id, list_id)
+    if not fav:
+        return "nolist"
+    items = fav["items"]
     for item in items:
-        if (item.get("url") or item.get("file_id")) == track.key or (
-            track.file_id and item.get("file_id") == track.file_id
-        ):
+        if _same_track(item, track):
             if track.file_id and not item.get("file_id"):
                 item["file_id"] = track.file_id
                 FAVORITES.save()
@@ -964,25 +1060,59 @@ def fav_add(user_id: int, track: Track) -> str:
     return "added"
 
 
-def fav_remove(user_id: int, index: int) -> dict | None:
-    items = FAVORITES.data.get(str(user_id), [])
-    if 0 <= index < len(items):
-        removed = items.pop(index)
-        if not items:
-            FAVORITES.data.pop(str(user_id), None)
+def fav_remove(user_id: int, index: int, list_id: int | None = None) -> dict | None:
+    if list_id is None:
+        list_id = _default_list_id(user_id)
+    fav = fav_get_list(user_id, list_id)
+    if fav and 0 <= index < len(fav["items"]):
+        removed = fav["items"].pop(index)
         FAVORITES.save()
         return removed
     return None
 
 
-def fav_page(user_id: int, name: str, page: int, delete_mode: bool = False):
-    items = fav_list(user_id)
-    if not items:
+FAV_NAME_EXAMPLES = "مثلاً: عود، جلسات يمني، قرآن، خليجي، زوامل — أو أي اسم تبيه."
+
+
+def fav_menu(user_id: int, name: str):
+    """صفحة «مفضلاتي»: أزرار القوائم، وتحتها زر إضافة مفضلة جديدة."""
+    lists = fav_lists(user_id)
+    rows = [[btn(f"📂 {short(fav['name'], 28)} ({len(fav['items'])})", f"fo:{user_id}:{fav['id']}:0:0")]
+            for fav in lists]
+    if len(lists) < MAX_FAV_LISTS:
+        rows.append([btn("➕ إضافة مفضلة جديدة", f"fn:{user_id}")])
+    rows.append([btn("❌ إغلاق", "x")])
+    if lists:
+        total = sum(len(fav["items"]) for fav in lists)
+        text = (f"❤️ <b>مفضلاتي</b>\n👤 {mention(user_id, name)} — {len(lists)} قائمة، {total} مقطع\n"
+                "📂 اختر القائمة اللي تبي تفتحها:")
+    else:
+        text = (f"💔 {mention(user_id, name)} ما عندك قوائم مفضلة للحين.\n"
+                f"اضغط «➕ إضافة مفضلة جديدة» وسمّها.\n{FAV_NAME_EXAMPLES}")
+    return text, kb(rows)
+
+
+def fav_page(user_id: int, name: str, page: int, delete_mode: bool = False, list_id: int | None = None):
+    """أغاني قائمة وحدة: أزرار الأغاني، وآخرها «مسح اغنية» و«تشغيل الكل»."""
+    if list_id is None:
+        list_id = _default_list_id(user_id)
+    fav = fav_get_list(user_id, list_id)
+    if not fav:
         return (
             f"💔 {mention(user_id, name)} ما عندك أغاني بالمفضلة.\n"
             "اضغط زر ❤️ مفضلة تحت أي أغنية عشان تنحفظ لك.",
             None,
         )
+    items = fav["items"]
+    lid = fav["id"]
+    title = esc(short(fav["name"], 30))
+    if not items:
+        rows = [
+            [btn("🗑 حذف القائمة", f"fr:{user_id}:{lid}:0")],
+            [btn("🔙 رجوع لقوائمي", f"fm:{user_id}")],
+        ]
+        return (f"📂 <b>{title}</b>\n👤 {mention(user_id, name)}\n"
+                f"القائمة فاضية؛ اضغط ❤️ مفضلة تحت أي أغنية واختر «{title}».", kb(rows))
     pages = max(1, (len(items) + FAV_PAGE_SIZE - 1) // FAV_PAGE_SIZE)
     page = max(0, min(page, pages - 1))
     start = page * FAV_PAGE_SIZE
@@ -990,25 +1120,106 @@ def fav_page(user_id: int, name: str, page: int, delete_mode: bool = False):
     rows = []
     for i, item in enumerate(items[start: start + FAV_PAGE_SIZE], start):
         label = f"{i + 1}. {short(item.get('title'), 38)}"
-        rows.append([btn(f"🗑 {label}", f"fd:{user_id}:{i}:{page}")] if delete_mode
-                    else [btn(f"🎵 {label}", f"fp:{user_id}:{i}")])
+        rows.append([btn(f"🗑 {label}", f"fx:{user_id}:{lid}:{i}:{page}")] if delete_mode
+                    else [btn(f"🎵 {label}", f"fq:{user_id}:{lid}:{i}")])
     nav = []
     if page > 0:
-        nav.append(btn("⬅️ السابق", f"fl:{user_id}:{page - 1}:{mode}"))
+        nav.append(btn("⬅️ السابق", f"fo:{user_id}:{lid}:{page - 1}:{mode}"))
     if page < pages - 1:
-        nav.append(btn("التالي ➡️", f"fl:{user_id}:{page + 1}:{mode}"))
+        nav.append(btn("التالي ➡️", f"fo:{user_id}:{lid}:{page + 1}:{mode}"))
     if nav:
         rows.append(nav)
     if delete_mode:
-        rows.append([btn("✅ تم (رجوع للقائمة)", f"fl:{user_id}:{page}:0")])
-        header, hint = "🗑 <b>اضغط على الأغنية اللي تبي تمسحها من مفضلتك</b>", ""
+        rows.append([btn("🗑 حذف القائمة كلها", f"fr:{user_id}:{lid}:0")])
+        rows.append([btn("✅ تم (رجوع للقائمة)", f"fo:{user_id}:{lid}:{page}:0")])
+        header, hint = f"🗑 <b>اضغط على الأغنية اللي تبي تمسحها من «{title}»</b>", ""
     else:
-        rows.append([btn("🗑 مسح اغنية", f"fl:{user_id}:{page}:1")])
-        rows.append([btn(f"▶️ تشغيل الكل ({len(items)})", f"fa:{user_id}")])
-        header = "❤️ <b>مفضلاتي</b>"
+        rows.append([btn("🗑 مسح اغنية", f"fo:{user_id}:{lid}:{page}:1"),
+                     btn(f"▶️ تشغيل الكل ({len(items)})", f"fz:{user_id}:{lid}")])
+        rows.append([btn("🔙 رجوع لقوائمي", f"fm:{user_id}")])
+        header = f"📂 <b>{title}</b>"
         hint = "\n🎵 اضغط أي أغنية تنضاف لقائمة الانتظار (وتشتغل فوراً لو ما فيه شي شغال)"
-    text = f"{header}\n👤 {mention(user_id, name)} — {len(items)} أغنية\n📄 صفحة {page + 1} من {pages}{hint}"
+    text = f"{header}\n👤 {mention(user_id, name)} — {len(items)} مقطع\n📄 صفحة {page + 1} من {pages}{hint}"
     return text, kb(rows)
+
+
+def fav_delete_confirm(user_id: int, list_id: int):
+    fav = fav_get_list(user_id, list_id)
+    if not fav:
+        return None, None
+    text = (f"⚠️ متأكد تبي تحذف قائمة «<b>{esc(short(fav['name'], 30))}</b>» "
+            f"وفيها {len(fav['items'])} مقطع؟")
+    return text, kb([
+        [btn("✅ ايوه احذفها", f"fr:{user_id}:{list_id}:1"), btn("↩️ لا", f"fo:{user_id}:{list_id}:0:0")],
+    ])
+
+
+def fav_picker(user_id: int, name: str, track: Track):
+    """لما يضغط ❤️: يختار القائمة اللي يحفظ فيها المقطع."""
+    lists = fav_lists(user_id)
+    rows = []
+    for fav in lists:
+        mark = "✅ " if fav_contains(user_id, fav["id"], track) else "📂 "
+        rows.append([btn(f"{mark}{short(fav['name'], 28)} ({len(fav['items'])})",
+                         f"fs:{user_id}:{track.uid}:{fav['id']}")])
+    if len(lists) < MAX_FAV_LISTS:
+        rows.append([btn("➕ قائمة جديدة", f"fw:{user_id}:{track.uid}")])
+    rows.append([btn("❌ إلغاء", "x")])
+    text = (f"❤️ {mention(user_id, name)} وين تبي تحفظ:\n🎵 <b>{esc(short(track.title, 60))}</b>\n"
+            "اختر القائمة (✅ = موجودة فيها):")
+    return text, kb(rows)
+
+
+# ═══════════════════════════ إحصائيات عامة للتوب (كل القروبات) ═══════════════════════════
+def _song_key(item: dict) -> str:
+    return item.get("url") or item.get("file_id") or (item.get("title") or "").casefold()
+
+
+def fav_global_top(limit: int = 10) -> list[tuple[str, int]]:
+    """أكثر الأغاني اللي الأعضاء حطوها بمفضلتهم. العضو ينحسب مرة وحدة لكل أغنية."""
+    counts: dict[str, list] = {}
+    for key in list(FAVORITES.data):
+        try:
+            user_id = int(key)
+        except ValueError:
+            continue
+        seen = set()
+        for item in fav_list(user_id):
+            song = _song_key(item)
+            if not song or song in seen:
+                continue
+            seen.add(song)
+            entry = counts.setdefault(song, [item.get("title") or "بدون عنوان", 0])
+            entry[1] += 1
+    ranked = sorted(counts.values(), key=lambda entry: (-entry[1], entry[0]))
+    return [(title, count) for title, count in ranked[:limit]]
+
+
+def record_play(track: Track) -> None:
+    """عداد التشغيل العام (كل القروبات) لتوب «الأكثر تشغيل». ما يكسر التشغيل أبداً."""
+    try:
+        key = track.url or track.file_id or (track.title or "").casefold()
+        if not key:
+            return
+        entry = PLAYS.data.get(key)
+        if not isinstance(entry, dict):
+            entry = PLAYS.data[key] = {"title": track.title or "بدون عنوان", "count": 0}
+        entry["count"] = int(entry.get("count") or 0) + 1
+        entry["title"] = track.title or entry.get("title") or "بدون عنوان"
+        entry["last"] = int(time.time())
+        if len(PLAYS.data) > MAX_PLAY_STATS:  # نخلي الأعلى بس عشان الملف ما يكبر
+            keep = sorted(PLAYS.data.items(), key=lambda kv: -int((kv[1] or {}).get("count") or 0))
+            PLAYS.data = dict(keep[: MAX_PLAY_STATS // 2])
+        PLAYS.save()
+    except Exception:  # noqa: BLE001
+        log.warning("تعذر حفظ عداد التشغيل", exc_info=True)
+
+
+def plays_top(limit: int = 10) -> list[tuple[str, int]]:
+    rows = [(v.get("title") or "بدون عنوان", int(v.get("count") or 0))
+            for v in PLAYS.data.values() if isinstance(v, dict)]
+    rows.sort(key=lambda row: (-row[1], row[0]))
+    return rows[:limit]
 
 
 # ═══════════════════════════ نتائج البحث ═══════════════════════════
@@ -1150,6 +1361,7 @@ async def start_track(st: ChatState, track: Track, status: Message | None = None
         return "fatal"
     st.current = track
     st.mark_started(0)
+    record_play(track)
     await show_panel(st, status)
     return "ok"
 
@@ -1297,6 +1509,7 @@ async def deliver_audio(chat_id: int, track: Track, reply_to: int | None, status
         )
         if sent and sent.audio:
             track.file_id = sent.audio.file_id  # المرات الجاية من تلجرام بدل يوتيوب
+        record_play(track)
         if status:
             await delete(chat_id, status.message_id)
     except MusicError as exc:

@@ -52,6 +52,7 @@ from zina.handlers import welcome_router
 from zina.media_commands import router as media_router
 from zina.member_replies import router as member_replies_router
 from zina.music import router as music_router
+from zina.music import fav_name_router as music_fav_name_router
 from zina.music import start_music, stop_music
 from zina.owner_commands import router as owner_router
 from zina.polls import router as polls_router
@@ -142,6 +143,8 @@ async def main():
     dp.message.outer_middleware(AutoCleanMiddleware())
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     dp.include_router(welcome_router)
+    # اسم قائمة المفضلة الجديدة لازم يوصل قبل ردود القروب والذكاء
+    dp.include_router(music_fav_name_router)
     dp.include_router(competition_hub_router)
     dp.include_router(roulette_refs_router)
     # Private whisper input must be evaluated before the contest text wizard.

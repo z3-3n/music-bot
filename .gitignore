@@ -17,3 +17,6 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+
+# عداد تشغيل الأغاني (توب) — بيانات تشغيل
+music_plays.json

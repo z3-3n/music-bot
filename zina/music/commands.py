@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -22,6 +23,9 @@ from zina.roles import ROLE_POWER, power
 
 log = logging.getLogger("zina.music")
 router = Router(name="music")
+# يستقبل اسم قائمة المفضلة الجديدة. ينضاف بدري في main.py عشان الاسم (مثلاً «عود»)
+# ما تاخذه ردود القروب أو الذكاء قبل ما يوصل هنا.
+fav_name_router = Router(name="music_fav_name")
 
 PREFIXES = ("/", "!", ".")
 CONTROL_MIN_ROLE = "مدير"
@@ -69,10 +73,11 @@ HELP_TEXT = """🎵 <b>أوامر الموسيقى</b>
 • <code>يوت</code> + اسم أو تلميح — بحث ذكي ويرسل لك الأغنية كملف
 • <code>بحث</code> + كلمة — 5 نتائج بأزرار مع التالي/السابق، واختيار نتيجة يرسلها كملف بالقروب
 
-<b>❤️ المفضلة (داخل القروب):</b>
-• زر ❤️ مفضلة تحت أي أغنية يحفظها لك أنت بس
-• <code>مفضلاتي</code> — أغانيك بأزرار، اضغط أي أغنية تنضاف لقائمة الانتظار
-• تحت القائمة: التالي/السابق • 🗑 مسح اغنية • ▶️ تشغيل الكل
+<b>❤️ المفضلة (داخل القروب، مقسمة لقوائم):</b>
+• <code>مفضلاتي</code> — قوائمك (عود، جلسات يمني، قرآن …) وتحتها ➕ إضافة مفضلة جديدة
+• أول مرة يطلب منك البوت اسم القائمة، ترسله وتنشأ
+• زر ❤️ مفضلة تحت أي أغنية يسألك: بأي قائمة تحفظها؟ (أو ➕ قائمة جديدة)
+• داخل القائمة: اضغط أي أغنية تنضاف للانتظار • التالي/السابق • 🗑 مسح اغنية • ▶️ تشغيل الكل
 
 <b>🔐 الصلاحيات:</b> التشغيل للجميع، والتخطي والإيقاف والتحكم للمدير فما فوق أو صاحب طلب الأغنية.
 <b>⚙️ المشرفين:</b> <code>تشغيل الموسيقى</code> / <code>إيقاف الموسيقى</code>"""
@@ -187,6 +192,11 @@ def spawn(coro) -> None:
     task = asyncio.create_task(coro)
     _BACKGROUND.add(task)
     task.add_done_callback(_BACKGROUND.discard)
+
+
+async def _delete_later(chat_id: int, message_id: int, delay: float) -> None:
+    await asyncio.sleep(delay)
+    await E.delete(chat_id, message_id)
 
 
 _BACKGROUND: set[asyncio.Task] = set()
@@ -353,10 +363,91 @@ async def music_queue(message: Message):
 
 FAV_GROUP_ONLY = (
     "❤️ المفضلة كلها تشتغل داخل القروب:\n"
-    "• زر ❤️ مفضلة تحت الأغنية يحفظها لك\n"
-    "• اكتب <code>مفضلاتي</code> بالقروب تطلع لك أغانيك بأزرار\n"
-    "• تضغط أي أغنية تنضاف لقائمة الانتظار، وتحت القائمة زر ▶️ تشغيل الكل"
+    "• اكتب <code>مفضلاتي</code> بالقروب تطلع لك قوائمك (عود، قرآن، خليجي …)\n"
+    "• زر ❤️ مفضلة تحت الأغنية يسألك بأي قائمة تحفظها\n"
+    "• تضغط أي أغنية تنضاف لقائمة الانتظار، وآخر كل قائمة 🗑 مسح اغنية و▶️ تشغيل الكل"
 )
+
+# ── انتظار اسم قائمة مفضلة جديدة: (chat_id, user_id) → {"track": uid|None, "prompt": msg_id, "expires": t}
+FAV_NAME_TIMEOUT = 180
+FAV_NAME_PENDING: dict[tuple[int, int], dict] = {}
+CANCEL_WORDS = {"الغاء", "إلغاء", "cancel", "لا"}
+
+
+def ask_list_name(chat_id: int, user_id: int, track_uid: str | None = None, prompt_id: int | None = None) -> None:
+    now = time.monotonic()
+    for key in [k for k, v in FAV_NAME_PENDING.items() if v["expires"] < now]:
+        FAV_NAME_PENDING.pop(key, None)
+    FAV_NAME_PENDING[(chat_id, user_id)] = {
+        "track": track_uid, "prompt": prompt_id, "expires": now + FAV_NAME_TIMEOUT,
+    }
+
+
+def name_prompt_text(user_id: int, name: str, track=None) -> str:
+    head = f"✍️ {E.mention(user_id, name)} أرسل اسم قائمة المفضلة الجديدة"
+    if track is not None:
+        head += f" اللي بتنحفظ فيها:\n🎵 <b>{E.esc(E.short(track.title, 60))}</b>"
+    return f"{head}\n{E.FAV_NAME_EXAMPLES}\n(عندك 3 دقايق، وللإلغاء اكتب: الغاء)"
+
+
+class FavNameInput(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.from_user or not message.text or message.chat.type == "private":
+            return False
+        pending = FAV_NAME_PENDING.get((message.chat.id, message.from_user.id))
+        if not pending:
+            return False
+        if pending["expires"] < time.monotonic():
+            FAV_NAME_PENDING.pop((message.chat.id, message.from_user.id), None)
+            return False
+        text = message.text.strip()
+        if text.startswith("/"):
+            return False
+        first = text.lstrip(".").split(maxsplit=1)
+        # أوامر الموسيقى (مفضلاتي، شغل …) و«توب» تشتغل عادي وما تنحسب اسم قائمة
+        return not (first and (first[0] in BARE_WORDS or first[0] in FAV_WORDS or first[0] in {"توب", "التوب"}))
+
+
+@fav_name_router.message(FavNameInput())
+async def fav_list_name_input(message: Message):
+    user = message.from_user
+    key = (message.chat.id, user.id)
+    raw = message.text.strip().lstrip(".").strip()
+    if raw.casefold() in CANCEL_WORDS:
+        pending = FAV_NAME_PENDING.pop(key, None)
+        if pending:
+            await E.delete(message.chat.id, pending.get("prompt"))
+        await message.reply("تم الإلغاء.")
+        return
+    if len(raw) > E.FAV_LIST_NAME_MAX or "\n" in raw or not E.clean_list_name(raw):
+        await message.reply(f"✋ أرسل اسم قصير بسطر واحد (لين {E.FAV_LIST_NAME_MAX} حرف). {E.FAV_NAME_EXAMPLES}")
+        return
+    status, fav = E.fav_create_list(user.id, raw)
+    if status == "full":
+        FAV_NAME_PENDING.pop(key, None)
+        await message.reply(f"📦 وصلت الحد ({E.MAX_FAV_LISTS} قائمة). احذف قائمة من «مفضلاتي» أول.")
+        return
+    pending = FAV_NAME_PENDING.pop(key, None) or {}
+    await E.delete(message.chat.id, pending.get("prompt"))
+    list_name = E.esc(fav["name"])
+    made = f"✅ انشأت قائمة «<b>{list_name}</b>»" if status == "created" else f"📂 القائمة «<b>{list_name}</b>» موجودة من قبل"
+    uid = pending.get("track")
+    if uid:
+        track = E.TRACKS.get(uid)
+        if not track:
+            await message.reply(f"{made}، بس زر الأغنية صار قديم؛ اضغط ❤️ مرة ثانية.")
+            return
+        result = E.fav_add(user.id, track, fav["id"])
+        if result == "added":
+            done = f"وحفظت فيها: <b>{E.esc(E.short(track.title, 60))}</b> ❤️"
+        elif result == "exists":
+            done = "والأغنية موجودة فيها من قبل 💡"
+        else:
+            done = f"بس القائمة وصلت الحد ({E.MAX_FAVORITES})."
+        await message.reply(f"{made} {done}", link_preview_options=E.NO_PREVIEW)
+        return
+    text, markup = E.fav_menu(user.id, E.user_name(user))
+    await message.reply(f"{made}\n\n{text}", reply_markup=markup, link_preview_options=E.NO_PREVIEW)
 
 
 @router.message(MusicCommand(FAV_WORDS, allow_args=False))
@@ -367,7 +458,13 @@ async def music_favorites(message: Message):
     if not await music_allowed(message):
         return
     user = message.from_user
-    text, markup = E.fav_page(user.id, E.user_name(user), 0)
+    name = E.user_name(user)
+    if not E.fav_lists(user.id):
+        # أول مرة: يطلب اسم القائمة وتنشأ
+        sent = await message.reply(name_prompt_text(user.id, name), link_preview_options=E.NO_PREVIEW)
+        ask_list_name(message.chat.id, user.id, None, getattr(sent, "message_id", None))
+        return
+    text, markup = E.fav_menu(user.id, name)
     await message.reply(text, reply_markup=markup, link_preview_options=E.NO_PREVIEW)
 
 
@@ -453,13 +550,16 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
             if not track:
                 await answer(cq, "⌛ الزر قديم (البوت أعاد التشغيل). اطلب الأغنية من جديد.", True)
                 return
-            result = E.fav_add(user.id, track)
-            if result == "added":
-                await answer(cq, f"❤️ انحفظت بمفضلتك: {E.short(track.title, 60)}")
-            elif result == "exists":
-                await answer(cq, "💡 هذي الأغنية موجودة بمفضلتك من قبل.")
-            else:
-                await answer(cq, f"📦 وصلت الحد الأقصى ({E.MAX_FAVORITES}). امسح بعض الأغاني.", True)
+            name = E.user_name(user)
+            if not E.fav_lists(user.id):
+                # ما عنده قوائم: يطلب اسم أول قائمة ويحفظ الأغنية فيها
+                await answer(cq, "✍️ أرسل اسم قائمة المفضلة بالقروب")
+                sent = await E.send(chat_id, name_prompt_text(user.id, name, track), reply_to=message.message_id)
+                ask_list_name(chat_id, user.id, track.uid, sent.message_id if sent else None)
+                return
+            await answer(cq)
+            text, markup = E.fav_picker(user.id, name, track)
+            await E.send(chat_id, text, markup, reply_to=message.message_id)
             return
 
         # ── ▶️ تشغيل أغنية من رسالة الملف الصوتي
@@ -480,8 +580,18 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
             spawn(E.enqueue(chat_id, new, status))
             return
 
-        # ── المفضلة: صفحات / مسح / تشغيل
-        if kind in ("fl", "fp", "fd", "fa"):
+        # ── المفضلة: القوائم / الحفظ / صفحات / مسح / تشغيل
+        # fm:<owner>                     قوائمي
+        # fn:<owner>                     إضافة مفضلة جديدة (يطلب الاسم)
+        # fs:<owner>:<track>:<list>      حفظ الأغنية في قائمة (من زر ❤️)
+        # fw:<owner>:<track>             قائمة جديدة وحفظ الأغنية فيها
+        # fo:<owner>:<list>:<page>:<mode> فتح قائمة / صفحة / وضع المسح
+        # fx:<owner>:<list>:<i>:<page>   مسح أغنية
+        # fq:<owner>:<list>:<i>          تشغيل أغنية
+        # fz:<owner>:<list>              تشغيل الكل
+        # fr:<owner>:<list>:<0|1>        حذف القائمة (تأكيد / تنفيذ)
+        # fl/fd/fp/fa                    أزرار قديمة (قبل القوائم) = أول قائمة
+        if kind in ("fm", "fn", "fs", "fw", "fo", "fx", "fq", "fz", "fr", "fl", "fp", "fd", "fa"):
             if private:
                 await answer(cq, "❤️ التحكم بالمفضلة يكون من داخل القروب، اكتب مفضلاتي هناك.", True)
                 return
@@ -491,28 +601,108 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
                 return
             name = E.user_name(user)
 
-            if kind == "fl":
-                page = _int(parts[2]) if len(parts) > 2 else 0
-                delete_mode = len(parts) > 3 and parts[3] == "1"
-                text, markup = E.fav_page(owner, name, page, delete_mode)
+            # الأزرار القديمة → أول قائمة
+            if kind in ("fl", "fp", "fd", "fa"):
+                first = E.fav_lists(owner)
+                lid = first[0]["id"] if first else 0
+                if kind == "fl":
+                    kind, parts = "fo", ["fo", str(owner), str(lid), *(parts[2:4] or ["0", "0"])]
+                elif kind == "fd":
+                    kind, parts = "fx", ["fx", str(owner), str(lid), *parts[2:4]]
+                elif kind == "fp":
+                    kind, parts = "fq", ["fq", str(owner), str(lid), *parts[2:3]]
+                else:
+                    kind, parts = "fz", ["fz", str(owner), str(lid)]
+
+            if kind == "fm":
+                text, markup = E.fav_menu(owner, name)
                 await E.edit(chat_id, message.message_id, text, markup)
                 await answer(cq)
                 return
 
-            if kind == "fd" and len(parts) > 3:
-                removed = E.fav_remove(owner, _int(parts[2], -1))
+            if kind == "fn":
+                if len(E.fav_lists(owner)) >= E.MAX_FAV_LISTS:
+                    await answer(cq, f"📦 وصلت الحد ({E.MAX_FAV_LISTS} قائمة).", True)
+                    return
+                await answer(cq, "✍️ أرسل اسم القائمة")
+                await E.edit(chat_id, message.message_id, name_prompt_text(owner, name),
+                             E.kb([[E.btn("🔙 رجوع لقوائمي", f"fm:{owner}")]]))
+                ask_list_name(chat_id, owner, None, message.message_id)
+                return
+
+            if kind in ("fs", "fw"):
+                track = E.TRACKS.get(parts[2]) if len(parts) > 2 else None
+                if not track:
+                    await answer(cq, "⌛ الزر قديم (البوت أعاد التشغيل). اطلب الأغنية من جديد.", True)
+                    return
+                if kind == "fw":
+                    if len(E.fav_lists(owner)) >= E.MAX_FAV_LISTS:
+                        await answer(cq, f"📦 وصلت الحد ({E.MAX_FAV_LISTS} قائمة).", True)
+                        return
+                    await answer(cq, "✍️ أرسل اسم القائمة")
+                    await E.edit(chat_id, message.message_id, name_prompt_text(owner, name, track))
+                    ask_list_name(chat_id, owner, track.uid, message.message_id)
+                    return
+                fav = E.fav_get_list(owner, _int(parts[3], -1) if len(parts) > 3 else -1)
+                if not fav:
+                    await answer(cq, "❔ القائمة مو موجودة.", True)
+                    return
+                result = E.fav_add(owner, track, fav["id"])
+                list_name = E.esc(E.short(fav["name"], 30))
+                if result == "added":
+                    text = f"❤️ انحفظت في «<b>{list_name}</b>»: {E.esc(E.short(track.title, 60))}"
+                elif result == "exists":
+                    text = f"💡 موجودة في «<b>{list_name}</b>» من قبل: {E.esc(E.short(track.title, 60))}"
+                else:
+                    await answer(cq, f"📦 «{fav['name']}» وصلت الحد ({E.MAX_FAVORITES}). امسح بعض الأغاني.", True)
+                    return
+                await answer(cq, "✅")
+                await E.edit(chat_id, message.message_id, text)
+                spawn(_delete_later(chat_id, message.message_id, 20))
+                return
+
+            lid = _int(parts[2], -1) if len(parts) > 2 else -1
+            fav = E.fav_get_list(owner, lid)
+            if not fav:
+                await answer(cq, "❔ القائمة مو موجودة.", True)
+                text, markup = E.fav_menu(owner, name)
+                await E.edit(chat_id, message.message_id, text, markup)
+                return
+
+            if kind == "fo":
+                page = _int(parts[3]) if len(parts) > 3 else 0
+                delete_mode = len(parts) > 4 and parts[4] == "1"
+                text, markup = E.fav_page(owner, name, page, delete_mode, list_id=lid)
+                await E.edit(chat_id, message.message_id, text, markup)
+                await answer(cq)
+                return
+
+            if kind == "fr":
+                if len(parts) > 3 and parts[3] == "1":
+                    removed = E.fav_delete_list(owner, lid)
+                    await answer(cq, f"🗑 انحذفت قائمة «{removed['name']}»" if removed else "❔ القائمة مو موجودة.")
+                    text, markup = E.fav_menu(owner, name)
+                else:
+                    await answer(cq)
+                    text, markup = E.fav_delete_confirm(owner, lid)
+                await E.edit(chat_id, message.message_id, text, markup)
+                return
+
+            if kind == "fx" and len(parts) > 4:
+                removed = E.fav_remove(owner, _int(parts[3], -1), list_id=lid)
                 await answer(cq, f"🗑 انمسحت: {E.short(removed['title'], 60)}" if removed
                              else "❔ الأغنية مو موجودة.")
-                text, markup = E.fav_page(owner, name, _int(parts[3]), delete_mode=bool(E.fav_list(owner)))
+                text, markup = E.fav_page(owner, name, _int(parts[4]),
+                                          delete_mode=bool(E.fav_list(owner, lid)), list_id=lid)
                 await E.edit(chat_id, message.message_id, text, markup)
                 return
 
             if not E.ENABLED:
                 await answer(cq, E.DISABLED_REASON, True)
                 return
-            items = E.fav_list(owner)
-            if kind == "fp" and len(parts) > 2:
-                index = _int(parts[2], -1)
+            items = E.fav_list(owner, lid)
+            if kind == "fq" and len(parts) > 3:
+                index = _int(parts[3], -1)
                 if not 0 <= index < len(items):
                     await answer(cq, "❔ الأغنية مو موجودة، افتح مفضلاتي من جديد.", True)
                     return
@@ -526,13 +716,15 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
                 spawn(E.enqueue(chat_id, track, status))
                 return
 
-            if kind == "fa":
+            if kind == "fz":
                 if not items:
-                    await answer(cq, "💔 مفضلتك فاضية.", True)
+                    await answer(cq, "💔 القائمة فاضية.", True)
                     return
                 tracks = [E.register(E.Track.from_fav(item, name, owner)) for item in items]
-                await answer(cq, f"▶️ تشغيل {len(tracks)} أغنية ...")
-                status = await E.send(chat_id, f"⏳ جاري تجهيز {len(tracks)} أغنية من مفضلتك ...")
+                await answer(cq, f"▶️ تشغيل {len(tracks)} مقطع ...")
+                status = await E.send(
+                    chat_id, f"⏳ جاري تجهيز {len(tracks)} مقطع من «{E.esc(E.short(fav['name'], 30))}» ..."
+                )
                 spawn(E.enqueue_many(chat_id, tracks, status))
                 return
 

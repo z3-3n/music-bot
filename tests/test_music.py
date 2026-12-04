@@ -226,10 +226,12 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_favorite_button_saves_per_user(self):
         t = track("FavSong")
-        await R.music_callback(self.cq(f"mu:fv:{t.uid}"), bot=None)
-        await R.music_callback(self.cq(f"mu:fv:{t.uid}"), bot=None)
+        _status, fav = E.fav_create_list(55, "خليجي")
+        with patch.object(E, "send", new=AsyncMock()), patch.object(R, "spawn", new=lambda c: c.close()):
+            await R.music_callback(self.cq(f"mu:fs:55:{t.uid}:{fav['id']}"), bot=None)
+            await R.music_callback(self.cq(f"mu:fs:55:{t.uid}:{fav['id']}"), bot=None)
         self.assertEqual([i["title"] for i in E.fav_list(55)], ["FavSong"])
-        self.assertIn("موجودة", R.answer.await_args.args[1])
+        self.assertIn("موجودة", E.edit.await_args.args[2])
         saved = json.loads((Path(self.tmp.name) / "fav.json").read_text(encoding="utf-8"))
         self.assertIn("55", saved)
 
@@ -284,13 +286,13 @@ class EnginePureTests(unittest.TestCase):
                 E.fav_add(55, track(f"S{i}"))
             text, markup = E.fav_page(55, "U", 0)
             datas = [b.callback_data for row in markup.inline_keyboard for b in row]
-            self.assertIn("mu:fp:55:0", datas)
-            self.assertIn("mu:fl:55:1:0", datas)   # التالي
-            self.assertIn("mu:fa:55", datas)       # تشغيل الكل
+            self.assertIn("mu:fq:55:1:0", datas)     # تشغيل أغنية (قائمة 1)
+            self.assertIn("mu:fo:55:1:1:0", datas)   # التالي
+            self.assertIn("mu:fz:55:1", datas)       # تشغيل الكل
             self.assertTrue(all(len(d.encode()) <= 64 for d in datas))
             _, markup = E.fav_page(55, "U", 1, delete_mode=True)
             datas = [b.callback_data for row in markup.inline_keyboard for b in row]
-            self.assertIn("mu:fd:55:8:1", datas)
+            self.assertIn("mu:fx:55:1:8:1", datas)
 
     def test_search_page(self):
         results = [{"id": str(i), "title": f"T{i}", "duration": 61, "channel": "c", "url": "u"} for i in range(12)]
