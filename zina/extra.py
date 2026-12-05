@@ -210,7 +210,12 @@ class AICompanionFilter(BaseFilter):
         text = message.text.strip()
         if text.startswith((".", "/", "!")):
             return False
-        return bool(ZINA_CALL_PATTERN.search(text) or _is_reply_to_zeena(message))
+        if not (ZINA_CALL_PATTERN.search(text) or _is_reply_to_zeena(message)):
+            return False
+        # زينا ما يسولف بالذكاء: يرد بس بالردود الثابتة (السوالف للشخصية «نايا»).
+        from zina.fixed_replies import is_name_only, match_index
+
+        return match_index(text) is not None or is_name_only(text)
 
 
 async def _answer_companion_ai(message: Message, prompt: str, *, announce_disabled=False):
@@ -275,8 +280,21 @@ async def _answer_companion_ai(message: Message, prompt: str, *, announce_disabl
                 await message.reply("ما قدرت أرد عليك بالذكاء الآن، جرب بعد شوي.")
 
 
+async def _send_fixed_reply(message: Message, text: str) -> bool:
+    from zina.fixed_replies import pick_reply
+
+    answer = pick_reply(message.chat.id, message.from_user.id, text)
+    if not answer:
+        return False
+    await message.reply(answer)
+    return True
+
+
 async def answer_general_ai(message: Message, prompt: str):
-    """Answer an unmatched ordinary group message; سؤال+ remains on its own router path."""
+    """«الردود العامة»: ردود ثابتة إذا بداية الرسالة سلام/صباح الخير...؛ بدون ذكاء.
+
+    (الاسم القديم باقي لأن الراوتر العام يناديه. سؤال+ والألعاب لها طريقها الخاص.)
+    """
     if (
         message.chat.type not in {"group", "supergroup"}
         or not message.from_user
@@ -286,12 +304,13 @@ async def answer_general_ai(message: Message, prompt: str):
         or not await is_feature_enabled(message.chat.id, "group_replies")
     ):
         return
-    await _answer_companion_ai(message, prompt)
+    await _send_fixed_reply(message, prompt)
 
 
 @router.message(AICompanionFilter())
 async def ai_companion_reply(message: Message):
-    await _answer_companion_ai(message, message.text.strip(), announce_disabled=True)
+    """«زينا + سلام» أو الرد على رسالة زينا: رد ثابت فقط."""
+    await _send_fixed_reply(message, message.text.strip())
 
 
 class AIFollowupFilter(BaseFilter):

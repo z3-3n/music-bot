@@ -6,13 +6,15 @@ from zina import group_controls
 
 
 class GroupControlCommandTests(unittest.IsolatedAsyncioTestCase):
-    async def test_general_group_replies_are_opt_in_by_default(self):
+    async def test_general_group_replies_are_on_by_default_but_respect_saved_off(self):
         from zina.handlers import FEATURE_PANEL_SETTINGS
 
         with patch("zina.group_controls.one", new=AsyncMock(return_value=None)):
+            self.assertTrue(await group_controls.is_feature_enabled(-10055, "group_replies"))
+        with patch("zina.group_controls.one", new=AsyncMock(return_value=(0,))):     # قروب عطّلها بنفسه
             self.assertFalse(await group_controls.is_feature_enabled(-10055, "group_replies"))
-        self.assertFalse(group_controls.FEATURE_DEFAULTS["group_replies"])
-        self.assertFalse({key: default for key, _label, default in FEATURE_PANEL_SETTINGS}["group_replies"])
+        self.assertTrue(group_controls.FEATURE_DEFAULTS["group_replies"])
+        self.assertTrue({key: default for key, _label, default in FEATURE_PANEL_SETTINGS}["group_replies"])
 
     async def test_every_undotted_feature_command_saves_its_group_setting(self):
         with (

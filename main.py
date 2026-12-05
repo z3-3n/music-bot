@@ -60,6 +60,8 @@ from zina.polls import router as polls_router
 from zina.profile_commands import router as profile_router
 from zina.rank_commands import router as rank_router
 from zina.whispers import router as whispers_router
+from zina.social import SocialObserverMiddleware, start_social, stop_social
+from zina.social import router as social_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 logger = logging.getLogger(__name__)
@@ -124,6 +126,8 @@ async def _set_bot_commands(bot):
 def build_dispatcher() -> Dispatcher:
     """نفس ترتيب الراوترات والوسطاء في التشغيل الفعلي (تستخدمه الاختبارات أيضاً)."""
     dp = Dispatcher()
+    # نايا (زينا الاجتماعية): أول فحص — يعد النشاط، ورسائل حساب نايا نفسها زينا يتجاهلها.
+    dp.message.outer_middleware(SocialObserverMiddleware())
     dp.message.outer_middleware(CommandTextMiddleware())
     # Apply command and content locks before handler filters, including to media.
     dp.message.outer_middleware(CommandLockMiddleware())
@@ -133,6 +137,8 @@ def build_dispatcher() -> Dispatcher:
     # التنظيف التلقائي/الذكي: يجدول الحذف فقط ولا يوقف بقية المعالجات.
     dp.message.outer_middleware(AutoCleanMiddleware())
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
+    # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
+    dp.include_router(social_router)
     dp.include_router(welcome_router)
     # اسم قائمة المفضلة الجديدة لازم يوصل قبل ردود القروب والذكاء
     dp.include_router(music_fav_name_router)
@@ -189,6 +195,8 @@ async def main():
     )
     # حساب مساعد الموسيقى يشتغل بالخلفية: لو فشل أو ناقص، زينا يكمل عادي بدون موسيقى.
     music_task = asyncio.create_task(start_music(bot), name="music-assistant")
+    # حساب نايا مستقل عن المساعد؛ لو ناقص أو فشل، زينا والموسيقى يكملون عادي.
+    social_task = asyncio.create_task(start_social(bot), name="zeena-social")
     logger.info("ZEENA is starting")
     from zina import ai_pool
 
@@ -204,6 +212,12 @@ async def main():
             await stop_music()
         except Exception:  # noqa: BLE001
             logger.exception("music shutdown failed")
+        social_task.cancel()
+        await asyncio.gather(social_task, return_exceptions=True)
+        try:
+            await stop_social()
+        except Exception:  # noqa: BLE001
+            logger.exception("social shutdown failed")
         await bot.session.close()
 
 

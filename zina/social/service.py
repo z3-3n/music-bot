@@ -1,0 +1,255 @@
+"""حساب نايا: تشغيله، دخوله للقروبات، والإرسال بحدود آمنة.
+
+- حساب مستقل بجلسة SOCIAL_SESSION_STRING (غير حساب مساعد الموسيقى).
+- يشتغل بوضع «بدون استقبال تحديثات»: بوت زينا هو اللي يقرأ القروب، ونايا تتكلم بس.
+  كذا ما تستهلك المعالج بقراءة رسائل آلاف الأعضاء.
+- أي خطأ هنا ما يطلع برا: زينا والموسيقى يكملون عادي.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from collections import deque
+
+from zina.social import config
+
+log = logging.getLogger("zina.social")
+
+BOT = None
+CLIENT = None
+ME_ID = 0
+USERNAME = ""
+READY = False
+REASON = "لسا ما اشتغلت."
+PAUSED_UNTIL = 0.0
+MEMBER_READY: set[int] = set()
+
+_SENT_TIMES: deque[float] = deque()
+_LAST_IN_CHAT: dict[int, float] = {}
+_CHAT_LOCKS: dict[int, asyncio.Lock] = {}
+
+# حساب مساعد الموسيقى المعروف — حماية إضافية: نايا ما تشتغل عليه أبداً
+KNOWN_MUSIC_ASSISTANT_IDS = {6718096038}
+ASSISTANT_REASON = "⛔ الجلسة حقت حساب مساعد الموسيقى! نايا تحتاج حساب جديد مستقل."
+
+
+def _music_assistant_ids() -> set[int]:
+    ids = set(KNOWN_MUSIC_ASSISTANT_IDS)
+    try:
+        from zina.music import engine
+
+        if engine.ASSISTANT_ID:
+            ids.add(int(engine.ASSISTANT_ID))
+    except Exception:  # noqa: BLE001
+        pass
+    return ids
+
+
+def status_line() -> str:
+    if READY:
+        return f"🟢 متصل{(' (@' + USERNAME + ')') if USERNAME else ''}"
+    return f"🔴 مو شغال — {REASON}"
+
+
+def _reason_from_error(text: str) -> str:
+    if "USER_DEACTIVATED" in text:
+        return "حساب نايا محذوف أو محظور من تلجرام."
+    if any(code in text for code in ("AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "SESSION_EXPIRED",
+                                     "AUTH_KEY_DUPLICATED")):
+        return "جلسة نايا (SOCIAL_SESSION_STRING) انتهت أو انحذفت — استخرج واحدة جديدة."
+    if "API_ID" in text:
+        return "API_ID أو API_HASH غلط."
+    return f"تعذّر تشغيل حساب نايا: {text[:150]}"
+
+
+async def start(bot) -> bool:
+    """يشغّل حساب نايا. ما يرمي أخطاء أبداً."""
+    global BOT, CLIENT, ME_ID, USERNAME, READY, REASON
+    BOT = bot
+    if config.kill_switch():
+        REASON = "موقوفة من الإعدادات (SOCIAL_DISABLED)."
+        log.info("🌸 نايا موقوفة (SOCIAL_DISABLED)")
+        return False
+    missing = [label for label, value in (("SOCIAL_SESSION_STRING", config.session_string()),
+                                          ("API_ID", config.api_id()), ("API_HASH", config.api_hash()))
+               if not value]
+    if missing:
+        REASON = "ناقص في ملف .env: " + "، ".join(missing)
+        log.info("🌸 نايا متوقفة: ناقص %s", ", ".join(missing))
+        return False
+    if config.session_string() == (os.getenv("SESSION_STRING") or "").strip():
+        # ما نفتح الجلسة أصلاً: فتح نفس الجلسة مرتين ممكن يطفّي حساب المساعد.
+        REASON = ASSISTANT_REASON
+        log.error("🌸 نايا متوقفة: SOCIAL_SESSION_STRING نفس SESSION_STRING حق المساعد")
+        return False
+    try:
+        from pyrogram import Client
+
+        CLIENT = Client(
+            name="naya_social",
+            api_id=config.api_id(),
+            api_hash=config.api_hash(),
+            session_string=config.session_string(),
+            in_memory=True,
+            no_updates=True,
+        )
+        await CLIENT.start()
+        me = await CLIENT.get_me()
+    except Exception as exc:  # noqa: BLE001
+        REASON = _reason_from_error(str(exc))
+        log.error("🌸 نايا متوقفة: %s", REASON)
+        CLIENT = None
+        return False
+    if me.id in _music_assistant_ids():
+        REASON = ASSISTANT_REASON
+        log.error("🌸 نايا متوقفة: الجلسة حقت حساب المساعد")
+        try:
+            await CLIENT.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        CLIENT = None
+        return False
+    ME_ID, USERNAME = me.id, me.username or ""
+    READY = True
+    REASON = ""
+    log.info("🌸 نايا جاهزة: %s (%s)", USERNAME or "-", ME_ID)
+    return True
+
+
+async def stop() -> None:
+    global READY, CLIENT
+    READY = False
+    if CLIENT is not None:
+        try:
+            await CLIENT.stop()
+        except Exception:  # noqa: BLE001
+            log.debug("naya stop", exc_info=True)
+    CLIENT = None
+
+
+# ═══════════════════════════ الدخول للقروب ═══════════════════════════
+async def _resolve(chat_id: int) -> None:
+    try:
+        await CLIENT.resolve_peer(chat_id)
+    except Exception:  # noqa: BLE001
+        async for dialog in CLIENT.get_dialogs():
+            if dialog.chat and dialog.chat.id == chat_id:
+                break
+
+
+async def ensure_member(chat_id: int) -> list[str]:
+    """يتأكد إن نايا داخل القروب (زينا يدخّلها برابط دعوة) ويرفعها مشرف بأقل صلاحية.
+
+    يرجّع ملاحظات للمشرفين (فاضية = كل شي تمام). يرمي RuntimeError لو ما قدرت تدخل.
+    """
+    from aiogram.exceptions import TelegramAPIError
+    from pyrogram.errors import InviteRequestSent, RPCError, UserAlreadyParticipant
+
+    if not READY:
+        raise RuntimeError(REASON or "حساب نايا مو شغال.")
+    notes: list[str] = []
+    need_join = False
+    status = ""
+    try:
+        member = await BOT.get_chat_member(chat_id, ME_ID)
+        status = str(getattr(member, "status", ""))
+        if status.endswith("kicked"):
+            try:
+                await BOT.unban_chat_member(chat_id, ME_ID, only_if_banned=True)
+            except TelegramAPIError as exc:
+                raise RuntimeError("نايا محظورة بالقروب، فكّوا الحظر عنها.") from exc
+            need_join = True
+        elif status.endswith("left"):
+            need_join = True
+    except TelegramAPIError:
+        need_join = True
+    if need_join:
+        try:
+            chat = await BOT.get_chat(chat_id)
+            link = (f"@{chat.username}" if chat.username else None) or chat.invite_link
+            if not link:
+                link = await BOT.export_chat_invite_link(chat_id)
+        except TelegramAPIError as exc:
+            raise RuntimeError("ارفعوا زينا مشرف بصلاحية «دعوة المستخدمين» عشان يدخّل نايا.") from exc
+        try:
+            await CLIENT.join_chat(link.lstrip("@") if link.startswith("@") else link)
+        except UserAlreadyParticipant:
+            pass
+        except InviteRequestSent:
+            try:
+                await BOT.approve_chat_join_request(chat_id, ME_ID)
+            except TelegramAPIError as exc:
+                raise RuntimeError("وافقوا على طلب انضمام نايا للقروب.") from exc
+        except RPCError as exc:
+            raise RuntimeError(f"تعذّر دخول نايا للقروب: {exc}") from exc
+        await asyncio.sleep(1)
+    await _resolve(chat_id)
+    if not status.endswith(("administrator", "creator")):
+        # مشرف بأقل صلاحية ممكنة (بس عشان الوضع البطيء ما يأخرها) — بدون حذف أو حظر أو أي شي ثاني.
+        try:
+            await BOT.promote_chat_member(chat_id, ME_ID, can_manage_chat=True)
+            try:
+                await BOT.set_chat_administrator_custom_title(chat_id, ME_ID, config.name()[:16])
+            except TelegramAPIError:
+                pass
+        except TelegramAPIError:
+            notes.append("ما قدرت أرفع نايا مشرف (زينا يحتاج صلاحية «إضافة مشرفين»). تشتغل عادي، "
+                         "بس لو القروب فيه وضع بطيء بتتأخر رسائلها.")
+    MEMBER_READY.add(chat_id)
+    return notes
+
+
+async def leave(chat_id: int) -> None:
+    MEMBER_READY.discard(chat_id)
+    if not READY:
+        return
+    try:
+        await CLIENT.leave_chat(chat_id)
+    except Exception as exc:  # noqa: BLE001
+        log.info("🌸 نايا ما قدرت تطلع من %s: %s", chat_id, exc)
+
+
+# ═══════════════════════════ الإرسال ═══════════════════════════
+def _global_budget_ok(now: float) -> bool:
+    while _SENT_TIMES and now - _SENT_TIMES[0] > 60:
+        _SENT_TIMES.popleft()
+    return len(_SENT_TIMES) < config.MAX_MESSAGES_PER_MINUTE
+
+
+async def send(chat_id: int, text: str, reply_to: int | None = None) -> int | None:
+    """ترسل نايا رسالة. ترجّع رقم الرسالة، أو None لو انمنعت (حدود/خطأ)."""
+    global PAUSED_UNTIL
+    from pyrogram.errors import FloodWait
+
+    if not READY or not text.strip():
+        return None
+    lock = _CHAT_LOCKS.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        if now < PAUSED_UNTIL or not _global_budget_ok(now):
+            log.info("🌸 رسالة نايا انلغت (حد الإرسال)")
+            return None
+        gap = config.MIN_GAP_PER_CHAT_SECONDS - (now - _LAST_IN_CHAT.get(chat_id, float("-inf")))
+        if gap > 0:
+            await asyncio.sleep(gap)
+        for attempt in (1, 2):
+            try:
+                message = await CLIENT.send_message(chat_id, text[:4000], reply_to_message_id=reply_to)
+            except FloodWait as exc:
+                wait = int(getattr(exc, "value", 0) or 0)
+                if attempt == 1 and wait <= config.MAX_FLOOD_WAIT_SLEEP:
+                    await asyncio.sleep(wait + 1)
+                    continue
+                PAUSED_UNTIL = time.monotonic() + wait
+                log.warning("🌸 تلجرام طلب من نايا تنتظر %s ثانية — وقفنا الإرسال مؤقتاً", wait)
+                return None
+            except Exception as exc:  # noqa: BLE001
+                log.info("🌸 نايا ما قدرت ترسل في %s: %s", chat_id, exc)
+                return None
+            sent_at = time.monotonic()
+            _SENT_TIMES.append(sent_at)
+            _LAST_IN_CHAT[chat_id] = sent_at
+            return getattr(message, "id", None)
+    return None
