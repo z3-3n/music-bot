@@ -782,6 +782,7 @@ def settings_keyboard(cfg, owner_id=None):
             InlineKeyboardButton(text="🧩 ميزات المجموعة", callback_data="zina:features"),
             InlineKeyboardButton(text="🔔 تنبيهات المالك", callback_data="zina:alerts"),
         ],
+        [InlineKeyboardButton(text="🌸 نايا — زينا الاجتماعية", callback_data="zina:social")],
         [InlineKeyboardButton(text="🔄 تحديث الإعدادات",callback_data="zina:refresh")]
     ])
     return _bind_panel_markup(markup, owner_id)
@@ -1024,6 +1025,12 @@ async def settings_callback(q: CallbackQuery):
         return
     await ensure_group(chat_id)
     action = parts[2]
+    if action == "social" or action.startswith("social:"):
+        # لوحة نايا (زينا الاجتماعية) — ملفها مستقل في zina/social/panel.py
+        from zina.social.panel import handle_panel
+
+        await handle_panel(q, action)
+        return
     cfg = await one("SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?", (chat_id,))
     titles = {
         "security": "🛡️ إعدادات الحماية",

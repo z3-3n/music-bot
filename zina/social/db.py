@@ -1,0 +1,86 @@
+"""قاعدة بيانات نايا: ملف مستقل (social.sqlite3) — ما نلمس zina.sqlite3 أبداً.
+
+كل جدول مربوط برقم القروب، فمعلومات قروب ما تختلط بقروب ثاني.
+"""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+
+import aiosqlite
+
+from zina.social import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS social_groups(
+  chat_id INTEGER PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  activity_level TEXT NOT NULL DEFAULT 'medium',
+  updated_by INTEGER,
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE TABLE IF NOT EXISTS social_activity(
+  chat_id INTEGER NOT NULL,
+  hour INTEGER NOT NULL,              -- رقم الساعة (الوقت بالثواني ÷ 3600)
+  messages INTEGER NOT NULL DEFAULT 0,
+  speakers INTEGER NOT NULL DEFAULT 0,
+  replies INTEGER NOT NULL DEFAULT 0, -- ردود الأعضاء على بعض (مقياس التفاعل الحقيقي)
+  joins INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(chat_id, hour)
+);
+CREATE TABLE IF NOT EXISTS social_audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL,
+  actor INTEGER,
+  action TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_social_audit_chat ON social_audit(chat_id, id);
+"""
+
+_READY: set[str] = set()
+_INIT_LOCK = asyncio.Lock()
+
+
+@asynccontextmanager
+async def connect():
+    path = config.db_path()
+    if path not in _READY:
+        async with _INIT_LOCK:
+            if path not in _READY:
+                async with aiosqlite.connect(path, timeout=5) as conn:
+                    await conn.execute("PRAGMA journal_mode=WAL")
+                    await conn.executescript(SCHEMA)
+                    await conn.commit()
+                _READY.add(path)
+    async with aiosqlite.connect(path, timeout=5) as conn:
+        yield conn
+
+
+async def execute(query: str, args=()) -> None:
+    async with connect() as conn:
+        await conn.execute(query, args)
+        await conn.commit()
+
+
+async def executemany(query: str, rows) -> None:
+    async with connect() as conn:
+        await conn.executemany(query, rows)
+        await conn.commit()
+
+
+async def one(query: str, args=()):
+    async with connect() as conn:
+        cur = await conn.execute(query, args)
+        return await cur.fetchone()
+
+
+async def all_rows(query: str, args=()):
+    async with connect() as conn:
+        cur = await conn.execute(query, args)
+        return await cur.fetchall()
+
+
+async def init() -> None:
+    async with connect():
+        pass
