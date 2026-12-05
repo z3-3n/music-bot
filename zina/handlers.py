@@ -85,7 +85,7 @@ FEATURE_PANEL_SETTINGS = (
     ("protection_master", "الحماية الرئيسية", True),
     ("id_enabled", "بطاقة الآيدي", True),
     ("responses_enabled", "الردود", True),
-    ("group_replies", "الردود العامة", False),
+    ("group_replies", "الردود العامة", True),
     ("whispers", "الهمس", True),
     ("role_promotion", "رفع الرتب", True),
     ("kick_commands", "أوامر الطرد", True),
