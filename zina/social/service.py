@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections import deque
 
@@ -28,6 +29,22 @@ MEMBER_READY: set[int] = set()
 _SENT_TIMES: deque[float] = deque()
 _LAST_IN_CHAT: dict[int, float] = {}
 _CHAT_LOCKS: dict[int, asyncio.Lock] = {}
+
+# حساب مساعد الموسيقى المعروف — حماية إضافية: نايا ما تشتغل عليه أبداً
+KNOWN_MUSIC_ASSISTANT_IDS = {6718096038}
+ASSISTANT_REASON = "⛔ الجلسة حقت حساب مساعد الموسيقى! نايا تحتاج حساب جديد مستقل."
+
+
+def _music_assistant_ids() -> set[int]:
+    ids = set(KNOWN_MUSIC_ASSISTANT_IDS)
+    try:
+        from zina.music import engine
+
+        if engine.ASSISTANT_ID:
+            ids.add(int(engine.ASSISTANT_ID))
+    except Exception:  # noqa: BLE001
+        pass
+    return ids
 
 
 def status_line() -> str:
@@ -62,6 +79,11 @@ async def start(bot) -> bool:
         REASON = "ناقص في ملف .env: " + "، ".join(missing)
         log.info("🌸 نايا متوقفة: ناقص %s", ", ".join(missing))
         return False
+    if config.session_string() == (os.getenv("SESSION_STRING") or "").strip():
+        # ما نفتح الجلسة أصلاً: فتح نفس الجلسة مرتين ممكن يطفّي حساب المساعد.
+        REASON = ASSISTANT_REASON
+        log.error("🌸 نايا متوقفة: SOCIAL_SESSION_STRING نفس SESSION_STRING حق المساعد")
+        return False
     try:
         from pyrogram import Client
 
@@ -78,6 +100,15 @@ async def start(bot) -> bool:
     except Exception as exc:  # noqa: BLE001
         REASON = _reason_from_error(str(exc))
         log.error("🌸 نايا متوقفة: %s", REASON)
+        CLIENT = None
+        return False
+    if me.id in _music_assistant_ids():
+        REASON = ASSISTANT_REASON
+        log.error("🌸 نايا متوقفة: الجلسة حقت حساب المساعد")
+        try:
+            await CLIENT.stop()
+        except Exception:  # noqa: BLE001
+            pass
         CLIENT = None
         return False
     ME_ID, USERNAME = me.id, me.username or ""

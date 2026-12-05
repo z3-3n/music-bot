@@ -396,6 +396,44 @@ class ServiceTests(SocialBase):
             self.assertFalse(await service.start(self.bot))
             self.assertIn("SOCIAL_DISABLED", service.REASON)
 
+    async def test_refuses_music_assistant_session_without_opening_it(self):
+        env = {"SOCIAL_SESSION_STRING": "SAME", "SESSION_STRING": "SAME", "API_ID": "1", "API_HASH": "h",
+               "SOCIAL_DISABLED": ""}
+        with patch.object(service, "READY", False), patch.dict(os.environ, env), \
+                patch("pyrogram.Client") as client_cls:
+            self.assertFalse(await service.start(self.bot))
+        client_cls.assert_not_called()
+        self.assertIn("مساعد الموسيقى", service.REASON)
+
+    async def test_refuses_when_logged_in_account_is_the_assistant(self):
+        env = {"SOCIAL_SESSION_STRING": "NAYA", "SESSION_STRING": "MUSIC", "API_ID": "1", "API_HASH": "h",
+               "SOCIAL_DISABLED": ""}
+        fake = MagicMock()
+        fake.start = AsyncMock()
+        fake.stop = AsyncMock()
+        fake.get_me = AsyncMock(return_value=SimpleNamespace(id=6718096038, username="p5_9p"))
+        with patch.object(service, "READY", False), patch.dict(os.environ, env), \
+                patch("pyrogram.Client", return_value=fake):
+            self.assertFalse(await service.start(self.bot))
+            self.assertFalse(service.READY)
+            self.assertIsNone(service.CLIENT)
+        fake.stop.assert_awaited_once()
+        self.assertIn("مساعد الموسيقى", service.REASON)
+
+    async def test_starts_with_a_new_account(self):
+        env = {"SOCIAL_SESSION_STRING": "NAYA", "SESSION_STRING": "MUSIC", "API_ID": "1", "API_HASH": "h",
+               "SOCIAL_DISABLED": ""}
+        fake = MagicMock()
+        fake.start = AsyncMock()
+        fake.get_me = AsyncMock(return_value=SimpleNamespace(id=8123, username="naya"))
+        with patch.object(service, "READY", False), patch.object(service, "ME_ID", 0), \
+                patch.dict(os.environ, env), patch("pyrogram.Client", return_value=fake) as client_cls:
+            self.assertTrue(await service.start(self.bot))
+            self.assertEqual(service.ME_ID, 8123)
+            self.assertTrue(service.READY)
+        self.assertTrue(client_cls.call_args.kwargs["no_updates"])
+        self.assertEqual(client_cls.call_args.kwargs["session_string"], "NAYA")
+
     async def test_join_and_introduce_says_it_is_ai(self):
         self.bot.get_chat_member.return_value = SimpleNamespace(status="administrator")
         self.bot.send_message = AsyncMock()
@@ -404,6 +442,19 @@ class ServiceTests(SocialBase):
         self.assertIn("ذكاء اصطناعي", text)
         self.assertIn("مش إنسانة", text)
         self.bot.send_message.assert_not_awaited()
+
+
+class StyleExamplesTests(unittest.TestCase):
+    def test_style_examples_file_is_valid(self):
+        import json
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[1] / "zina" / "social" / "data" / "style_examples.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(set(data["examples"]), {"joking", "confident", "boundaries", "warm"})
+        self.assertEqual(sum(len(v) for v in data["examples"].values()), 30)
+        laughing = ("😂", "🤣", "😆", "هههه")
+        self.assertFalse(any(mark in line for line in data["examples"]["boundaries"] for mark in laughing))
 
 
 if __name__ == "__main__":
