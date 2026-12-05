@@ -100,11 +100,11 @@ FEATURE_DEFAULTS = {
 def _toggle_keyboard(chat_id: int, feature: str, enabled: bool, owner_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
-            text="🟢 مفعّل" if enabled else "✅ تفعيل",
+            text="✅ مفعّل" if enabled else "تفعيل",
             callback_data=f"gctl:{chat_id}:{feature}:{owner_id}:1",
         ),
         InlineKeyboardButton(
-            text="🔴 متوقف" if not enabled else "⛔ تعطيل",
+            text="✅ معطّل" if not enabled else "تعطيل",
             callback_data=f"gctl:{chat_id}:{feature}:{owner_id}:0",
         ),
     ]])
@@ -130,6 +130,13 @@ async def is_feature_enabled(chat_id: int, feature: str, default: bool | None = 
 
 async def set_feature_enabled(chat_id: int, feature: str, enabled: bool, user_id: int | None = None):
     value = int(enabled)
+    if feature == "call_swear_monitor":
+        try:
+            from zina.music import call_chat_guard
+
+            call_chat_guard.invalidate(chat_id)
+        except Exception:  # noqa: BLE001
+            pass
     if feature == "anti_links":
         await execute("UPDATE groups_cfg SET anti_links=? WHERE chat_id=?", (value, chat_id))
         return

@@ -507,7 +507,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         )
         keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
         labels = [button.text for row in keyboard.inline_keyboard for button in row]
-        self.assertIn("🔴 الترحيب متوقف · تبديل", labels)
+        self.assertIn("❌ الترحيب: معطّل · اضغط للتفعيل", labels)
         query.answer.assert_awaited_once_with("تم حفظ الإعداد.")
 
     async def test_feature_set_callback_persists_and_refreshes_feature_menu(self):
@@ -532,7 +532,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         set_feature.assert_awaited_once_with(-10055, "member_replies", True, 55)
         keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
         labels = [button.text for row in keyboard.inline_keyboard for button in row]
-        self.assertIn("🟢 مفعّل ردود الأعضاء", labels)
+        self.assertIn("✅ مفعّل ردود الأعضاء", labels)
         query.answer.assert_awaited_once_with("تم حفظ الإعداد.")
 
     async def test_each_feature_and_content_state_button_persists_its_explicit_value(self):
@@ -815,7 +815,8 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(row[0].callback_data.endswith(":1"))
             self.assertTrue(row[1].callback_data.endswith(":0"))
             self.assertTrue("مفعّل" in row[0].text or "تفعيل" in row[0].text)
-            self.assertTrue("متوقف" in row[1].text or "تعطيل" in row[1].text)
+            self.assertTrue("معطّل" in row[1].text or "تعطيل" in row[1].text)
+            self.assertEqual(sum("✅" in b.text for b in row), 1)
 
     def test_content_lock_keyboard_covers_supported_per_group_types(self):
         keyboard = submenu_keyboard(
@@ -834,9 +835,9 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertEqual(callback_types, {key for key, _label in CONTENT_LOCK_TYPES})
         labels = [button.text for button in buttons]
-        self.assertIn("🟢 مقفول الصور", labels)
+        self.assertIn("✅ مقفول الصور", labels)
         self.assertIn("🔒 قفل الفيديو", labels)
-        self.assertIn("🔴 مفتوح الفيديو", labels)
+        self.assertIn("✅ مفتوح الفيديو", labels)
 
     def test_content_type_detection_covers_forward_photo_and_mention(self):
         message = SimpleNamespace(
@@ -1174,7 +1175,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execute.await_args.args[1], (-10055, "photos", 1, 55))
         keyboard = query.message.edit_text.await_args.kwargs["reply_markup"]
         self.assertIn(
-            "🟢 مقفول الصور",
+            "✅ مقفول الصور",
             [button.text for row in keyboard.inline_keyboard for button in row],
         )
 

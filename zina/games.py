@@ -20,6 +20,7 @@ from aiogram.types import (
 from zina.bank import apply_points_in_transaction
 from zina.config import DB_PATH
 from zina.db import execute, one
+from zina.general_questions import as_button_options, as_game_pack
 from zina.group_controls import is_feature_enabled
 
 router = Router()
@@ -65,11 +66,8 @@ GAME_PACK = {
         ("ما اسم الشهر الذي يصوم فيه المسلمون؟", "رمضان"),
         ("ما قبلة المسلمين؟", "الكعبة"),
     ],
-    "عامة": [
-        ("ما أكبر كوكب في المجموعة الشمسية؟", "المشتري"),
-        ("كم عدد قارات العالم؟", "سبع"),
-        ("ما الغاز الذي تحتاجه النباتات في البناء الضوئي؟", "ثاني أكسيد الكربون"),
-    ],
+    # لعبة «سؤال/عامة»: بنك كبير بأربعة أزرار (zina/general_questions.py)
+    "عامة": as_game_pack(),
     "كلمات": [
         ("اذكر عكس كلمة طويل.", "قصير"),
         ("ما مفرد كلمة كتب؟", "كتاب"),
@@ -117,13 +115,35 @@ GAME_PACK = {
     ],
 }
 
-GENERAL_BUTTON_OPTIONS = {
-    "ما أكبر كوكب في المجموعة الشمسية؟": ["المشتري", "زحل", "الأرض", "المريخ"],
-    "كم عدد قارات العالم؟": ["سبع", "خمس", "ست", "ثمان"],
-    "ما الغاز الذي تحتاجه النباتات في البناء الضوئي؟": [
-        "ثاني أكسيد الكربون", "الأكسجين", "النيتروجين", "الهيدروجين",
-    ],
-}
+GENERAL_BUTTON_OPTIONS = as_button_options()
+# السؤال ما يتكرر في نفس المجموعة قبل ما ينطرح 30 سؤال غيره (أو كل البنك لو أصغر).
+NO_REPEAT_WINDOW = 30
+
+
+def pick_question(questions, recent):
+    """اختيار عشوائي يتجنب آخر الأسئلة المطروحة في المجموعة.
+
+    recent: الأسئلة الأخيرة من الأحدث للأقدم. النافذة = min(30, حجم البنك - 1)
+    عشان البنوك الصغيرة ما تعلق ويبقى فيه دائماً سؤال متاح.
+    """
+    window = max(0, min(NO_REPEAT_WINDOW, len(questions) - 1))
+    blocked = set(list(recent)[:window])
+    candidates = [item for item in questions if item[0] not in blocked]
+    return random.choice(candidates or list(questions))
+
+
+async def _recent_questions(chat_id: int, game_name: str) -> list[str]:
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cur = await db.execute(
+                "SELECT question FROM game_sessions WHERE chat_id=? AND game_name=? "
+                "ORDER BY id DESC LIMIT ?",
+                (chat_id, game_name, NO_REPEAT_WINDOW),
+            )
+            return [row[0] for row in await cur.fetchall()]
+    except aiosqlite.Error:
+        logger.debug("Could not read recent game questions", exc_info=True)
+        return []
 WRONG_GENERAL_GAME_TEXT = "خطأ ياتنح روح قوي معلوماتك اكثر وارجع تعال عندي اسأل😏😜"
 
 GAME_ALIASES = {
@@ -208,7 +228,7 @@ async def start_game(m: Message, game_name: str):
     if not questions:
         await m.answer("هذه اللعبة لم تُفعّل في حزمة الألعاب الحالية.")
         return
-    question, answer = random.choice(questions)
+    question, answer = pick_question(questions, await _recent_questions(m.chat.id, canonical))
     options = GENERAL_BUTTON_OPTIONS.get(question)
     if options:
         options = list(options)

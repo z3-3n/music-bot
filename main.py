@@ -52,6 +52,8 @@ from zina.handlers import welcome_router
 from zina.media_commands import router as media_router
 from zina.member_replies import router as member_replies_router
 from zina.music import router as music_router
+from zina.tops import router as tops_router
+from zina.music import fav_name_router as music_fav_name_router
 from zina.music import start_music, stop_music
 from zina.owner_commands import router as owner_router
 from zina.polls import router as polls_router
@@ -119,18 +121,8 @@ async def _set_bot_commands(bot):
         )
 
 
-async def main():
-    if not BOT_TOKEN:
-        raise RuntimeError(
-            "BOT_TOKEN فارغ أو غير متاح. اضبطه في متغيرات التشغيل أو في ملف .env بجانب main.py."
-        )
-    await init_db()
-    await init_contests_db()
-    await init_competition_db()
-    await init_auto_clean_db()
-    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    bot.session.middleware(OutgoingPhotoBlurMiddleware())
-    await restore_contest_timers(bot)
+def build_dispatcher() -> Dispatcher:
+    """نفس ترتيب الراوترات والوسطاء في التشغيل الفعلي (تستخدمه الاختبارات أيضاً)."""
     dp = Dispatcher()
     dp.message.outer_middleware(CommandTextMiddleware())
     # Apply command and content locks before handler filters, including to media.
@@ -142,6 +134,8 @@ async def main():
     dp.message.outer_middleware(AutoCleanMiddleware())
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     dp.include_router(welcome_router)
+    # اسم قائمة المفضلة الجديدة لازم يوصل قبل ردود القروب والذكاء
+    dp.include_router(music_fav_name_router)
     dp.include_router(competition_hub_router)
     dp.include_router(roulette_refs_router)
     # Private whisper input must be evaluated before the contest text wizard.
@@ -157,6 +151,7 @@ async def main():
     dp.include_router(media_router)
     dp.include_router(owner_router)
     dp.include_router(bank_router)
+    dp.include_router(tops_router)
     dp.include_router(games_router)
     dp.include_router(ai_quiz_router)
     dp.include_router(polls_router)
@@ -169,6 +164,22 @@ async def main():
     # الموسيقى قبل الراوتر العام (core) لأن فيه معالج نصوص عام.
     dp.include_router(music_router)
     dp.include_router(core_router)
+    return dp
+
+
+async def main():
+    if not BOT_TOKEN:
+        raise RuntimeError(
+            "BOT_TOKEN فارغ أو غير متاح. اضبطه في متغيرات التشغيل أو في ملف .env بجانب main.py."
+        )
+    await init_db()
+    await init_contests_db()
+    await init_competition_db()
+    await init_auto_clean_db()
+    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(OutgoingPhotoBlurMiddleware())
+    await restore_contest_timers(bot)
+    dp = build_dispatcher()
     asyncio.create_task(giveaway_worker(bot))
     asyncio.create_task(competition_worker(bot))
     asyncio.create_task(auto_clean_worker(bot))

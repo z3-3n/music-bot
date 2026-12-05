@@ -198,6 +198,10 @@ class DispatcherRoutingTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(R, "power", new=AsyncMock(return_value=300)):
                     await self.feed("تخطي")                    # مدير
                 self.assertEqual(control.await_count, 2)
+                # الرد يوضح للقروب مين تخطى
+                self.assertIn("بواسطة", self.replies[-1])
+                self.assertIn("tg://user?id=55", self.replies[-1])
+                self.assertIn("Ctl", self.replies[-1])
         finally:
             E.STATES.pop(GROUP.id, None)
 
@@ -224,12 +228,47 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
         return CallbackQuery(id="1", from_user=User(id=user_id, is_bot=False, first_name="U"),
                              chat_instance="c", data=data, message=make_message("x", chat=chat))
 
+    async def test_skip_button_announces_who_skipped_to_the_group(self):
+        st = E.get_state(GROUP.id)
+        st.current = track("Skipped Song", requester_id=777)
+        try:
+            with patch.object(R, "power", new=AsyncMock(return_value=300)), \
+                 patch.object(E, "control", new=AsyncMock(return_value=("⏭ تم التخطي.", False))), \
+                 patch.object(E, "send", new=AsyncMock()) as send:
+                await R.music_callback(self.cq("mu:c:skip", user_id=55), bot=None)
+            R.answer.assert_awaited()
+            self.assertEqual(R.answer.await_args.args[1], "⏭ تم التخطي")
+            send.assert_awaited_once()
+            self.assertEqual(send.await_args.args[0], GROUP.id)
+            announcement = send.await_args.args[1]
+            self.assertIn("Skipped Song", announcement)
+            self.assertIn("tg://user?id=55", announcement)
+            self.assertIn("بواسطة", announcement)
+        finally:
+            E.STATES.pop(GROUP.id, None)
+
+    async def test_failed_skip_does_not_announce(self):
+        st = E.get_state(GROUP.id)
+        st.current = track("Mine", requester_id=777)
+        try:
+            with patch.object(R, "power", new=AsyncMock(return_value=100)), \
+                 patch.object(E, "control", new=AsyncMock()) as control, \
+                 patch.object(E, "send", new=AsyncMock()) as send:
+                await R.music_callback(self.cq("mu:c:skip", user_id=55), bot=None)
+            control.assert_not_awaited()
+            send.assert_not_awaited()
+            self.assertIn("🚫", R.answer.await_args.args[1])
+        finally:
+            E.STATES.pop(GROUP.id, None)
+
     async def test_favorite_button_saves_per_user(self):
         t = track("FavSong")
-        await R.music_callback(self.cq(f"mu:fv:{t.uid}"), bot=None)
-        await R.music_callback(self.cq(f"mu:fv:{t.uid}"), bot=None)
+        _status, fav = E.fav_create_list(55, "خليجي")
+        with patch.object(E, "send", new=AsyncMock()), patch.object(R, "spawn", new=lambda c: c.close()):
+            await R.music_callback(self.cq(f"mu:fs:55:{t.uid}:{fav['id']}"), bot=None)
+            await R.music_callback(self.cq(f"mu:fs:55:{t.uid}:{fav['id']}"), bot=None)
         self.assertEqual([i["title"] for i in E.fav_list(55)], ["FavSong"])
-        self.assertIn("موجودة", R.answer.await_args.args[1])
+        self.assertIn("موجودة", E.edit.await_args.args[2])
         saved = json.loads((Path(self.tmp.name) / "fav.json").read_text(encoding="utf-8"))
         self.assertIn("55", saved)
 
@@ -284,13 +323,13 @@ class EnginePureTests(unittest.TestCase):
                 E.fav_add(55, track(f"S{i}"))
             text, markup = E.fav_page(55, "U", 0)
             datas = [b.callback_data for row in markup.inline_keyboard for b in row]
-            self.assertIn("mu:fp:55:0", datas)
-            self.assertIn("mu:fl:55:1:0", datas)   # التالي
-            self.assertIn("mu:fa:55", datas)       # تشغيل الكل
+            self.assertIn("mu:fq:55:1:0", datas)     # تشغيل أغنية (قائمة 1)
+            self.assertIn("mu:fo:55:1:1:0", datas)   # التالي
+            self.assertIn("mu:fz:55:1", datas)       # تشغيل الكل
             self.assertTrue(all(len(d.encode()) <= 64 for d in datas))
             _, markup = E.fav_page(55, "U", 1, delete_mode=True)
             datas = [b.callback_data for row in markup.inline_keyboard for b in row]
-            self.assertIn("mu:fd:55:8:1", datas)
+            self.assertIn("mu:fx:55:1:8:1", datas)
 
     def test_search_page(self):
         results = [{"id": str(i), "title": f"T{i}", "duration": 61, "channel": "c", "url": "u"} for i in range(12)]
