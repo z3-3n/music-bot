@@ -770,7 +770,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         }
         route_actions = {
             "security", "moderation", "roles", "rules", "responses", "welcome",
-            "links", "ai", "fun", "points", "locks", "stats", "features", "alerts", "refresh",
+            "links", "ai", "fun", "points", "locks", "stats", "features", "alerts", "refresh", "social",
             "toggle:welcome", "toggle:antiflood", "toggle:anti_links",
             "bot_permissions", "moderation_info", "roles_list", "roles_info",
             "lock_command", "unlock_command", "locks_list", "locks_info", "edit_rules", "show_rules", "add_reply",

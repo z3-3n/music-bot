@@ -184,7 +184,8 @@ class ZinaCoreTests(unittest.TestCase):
         keyboard = settings_keyboard((1, 0, 1), owner_id=55)
         callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
         self.assertFalse(any(":toggle:" in callback for callback in callbacks))
-        self.assertEqual(len(keyboard.inline_keyboard), 8)
+        self.assertEqual(len(keyboard.inline_keyboard), 9)      # 7 أقسام + نايا + تحديث
+        self.assertIn("zina:55:social", callbacks)
 
         enabled = submenu_keyboard("welcome", (1, 1, 0), owner_id=55)
         disabled = submenu_keyboard("welcome", (0, 1, 0), owner_id=55)

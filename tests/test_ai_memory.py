@@ -182,81 +182,66 @@ class AICompanionTests(unittest.IsolatedAsyncioTestCase):
             (4,),
         )
 
-    async def test_companion_triggers_on_zina_call_or_reply_to_zeena(self):
+    async def test_companion_triggers_only_for_fixed_replies_when_calling_zina(self):
         from zina.extra import AICompanionFilter
 
         companion = AICompanionFilter()
-        called = self.message("يا زينا كيف حالك؟", 10)
-        replied = self.message(
-            "ردي علي", 10,
-            reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=9000, is_bot=True)),
-        )
-        unrelated = self.message("حديث عادي", 10)
-        self.assertTrue(await companion(called))
-        self.assertTrue(await companion(replied))
-        self.assertFalse(await companion(unrelated))
+        to_zeena = SimpleNamespace(from_user=SimpleNamespace(id=9000, is_bot=True))
+        self.assertTrue(await companion(self.message("يا زينا السلام عليكم", 10)))
+        self.assertTrue(await companion(self.message("زينا", 10)))
+        self.assertTrue(await companion(self.message("شكرا", 10, reply_to_message=to_zeena)))
+        # السوالف صارت للشخصية «نايا»: زينا ما يرد عليها بالذكاء
+        self.assertFalse(await companion(self.message("يا زينا كيف حالك؟", 10)))
+        self.assertFalse(await companion(self.message("ردي علي", 10, reply_to_message=to_zeena)))
+        self.assertFalse(await companion(self.message("حديث عادي", 10)))
 
-    async def test_one_day_memory_is_partitioned_by_group_and_user(self):
+    async def test_zina_companion_uses_fixed_replies_without_ai(self):
+        from zina import fixed_replies
         from zina.extra import ai_companion_reply
 
-        responses = [
-            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="يا حلوك، كلامك يشرح القلب."))]),
-            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="يا مرحبا، قولي لي كيف أساعدك."))]),
-            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="من صنعاء؟ يا سلام على صنعاء وأهلها."))]),
-        ]
-        create = AsyncMock(side_effect=responses)
+        fixed_replies._LAST_SENT.clear()
+        create = AsyncMock()
         fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-        first = self.message("زينا تحبيني؟", 11)
-        second = self.message("يا زينا اسمي ايش؟", 22)
-        followup = self.message("زينا من صنعاء؟", 11)
+        greeting = self.message("زينا السلام عليكم", 11)
+        name_only = self.message("يا زينا", 12)
+        chat = self.message("زينا تحبيني؟", 13)
         with (
             patch("zina.extra._ai", fake_ai),
             patch("zina.extra._ai_is_enabled", new=AsyncMock(return_value=True)),
         ):
-            await ai_companion_reply(first)
-            await ai_companion_reply(second)
-            await ai_companion_reply(followup)
+            await ai_companion_reply(greeting)
+            await ai_companion_reply(name_only)
+            await ai_companion_reply(chat)
+        create.assert_not_awaited()
+        self.assertIn("وعليكم السلام", greeting.reply.await_args.args[0])
+        self.assertIn("الاوامر", name_only.reply.await_args.args[0])
+        chat.reply.assert_not_awaited()
+        self.assertEqual(await db_module.one("SELECT COUNT(*) FROM ai_chat_messages"), (0,))
 
-        self.assertEqual(create.await_count, 3)
-        first_system = create.await_args_list[0].kwargs["messages"][0]["content"]
-        self.assertIn("مؤنثة", first_system)
-        self.assertIn("صنعانية", first_system)
-        second_messages = create.await_args_list[1].kwargs["messages"]
-        self.assertFalse(any("تحبيني" in item["content"] for item in second_messages))
-        self.assertTrue(any("اسمي ايش" in item["content"] for item in second_messages))
-        followup_messages = create.await_args_list[2].kwargs["messages"]
-        self.assertTrue(any("تحبيني" in item["content"] for item in followup_messages))
-        rows = await db_module.all_rows(
-            "SELECT chat_id,user_id,role,content FROM ai_chat_messages ORDER BY id"
-        )
-        self.assertEqual({(row[0], row[1]) for row in rows}, {(-100500, 11), (-100500, 22)})
-
-    async def test_general_group_replies_use_two_line_limit_and_separate_memory(self):
+    async def test_general_group_replies_are_fixed_and_only_at_message_start(self):
+        from zina import fixed_replies
         from zina.extra import answer_general_ai
 
-        long_answer = "هذا رد طويل باللهجة الصنعانية. " * 18
-        create = AsyncMock(return_value=SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=long_answer))]
-        ))
+        fixed_replies._LAST_SENT.clear()
+        create = AsyncMock()
         fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-        message = self.message("كيف سويت الشغل؟", 31)
+        hello = self.message("السلام عليكم يا جماعة الخير", 31)
+        morning = self.message("صباح الخير 🌞", 32)
+        middle = self.message("قلت له السلام عليكم", 33)
+        chat = self.message("كيف سويت الشغل؟", 34)
         with (
             patch("zina.extra._ai", fake_ai),
             patch("zina.extra._ai_is_enabled", new=AsyncMock(return_value=True)),
             patch("zina.extra.is_feature_enabled", new=AsyncMock(return_value=True)),
         ):
-            await answer_general_ai(message, message.text)
-
-        create.assert_awaited_once()
-        self.assertIn("سطرين كحد أقصى", create.await_args.kwargs["messages"][0]["content"])
-        reply = message.reply.await_args.args[0]
-        self.assertLessEqual(len(reply.splitlines()), 2)
-        self.assertIn("كيف سويت الشغل؟", create.await_args.kwargs["messages"][-1]["content"])
-        self.assertEqual(
-            await db_module.one("SELECT COUNT(*) FROM ai_chat_messages WHERE chat_id=-100500 AND user_id=31"),
-            (2,),
-        )
-        self.assertEqual(await db_module.one("SELECT COUNT(*) FROM ai_messages"), (0,))
+            for message in (hello, morning, middle, chat):
+                await answer_general_ai(message, message.text)
+        create.assert_not_awaited()
+        self.assertIn("وعليكم السلام", hello.reply.await_args.args[0])
+        self.assertIn("صباح", morning.reply.await_args.args[0])
+        middle.reply.assert_not_awaited()
+        chat.reply.assert_not_awaited()
+        self.assertEqual(await db_module.one("SELECT COUNT(*) FROM ai_chat_messages"), (0,))
 
     async def test_disabling_group_replies_suppresses_only_unaddressed_group_ai(self):
         from zina.extra import answer_general_ai

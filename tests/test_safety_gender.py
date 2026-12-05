@@ -89,21 +89,21 @@ class GenderDbTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await get_gender(7))
 
     async def test_ai_prompts_include_gender(self):
-        from zina.extra import ai_companion_reply
+        # زينا ما عاد يسولف بالذكاء؛ «سؤال+» باقي ويعرف جنس العضو.
+        from zina.extra import _answer_with_ai
 
         await set_gender(11, "f")
         create = AsyncMock(return_value=SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content="هلا فيك"))]))
         fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         message = SimpleNamespace(
-            text="زينا كيفك؟", chat=SimpleNamespace(id=-100500, type="supergroup"),
+            text="سؤال+ كيف أذاكر؟", chat=SimpleNamespace(id=-100500, type="supergroup"),
             from_user=SimpleNamespace(id=11, is_bot=False, full_name="Noor"),
             reply_to_message=None, bot=SimpleNamespace(id=9000), reply=AsyncMock())
         with patch("zina.extra._ai", fake_ai), patch("zina.extra._ai_is_enabled", new=AsyncMock(return_value=True)):
-            await ai_companion_reply(message)
-        system = create.await_args.kwargs["messages"][0]["content"]
-        self.assertIn("مؤنثة", system)          # شخصية زينا باقية
-        self.assertIn("خاطبها بصيغة المؤنث", system)
+            await _answer_with_ai(message, "كيف أذاكر؟")
+        contents = " ".join(item["content"] for item in create.await_args.kwargs["messages"])
+        self.assertIn("خاطبها بصيغة المؤنث", contents)
 
     async def test_gender_commands_through_dispatcher(self):
         from zina.gender import router
