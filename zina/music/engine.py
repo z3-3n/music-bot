@@ -1857,6 +1857,12 @@ async def start_music(bot: Bot) -> bool:
     ASSISTANT_USERNAME = me.username or ""
     ENABLED = True
     _WATCHDOG = asyncio.create_task(call_watchdog(), name="music-watchdog")
+    try:  # رسائل دردشة المكالمة (غير دردشة القروب) يشوفها المساعد بس
+        from zina.music import call_chat_guard
+
+        call_chat_guard.register(ASSISTANT)
+    except Exception:  # noqa: BLE001
+        log.exception("💬 حماية دردشة المكالمة ما اشتغلت")
     try:
         from zina.music import voice_guard
 

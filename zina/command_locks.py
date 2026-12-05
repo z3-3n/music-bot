@@ -23,6 +23,12 @@ _content_lock_cache_epochs = {}
 
 def invalidate_content_lock_cache(chat_id: int) -> None:
     _content_lock_cache_epochs[chat_id] = _content_lock_cache_epochs.get(chat_id, 0) + 1
+    try:  # «قفل السب» يشمل دردشة المكالمة أيضاً
+        from zina.music import call_chat_guard
+
+        call_chat_guard.invalidate(chat_id)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def invalidate_command_lock_cache(chat_id: int) -> None:

@@ -249,7 +249,7 @@ async def mute_in_call(chat_id: int, user_id: int) -> bool:
         return False
 
 
-async def punish(chat_id: int, user_id: int) -> None:
+async def punish(chat_id: int, user_id: int, where: str = "voice", deleted: bool = False) -> None:
     from zina.db import one
     from zina.protection import apply_protection_punishment
     from zina.roles import can_manage_group, has_bot_role
@@ -279,6 +279,10 @@ async def punish(chat_id: int, user_id: int) -> None:
         pass
     action = "وانطرد من القروب" if kind == "kick" else "وانكتم ساعة بالشات"
     in_call = "انكتم بالمكالمة " if muted else ""
+    if where == "chat":
+        removed = "انحذفت رسالته، " if deleted else ""
+        await E.send(chat_id, f"🔇 {E.mention(user_id, name)} سبّ في دردشة المكالمة — {removed}{in_call}{action}.")
+        return
     await E.send(chat_id, f"🔇 {E.mention(user_id, name)} سبّ في المكالمة — {in_call}{action}.")
 
 
@@ -423,6 +427,12 @@ def on_video_chat_ended(chat_id: int) -> None:
 
 def on_toggle(chat_id: int, enabled: bool) -> str:
     """يرجّع ملاحظة تنضاف لرد أمر التفعيل/التعطيل."""
+    try:
+        from zina.music import call_chat_guard
+
+        call_chat_guard.invalidate(chat_id)
+    except Exception:  # noqa: BLE001
+        pass
     if not enabled:
         ENABLED_CHATS.discard(chat_id)
         if ACTIVE:
