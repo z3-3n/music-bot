@@ -35,6 +35,13 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Gemini (2)", pool.describe())
         self.assertNotIn("g1", pool.describe())                          # المفاتيح ما تنطبع
 
+    def test_gemini_model_from_env_first_with_fallbacks(self):
+        pool = ai.build_pool(_env(GEMINI_MODEL="gemini-3.5-flash-lite"))
+        self.assertEqual(pool.routes[0][1], ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"])
+        pool = ai.build_pool(_env(SOCIAL_GEMINI_MODELS="a,b", GEMINI_MODEL="ignored"))
+        self.assertEqual(pool.routes[0][1][:2], ["a", "b"])
+        self.assertEqual(ai.build_pool(_env()).routes[0][1], ["gemini-flash-lite-latest", "gemini-flash-latest"])
+
     def test_keys_rotate_inside_a_provider(self):
         pool = ai.build_pool(_env())
         first = [p.name for p, _m in pool.candidates()][0]
@@ -89,6 +96,7 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
                 patch.dict(os.environ, {"SOCIAL_AI_DAILY_LIMIT": "3"}):
             ai._USAGE.update(day="", count=0)
             self.assertEqual(await ai.chat([]), "تمام")
+            self.assertIn("آخر رد من: groq / m2", ai.status_line())
             self.assertTrue(pool._cooled(pool.routes[0][0], "m1", ai.time.monotonic()))
             ai._USAGE["count"] = 3
             with self.assertRaises(AIUnavailable):

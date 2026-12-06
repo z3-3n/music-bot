@@ -62,7 +62,8 @@
 | `OPENROUTER_API_KEY` (و`_2` ...) | اختياري احتياطي |
 | (بدونهم) | تستخدم مفاتيح Groq الموجودة لزينا |
 | `SOCIAL_AI_ORDER` | ترتيب المزودين (الافتراضي `gemini,openrouter,groq`) |
-| `SOCIAL_GEMINI_MODELS` / `SOCIAL_OPENROUTER_MODELS` / `SOCIAL_GROQ_MODELS` | تغيير النماذج |
+| `GEMINI_MODEL` | نموذج Gemini المفضّل (وبعده `gemini-flash-lite-latest` احتياطي لو الاسم غلط) |
+| `SOCIAL_GEMINI_MODELS` / `SOCIAL_OPENROUTER_MODELS` / `SOCIAL_GROQ_MODELS` | تغيير النماذج (قائمة) |
 | `SOCIAL_AI_DAILY_LIMIT` | أقصى عدد طلبات ذكاء لنايا باليوم (400) |
 
 ## أسلوب نايا
