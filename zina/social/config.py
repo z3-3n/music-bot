@@ -119,5 +119,5 @@ def db_path() -> str:
 
 # حدود الإرسال (حماية الحساب من تقييد تلجرام)
 MAX_MESSAGES_PER_MINUTE = 20        # لكل القروبات مع بعض
-MIN_GAP_PER_CHAT_SECONDS = 3.0      # بين رسالتين بنفس القروب
+MIN_GAP_PER_CHAT_SECONDS = 1.5      # بين رسالتين بنفس القروب
 MAX_FLOOD_WAIT_SLEEP = 30           # أوامر الانتظار الأطول من كذا: نوقف الإرسال مؤقتاً بدل ما ننتظر

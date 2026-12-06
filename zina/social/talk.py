@@ -9,12 +9,14 @@
 1. «تقرأ» الرسالة: ثانيتين لأربع + وقت حسب طول الرسالة.
 2. تظهر «نايا تكتب...» وتتجدد طول ما هي تكتب.
 3. مدة الكتابة حسب طول ردها (سرعة كتابة جوال تقريباً)، والوقت اللي أخذه الذكاء ينحسب منها.
-4. لو ما أحد تكلم بعد الرسالة، أحياناً ترسل بدون اقتباس مثل الناس.
+4. دايم تقتبس رسالة الشخص اللي ترد عليه (عشان يبان لمين الكلام).
+5. لو أكثر من واحد كلمها بنفس الوقت: ترد بالترتيب، وتسرع (اثنين ← نص الوقت، ثلاثة ← الثلث).
 SOCIAL_HUMAN_DELAY=0 يلغي التأخير.
 """
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import os
 import random
@@ -39,6 +41,8 @@ _BUSY: set[tuple[int, int]] = set()
 _HOURLY: dict[int, list[float]] = {}
 _LAST_FALLBACK: dict[int, float] = {}
 _BACKGROUND: set[asyncio.Task] = set()
+_QUEUE: dict[int, list[int]] = {}          # الردود اللي تنتظر بكل قروب (بالترتيب)
+_TICKETS = itertools.count(1)
 _sleep = asyncio.sleep          # الاختبارات تبدّله
 
 # ─── التأخير البشري ───
@@ -48,7 +52,6 @@ READ_MAX = 5.5
 TYPE_CHARS_PER_SECOND = (6.0, 9.0)
 TYPE_MIN, TYPE_MAX = 1.2, 9.0
 TYPING_REFRESH = 4.5            # «يكتب...» في تلجرام تختفي بعد ~5 ثواني
-NO_QUOTE_CHANCE = 0.5
 
 
 def human_delay_enabled() -> bool:
@@ -70,16 +73,25 @@ async def _keep_typing(chat_id: int) -> None:
         await service.typing(chat_id)
 
 
-def _quote_target(chat_id: int, message, rng=random) -> int | None:
-    """نقتبس الرسالة لو فيه كلام بعدها من غيره (عشان يبان لمين الرد)، وإلا أحياناً بدون اقتباس."""
-    after = False
-    for line in context.recent(chat_id, context.MAX_MESSAGES):
-        if line.message_id == message.message_id:
-            after = True
-            continue
-        if after and not line.is_naya and line.user_id != message.from_user.id:
-            return message.message_id
-    return None if rng.random() < NO_QUOTE_CHANCE else message.message_id
+def _queue_size(chat_id: int) -> int:
+    return len(_QUEUE.get(chat_id, ()))
+
+
+def rush_factor(chat_id: int) -> float:
+    """أكثر من واحد ينتظر ردها بنفس القروب؟ تسرع: اثنين ← نص الوقت، ثلاثة ← الثلث (أقل شي 0.3)."""
+    waiting = _queue_size(chat_id)
+    return 1.0 if waiting <= 1 else max(0.3, 1.0 / waiting)
+
+
+async def _wait_turn(chat_id: int, ticket: int, max_wait: float = 20.0) -> None:
+    """ترد بالترتيب اللي وصلت فيه الرسائل (مثل الإنسان): تنتظر لين اللي قبلها ينرسل."""
+    waited = 0.0
+    while waited < max_wait:
+        queue = _QUEUE.get(chat_id) or [ticket]
+        if min(queue) >= ticket:
+            return
+        await asyncio.sleep(0.1)
+        waited += 0.1
 
 
 def _group_allowance_ok(chat_id: int, level: str, now: float) -> bool:
@@ -177,6 +189,8 @@ async def reply(message) -> bool:
     key = (chat_id, user_id)
     _BUSY.add(key)
     _LAST_USER[key] = now
+    ticket = next(_TICKETS)
+    _QUEUE.setdefault(chat_id, []).append(ticket)
     typing_task: asyncio.Task | None = None
     human = human_delay_enabled()
     try:
@@ -189,7 +203,7 @@ async def reply(message) -> bool:
             except Exception:  # noqa: BLE001
                 log.exception("🌸 حفظ الموقف فشل")
         if human:
-            await _sleep(read_delay(message.text or ""))            # «تقرأ»
+            await _sleep(read_delay(message.text or "") * rush_factor(chat_id))     # «تقرأ»
         await service.typing(chat_id)                               # «نايا تكتب...»
         typing_task = asyncio.create_task(_keep_typing(chat_id))
         started = time.monotonic()
@@ -208,13 +222,13 @@ async def reply(message) -> bool:
         if not text:
             return False
         if human:
-            left = typing_seconds(text) - (time.monotonic() - started)
+            left = typing_seconds(text) * rush_factor(chat_id) - (time.monotonic() - started)
             if left > 0:
                 await _sleep(left)                                  # «تكمل كتابة»
         if not settings.is_enabled_cached(chat_id):                 # انطفت وهي تكتب
             return False
-        reply_to = _quote_target(chat_id, message) if human else message.message_id
-        sent = await service.send(chat_id, text, reply_to=reply_to)
+        await _wait_turn(chat_id, ticket)                           # بالترتيب
+        sent = await service.send(chat_id, text, reply_to=message.message_id)   # دايم تقتبس رسالته
         if sent:
             _HOURLY.setdefault(chat_id, []).append(time.monotonic())
             try:
@@ -226,6 +240,11 @@ async def reply(message) -> bool:
         if typing_task is not None:
             typing_task.cancel()
         _BUSY.discard(key)
+        queue = _QUEUE.get(chat_id)
+        if queue and ticket in queue:
+            queue.remove(ticket)
+            if not queue:
+                _QUEUE.pop(chat_id, None)
 
 
 async def _fallback(chat_id: int, reply_to: int) -> bool:
