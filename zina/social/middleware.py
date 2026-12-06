@@ -12,7 +12,7 @@ import logging
 from aiogram import BaseMiddleware
 from aiogram.types import Message
 
-from zina.social import activity, context, service, settings
+from zina.social import activity, context, names, service, settings
 
 log = logging.getLogger("zina.social")
 
@@ -27,6 +27,7 @@ class SocialObserverMiddleware(BaseMiddleware):
                 activity.observe(event, naya_id=service.ME_ID)
                 if (event.chat.type in {"group", "supergroup"} and settings.is_enabled_cached(event.chat.id)
                         and not (event.text or "").lstrip().startswith(("/", "."))):
+                    await names.learn_from_message(event)        # «اسمي ...» ← تحفظه (قبل السياق)
                     context.add_message(event, naya_id=service.ME_ID)
         except Exception:  # noqa: BLE001
             log.debug("social observer", exc_info=True)

@@ -11,7 +11,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
-MAX_MESSAGES = 30
+MAX_MESSAGES = 40
 MAX_AGE_SECONDS = 6 * 3600
 MAX_TEXT = 220
 
@@ -44,10 +44,14 @@ def clean_text(text: str) -> str:
     return text[:MAX_TEXT] + ("…" if len(text) > MAX_TEXT else "")
 
 
+NO_NAME = "عضو بدون اسم"
+
+
 def clean_name(user) -> str:
-    name = " ".join(str(getattr(user, "first_name", "") or getattr(user, "full_name", "") or "").split())
-    name = _LINK.sub("", _MENTION.sub("", name)).strip()
-    return (name or "عضو")[:24]
+    """اسم العضو بحروف عادية (أو اللي قاله هو «اسمي ...»)، مو نسخ للزخرفة."""
+    from zina.social import names
+
+    return names.display(user) or NO_NAME
 
 
 def add(chat_id: int, user_id: int, name: str, text: str, *, reply_to_name: str = "",
@@ -94,6 +98,18 @@ def naya_recent_texts(chat_id: int, limit: int = 6) -> list[str]:
 
 def forget(chat_id: int) -> None:
     _BUFFERS.pop(chat_id, None)
+
+
+def speakers(lines: list[Line], exclude_user: int = 0, limit: int = 6) -> list[str]:
+    """أسماء الحاضرين بالسالفة (الأحدث أول) — عشان نايا تربط بينهم."""
+    out: list[str] = []
+    for line in reversed(lines):
+        if line.is_naya or line.user_id == exclude_user or line.name == NO_NAME or line.name in out:
+            continue
+        out.append(line.name)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def transcript(lines: list[Line]) -> str:

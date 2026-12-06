@@ -21,7 +21,7 @@ import random
 import time
 
 from zina.ai_pool import AIUnavailable
-from zina.social import ai, context, persona, service, settings, style
+from zina.social import ai, context, memory, persona, service, settings, style
 
 log = logging.getLogger("zina.social.talk")
 
@@ -42,11 +42,11 @@ _BACKGROUND: set[asyncio.Task] = set()
 _sleep = asyncio.sleep          # الاختبارات تبدّله
 
 # ─── التأخير البشري ───
-READ_BASE = (2.0, 4.0)          # ثواني قبل ما «تبدأ تكتب»
-READ_PER_CHAR = 0.025           # قراءة الرسالة الطويلة تاخذ وقت أكثر
-READ_MAX = 7.0
-TYPE_CHARS_PER_SECOND = (5.0, 8.0)
-TYPE_MIN, TYPE_MAX = 2.0, 11.0
+READ_BASE = (1.0, 2.5)          # ثواني قبل ما «تبدأ تكتب» (أسرع بثانية-ثانيتين من قبل)
+READ_PER_CHAR = 0.02            # قراءة الرسالة الطويلة تاخذ وقت أكثر
+READ_MAX = 5.5
+TYPE_CHARS_PER_SECOND = (6.0, 9.0)
+TYPE_MIN, TYPE_MAX = 1.2, 9.0
 TYPING_REFRESH = 4.5            # «يكتب...» في تلجرام تختفي بعد ~5 ثواني
 NO_QUOTE_CHANCE = 0.5
 
@@ -98,22 +98,73 @@ def should_reply(chat_id: int, user_id: int, level: str, now: float | None = Non
     return _group_allowance_ok(chat_id, level, now)
 
 
-async def build_messages(message, tone: str) -> list[dict]:
-    from zina.gender import gender_note
+TRANSCRIPT_LINES = 12
+HISTORY_TURNS = 12                # من ذاكرة العضو (6 تبادلات) — يكفي ويوفّر التوكنات
 
-    chat_id = message.chat.id
-    lines = [line for line in context.recent(chat_id, 16) if line.message_id != message.message_id]
-    speaker = context.clean_name(message.from_user)
+
+async def _gender_hint(user, name: str) -> str:
+    """صيغة المخاطبة بدون ما نعطي الذكاء الاسم المزخرف (عشان ما ينسخه)."""
+    from zina.gender import get_gender
+
+    try:
+        gender = await get_gender(user.id)
+    except Exception:  # noqa: BLE001
+        gender = None
+    if gender == "m":
+        return "اللي يكلمك ولد (حدد بنفسه): خاطبيه بالمذكر."
+    if gender == "f":
+        return "اللي تكلمك بنت (حددت بنفسها): خاطبيها بالمؤنث."
+    if name and name != context.NO_NAME:
+        return (f"اسمه «{name}»: لو الاسم واضح إنه ولد أو بنت خاطبيه على كذا، "
+                "وإلا استخدمي صيغة محايدة بدون ما تسألي.")
+    return "استخدمي صيغة محايدة بدون ما تسألي عن جنسه."
+
+
+async def _moods(chat_id: int) -> list[str]:
+    try:
+        rows = await memory.recent_moods(chat_id)
+    except Exception:  # noqa: BLE001
+        return []
+    now = time.time()
+    return [f"{name or context.NO_NAME} نرفزك {memory.ago(now - at)}: {reason}" for _uid, name, reason, at in rows]
+
+
+async def build_messages(message, tone: str) -> list[dict]:
+    chat_id, user = message.chat.id, message.from_user
+    speaker = context.clean_name(user)
     text = context.clean_text(message.text or "")
     try:
-        note = await gender_note(message.from_user)
+        past = await memory.history(chat_id, user.id)
     except Exception:  # noqa: BLE001
-        note = ""
-    return [
-        {"role": "system", "content": persona.system_prompt(tone)},
-        {"role": "user", "content": persona.user_prompt(context.transcript(lines), speaker, text,
-                                                       gender_note=note, tone_hint=style.TONE_HINTS.get(tone, ""))},
-    ]
+        log.exception("🌸 قراءة ذاكرة العضو فشلت")
+        past = []
+    past = past[-HISTORY_TURNS:]
+    remembered = {t for _role, t, _at in past}
+    lines = [line for line in context.recent(chat_id, TRANSCRIPT_LINES + 6)
+             if line.message_id != message.message_id and line.text not in remembered][-TRANSCRIPT_LINES:]
+    while past and past[0][0] != "user":          # المحادثة لازم تبدأ برسالة العضو (بعض المزودين يشترطون)
+        past = past[1:]
+    system = persona.system_prompt(tone, moods=await _moods(chat_id))
+    if past:
+        system += (f"\n\nالرسايل اللي قبل آخر رسالة هي سوالفك السابقة مع {speaker} "
+                   f"(أقدمها {memory.ago(time.time() - past[0][2])}) — تذكريها وكمّلي عليها.")
+    messages = [{"role": "system", "content": system}]
+    for role, past_text, _at in past:
+        messages.append({"role": "assistant" if role == "naya" else "user", "content": past_text})
+    messages.append({"role": "user", "content": persona.user_prompt(
+        context.transcript(lines), speaker, text,
+        gender_note=await _gender_hint(user, speaker),
+        tone_hint=style.TONE_HINTS.get(tone, ""),
+        present=context.speakers(lines, exclude_user=user.id),
+        length_hint=style.length_hint(text) if tone in {"normal", "joke", "warm"} else "",
+    )})
+    return messages
+
+
+MOOD_REASONS = {
+    "rude": "غلط عليها وكلمها بكلام جارح",
+    "firm": "كثّر الغزل وما احترم حدوده",
+}
 
 
 async def reply(message) -> bool:
@@ -130,6 +181,13 @@ async def reply(message) -> bool:
     human = human_delay_enabled()
     try:
         tone = style.detect_tone(chat_id, user_id, message.text or "")
+        speaker = context.clean_name(message.from_user)
+        if tone in MOOD_REASONS:
+            try:
+                await memory.record_mood(chat_id, user_id, speaker if speaker != context.NO_NAME else "",
+                                         MOOD_REASONS[tone])
+            except Exception:  # noqa: BLE001
+                log.exception("🌸 حفظ الموقف فشل")
         if human:
             await _sleep(read_delay(message.text or ""))            # «تقرأ»
         await service.typing(chat_id)                               # «نايا تكتب...»
@@ -143,7 +201,10 @@ async def reply(message) -> bool:
         except Exception:  # noqa: BLE001
             log.exception("🌸 خطأ بذكاء نايا")
             return await _fallback(chat_id, message.message_id)
-        text = style.clean_reply(raw, tone=tone, previous=context.naya_recent_texts(chat_id))
+        raw_name = getattr(message.from_user, "first_name", "") or ""
+        plain = speaker if speaker != context.NO_NAME else ""
+        text = style.clean_reply(raw, tone=tone, previous=context.naya_recent_texts(chat_id),
+                                 names=[raw_name, plain], plain=plain)
         if not text:
             return False
         if human:
@@ -156,6 +217,10 @@ async def reply(message) -> bool:
         sent = await service.send(chat_id, text, reply_to=reply_to)
         if sent:
             _HOURLY.setdefault(chat_id, []).append(time.monotonic())
+            try:
+                await memory.add_exchange(chat_id, user_id, message.text or "", text)
+            except Exception:  # noqa: BLE001
+                log.exception("🌸 حفظ ذاكرة المحادثة فشل")
         return bool(sent)
     finally:
         if typing_task is not None:

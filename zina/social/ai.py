@@ -25,6 +25,7 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_GEMINI_MODELS = "gemini-flash-lite-latest,gemini-flash-latest"
 DEFAULT_OPENROUTER_MODELS = "openrouter/free"
+DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b"
 DEFAULT_ORDER = "gemini,openrouter,groq"
 DEFAULT_DAILY_LIMIT = 400
 
@@ -93,10 +94,8 @@ def build_pool(env=None) -> SocialPool:
         ),
         "groq": (
             groq_keys(env), GROQ_BASE_URL,
-            _split(env.get("SOCIAL_GROQ_MODELS")) or _unique([
-                (env.get("AI_MODEL") or "openai/gpt-oss-20b").strip(),
-                *_split(env.get("AI_FALLBACK_MODELS", "openai/gpt-oss-120b")),
-            ]),
+            # الأكبر أول: عربيته ولهجته أحسن بكثير من 20b
+            _split(env.get("SOCIAL_GROQ_MODELS", DEFAULT_GROQ_MODELS)),
         ),
     }
     routes: list[tuple[Provider, list[str]]] = []

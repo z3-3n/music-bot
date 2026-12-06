@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from zina.social import activity, db, service, settings
+from zina.social import activity, db, memory, names, service, settings
 from zina.social.commands import SOCIAL_COMMANDS, router
 from zina.social.middleware import SocialObserverMiddleware
 
@@ -21,7 +21,9 @@ async def start_social(bot) -> bool:
     try:
         await db.init()
         await settings.load()
+        await names.load()
         _TASKS.append(asyncio.create_task(activity.worker(), name="social-activity"))
+        _TASKS.append(asyncio.create_task(_prune_worker(), name="social-prune"))
     except Exception:  # noqa: BLE001
         log.exception("🌸 قاعدة بيانات نايا ما اشتغلت")
         return False
@@ -33,6 +35,16 @@ async def start_social(bot) -> bool:
             except Exception as exc:  # noqa: BLE001
                 log.info("🌸 نايا ما قدرت تتأكد من قروب %s: %s", chat_id, exc)
     return ok
+
+
+async def _prune_worker() -> None:
+    """كل 6 ساعات: نمسح الذاكرة اللي عدّى عليها أسبوع."""
+    while True:
+        try:
+            await memory.prune()
+        except Exception:  # noqa: BLE001
+            log.exception("🌸 تنظيف ذاكرة نايا فشل")
+        await asyncio.sleep(6 * 3600)
 
 
 async def stop_social() -> None:

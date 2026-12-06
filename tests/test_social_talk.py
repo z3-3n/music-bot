@@ -78,7 +78,7 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[-1][1]["reasoning_effort"], "low")
 
     async def test_daily_budget_and_empty_reply_retry(self):
-        pool = ai.build_pool({"GROQ_API_KEY": "q1", "AI_MODEL": "m1", "AI_FALLBACK_MODELS": "m2"})
+        pool = ai.build_pool({"GROQ_API_KEY": "q1", "SOCIAL_GROQ_MODELS": "m1,m2"})
         replies = iter([
             SimpleNamespace(provider="groq#1", model="m1",
                             choices=[SimpleNamespace(message=SimpleNamespace(content=""))]),
@@ -171,8 +171,8 @@ class PersonaTests(unittest.TestCase):
         self.assertLess(len(prompt), 2500)                                  # نوفّر التوكنات
         user = persona.user_prompt("علي: هلا", "سارة", "نايا كيفك", gender_note="خاطبها بالمؤنث",
                                    tone_hint="جاريه")
-        self.assertIn("آخر السوالف بالقروب:\nعلي: هلا", user)
-        self.assertIn("رسالة سارة لك الحين: «نايا كيفك»", user)
+        self.assertIn("آخر الكلام بالقروب دحين:\nعلي: هلا", user)
+        self.assertIn("رسالة سارة لك دحين: «نايا كيفك»", user)
 
 
 def _msg(text, user_id=MEMBER, message_id=9):
@@ -217,8 +217,8 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
         self.send.assert_awaited_once_with(CHAT, "أنا أحب القهوة ☕", reply_to=9)
         prompt = chat.await_args.args[0]
         self.assertEqual(prompt[0]["role"], "system")
-        self.assertIn("سارة: مين يحب القهوة؟", prompt[1]["content"])
-        self.assertIn("«نايا وانتي؟»", prompt[1]["content"])
+        self.assertIn("سارة: مين يحب القهوة؟", prompt[-1]["content"])
+        self.assertIn("«نايا وانتي؟»", prompt[-1]["content"])
         service.typing.assert_awaited_with(CHAT)
 
     async def test_human_delay_reads_then_types_by_reply_length(self):
@@ -228,8 +228,8 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
             await talk.reply(_msg("نايا " + "ك" * 35))
         waits = [c.args[0] for c in talk._sleep.await_args_list]
         self.assertEqual(len(waits), 2)
-        self.assertAlmostEqual(waits[0], 2.0 + 40 * talk.READ_PER_CHAR, places=1)     # قراءة
-        self.assertAlmostEqual(waits[1], 60 / 5.0, delta=1.5)                          # كتابة ~ الطول
+        self.assertAlmostEqual(waits[0], talk.READ_BASE[0] + 40 * talk.READ_PER_CHAR, places=1)   # قراءة
+        self.assertAlmostEqual(waits[1], min(talk.TYPE_MAX, 60 / talk.TYPE_CHARS_PER_SECOND[0]), delta=1.5)
         self.assertLessEqual(waits[1], talk.TYPE_MAX)
         service.typing.assert_awaited()
 
@@ -300,7 +300,7 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
             for i, text in enumerate(("نايا احبك", "نايا يا قمر", "نايا تتزوجيني")):
                 talk._LAST_USER.clear()
                 await talk.reply(_msg(text, message_id=i))
-        self.assertIn("بحزم", chat.await_args.args[0][1]["content"])
+        self.assertIn("بحزم", chat.await_args.args[0][-1]["content"])
         self.assertEqual(self.send.await_args.args[1], "خلك في حدود الأدب 😒")
 
     async def test_repeated_reply_is_not_sent(self):
