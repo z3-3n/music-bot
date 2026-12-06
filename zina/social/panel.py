@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from zina.social import ai, config, control, service, settings
+from zina.social import ai, config, control, initiative, service, settings
 
 DENIED = "لوحة {name} لصاحب القروب والأساسي وما فوق."
 
@@ -20,7 +20,7 @@ def main_button(owner_id: int) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=f"🌸 {config.name()} — زينا الاجتماعية", callback_data=_cb(owner_id, "social"))
 
 
-def panel_text(group: settings.GroupSettings) -> str:
+def panel_text(group: settings.GroupSettings, extra: str = "") -> str:
     name = config.name()
     state = "✅ مفعّلة" if group.enabled else "❌ معطّلة"
     return (
@@ -29,10 +29,12 @@ def panel_text(group: settings.GroupSettings) -> str:
         f"• الحالة بهذا القروب: {state}\n"
         f"• حساب {name}: {service.status_line()}\n"
         f"• ذكاؤها: {ai.status_line()}\n"
-        f"• مستوى النشاط: {group.level_label}\n\n"
+        f"• مستوى النشاط: {group.level_label}\n"
+        + (f"{extra}\n" if extra else "")
+        + "\n"
         f"للكلام معها: ابدأ رسالتك بـ «{name}» أو رد على رسالتها.\n"
-        "<i>قريباً: تفتح مواضيع لحالها، نبض القروب، مع أو ضد، فريق ضد فريق، من معنا؟، خمن المشهور، "
-        "ملك الضحك، النجوم، التقارير، والذاكرة الدائمة.</i>"
+        "<i>قريباً: نبض القروب، مع أو ضد، فريق ضد فريق، من معنا؟، خمن المشهور، "
+        "ملك الضحك، النجوم، التقارير، وملخص القروب الطويل.</i>"
     )
 
 
@@ -50,22 +52,33 @@ def panel_markup(group: settings.GroupSettings, owner_id: int) -> InlineKeyboard
         )
         for key, label in config.ACTIVITY_LEVELS.items()
     ]
+    initiatives = (
+        InlineKeyboardButton(text="✅ تفتح سوالف لحالها · اضغط للإيقاف", callback_data=_cb(owner_id, "social:init:off"))
+        if group.initiatives else
+        InlineKeyboardButton(text="❌ تفتح سوالف لحالها · اضغط للتشغيل", callback_data=_cb(owner_id, "social:init:on"))
+    )
     return InlineKeyboardMarkup(inline_keyboard=[
         [toggle],
         [InlineKeyboardButton(text="📶 مستوى النشاط:", callback_data=_cb(owner_id, "social:level_info"))],
         levels,
+        [initiatives],
         [InlineKeyboardButton(text="🔄 تحديث الحالة", callback_data=_cb(owner_id, "social"))],
         [InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data=_cb(owner_id, "refresh"))],
     ])
 
 
-LEVEL_INFO = ("هادئ: مبادرات قليلة جداً · متوسط: مناسب لأغلب القروبات · نشيط: تفتح مواضيع أكثر "
-              "(وتبقى تسكت لما الأعضاء يسولفون مع بعض).")
+LEVEL_INFO = ("لما يهدأ القروب تفتح سالفة: هادئ 3 باليوم (بعد ساعة هدوء) · متوسط 6 (بعد 40 دقيقة) · "
+              "نشيط 10 (بعد 25 دقيقة). بس بأوقات نشاط القروب، وتسكت لما الأعضاء يسولفون مع بعض، "
+              "ولو ما أحد رد عليها تتراجع.")
 
 
 async def show(message, chat_id: int, owner_id: int, *, edit: bool) -> None:
     group = await settings.get(chat_id)
-    text, markup = panel_text(group), panel_markup(group, owner_id)
+    try:
+        extra = await initiative.status_line(chat_id, group)
+    except Exception:  # noqa: BLE001
+        extra = ""
+    text, markup = panel_text(group, extra), panel_markup(group, owner_id)
     if edit:
         await message.edit_text(text, reply_markup=markup)
     else:
@@ -91,6 +104,10 @@ async def handle_panel(query, action: str) -> None:
             return
         await settings.set_level(chat_id, level, owner_id)
         note = f"تم: مستوى النشاط {config.ACTIVITY_LEVELS[level]}"
+    elif action in ("social:init:on", "social:init:off"):
+        on = action.endswith(":on")
+        await settings.set_initiatives(chat_id, on, owner_id)
+        note = "تم: بتفتح سوالف لحالها لما يهدأ القروب" if on else "تم: ما بتفتح سوالف لحالها (بس ترد لما أحد يكلمها)"
     elif action == "social:level_info":
         await query.answer(LEVEL_INFO, show_alert=True)
         return

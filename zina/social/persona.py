@@ -105,3 +105,23 @@ def user_prompt(transcript: str, speaker: str, text: str, *, gender_note: str = 
             parts.append(hint)
     parts.append("اكتبي ردك.")
     return "\n\n".join(parts)
+
+
+def initiative_prompt(idea: str, *, transcript: str = "", present: list[str] | None = None,
+                      quiet_for: str = "", part_of_day: str = "") -> str:
+    """تفتح سالفة لحالها لما يهدأ القروب (مش رد على أحد)."""
+    parts = []
+    if transcript:
+        parts.append(f"آخر الكلام اللي كان بالقروب:\n{transcript}")
+    state = f"القروب هادي{(' من ' + quiet_for) if quiet_for else ''}"
+    parts.append(f"{state}، والوقت دحين {part_of_day or 'عادي'}. محد كلمك، أنتِ اللي با تفتحي سالفة تحيي القروب.")
+    parts.append(f"فكرة السالفة (اكتبيها بكلامك أنتِ، مش نسخ): {idea}")
+    if present:
+        parts.append("كانوا موجودين قبل شوية: " + "، ".join(present)
+                     + " — لو يناسب اسألي واحد منهم بالاسم (مش في أول الكلام)، أو خليها للكل.")
+    parts.append(
+        "اكتبي رسالة وحدة قصيرة (جملة أو جملتين): سؤال مفتوح أو موقف يخلي الأعضاء يردوا ويتناقشوا مع بعض. "
+        "لو آخر كلام القروب كان عن موضوع، تقدري تكمّلي عليه بدل الفكرة. "
+        "بدون «يا جماعة القروب نايم» ولا تحية رسمية ولا تعريف بنفسك ولا قوائم."
+    )
+    return "\n\n".join(parts)
