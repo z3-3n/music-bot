@@ -13,7 +13,7 @@ from aiogram import Router
 from aiogram.filters import BaseFilter
 from aiogram.types import Message
 
-from zina.social import addressing, ai, config, context, control, memory, panel, service, settings, talk
+from zina.social import addressing, ai, config, context, control, initiative, memory, panel, service, settings, talk
 
 router = Router(name="zeena_social")
 
@@ -81,10 +81,16 @@ async def forget_command(message: Message):
 async def status_command(message: Message):
     group = await settings.get(message.chat.id)
     name = config.name()
+    extra = ""
+    if group.enabled:
+        try:
+            extra = "\n" + html.escape(await initiative.status_line(message.chat.id, group)).replace("• ", "")
+        except Exception:  # noqa: BLE001
+            extra = ""
     await message.reply(
         f"🌸 {name}: {'✅ مفعّلة' if group.enabled else '❌ معطّلة'} بهذا القروب\n"
         f"حسابها: {html.escape(service.status_line())}\n"
-        f"ذكاؤها: {html.escape(ai.status_line())}"
+        f"ذكاؤها: {html.escape(ai.status_line())}{extra}"
     )
 
 

@@ -15,6 +15,7 @@ class GroupSettings:
     chat_id: int
     enabled: bool = False
     activity_level: str = config.DEFAULT_LEVEL
+    initiatives: bool = True            # تفتح سوالف لحالها لما يهدأ القروب
 
     @property
     def level_label(self) -> str:
@@ -38,11 +39,18 @@ def is_enabled_cached(chat_id: int) -> bool:
 
 
 async def get(chat_id: int) -> GroupSettings:
-    row = await db.one("SELECT enabled, activity_level FROM social_groups WHERE chat_id=?", (chat_id,))
+    row = await db.one("SELECT enabled, activity_level, initiatives FROM social_groups WHERE chat_id=?", (chat_id,))
     if not row:
         return GroupSettings(chat_id)
     level = row[1] if row[1] in config.ACTIVITY_LEVELS else config.DEFAULT_LEVEL
-    return GroupSettings(chat_id, bool(row[0]), level)
+    return GroupSettings(chat_id, bool(row[0]), level, bool(row[2]))
+
+
+async def enabled_groups() -> list[GroupSettings]:
+    """كل القروبات المفعّل فيها نايا بإعداداتها (استعلام واحد — للمراقب الدوري)."""
+    rows = await db.all_rows("SELECT chat_id, activity_level, initiatives FROM social_groups WHERE enabled=1")
+    return [GroupSettings(int(r[0]), True, r[1] if r[1] in config.ACTIVITY_LEVELS else config.DEFAULT_LEVEL,
+                          bool(r[2])) for r in rows]
 
 
 async def _audit(chat_id: int, actor: int | None, action: str) -> None:
@@ -70,3 +78,13 @@ async def set_level(chat_id: int, level: str, actor: int | None) -> None:
         (chat_id, level, actor),
     )
     await _audit(chat_id, actor, f"level:{level}")
+
+
+async def set_initiatives(chat_id: int, on: bool, actor: int | None) -> None:
+    await db.execute(
+        "INSERT INTO social_groups(chat_id, initiatives, updated_by) VALUES(?,?,?) "
+        "ON CONFLICT(chat_id) DO UPDATE SET initiatives=excluded.initiatives, "
+        "updated_by=excluded.updated_by, updated_at=strftime('%s','now')",
+        (chat_id, int(on), actor),
+    )
+    await _audit(chat_id, actor, f"initiatives:{int(on)}")

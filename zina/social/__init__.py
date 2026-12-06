@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
-from zina.social import activity, db, memory, names, service, settings
+from zina.social import activity, db, initiative, memory, names, service, settings
 from zina.social.commands import SOCIAL_COMMANDS, router
 from zina.social.middleware import SocialObserverMiddleware
 
@@ -22,8 +23,10 @@ async def start_social(bot) -> bool:
         await db.init()
         await settings.load()
         await names.load()
+        activity.STARTED["at"] = time.time()       # ما تفتح سالفة أول ما تشتغل (ما نعرف آخر رسالة قبل التشغيل)
         _TASKS.append(asyncio.create_task(activity.worker(), name="social-activity"))
         _TASKS.append(asyncio.create_task(_prune_worker(), name="social-prune"))
+        _TASKS.append(asyncio.create_task(initiative.worker(), name="social-initiative"))
     except Exception:  # noqa: BLE001
         log.exception("🌸 قاعدة بيانات نايا ما اشتغلت")
         return False
@@ -38,10 +41,12 @@ async def start_social(bot) -> bool:
 
 
 async def _prune_worker() -> None:
-    """كل 6 ساعات: نمسح الذاكرة اللي عدّى عليها أسبوع."""
+    """كل 6 ساعات: نمسح الذاكرة اللي عدّى عليها أسبوع، وسجل السوالف اللي عدّى عليه 30 يوم."""
     while True:
         try:
             await memory.prune()
+            await db.execute("DELETE FROM social_initiatives WHERE at < strftime('%s','now') - ?",
+                             (initiative.TOPIC_REPEAT_DAYS * 86400,))
         except Exception:  # noqa: BLE001
             log.exception("🌸 تنظيف ذاكرة نايا فشل")
         await asyncio.sleep(6 * 3600)

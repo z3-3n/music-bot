@@ -64,7 +64,30 @@ CREATE TABLE IF NOT EXISTS social_mood(
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_social_mood_chat ON social_mood(chat_id, at);
+-- السوالف اللي فتحتها نايا لحالها (عشان ما تكرر، وتعرف وش ينجح بكل قروب) — 30 يوم
+CREATE TABLE IF NOT EXISTS social_initiatives(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL,
+  topic TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '',
+  message_id INTEGER,
+  answered INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_social_initiatives_chat ON social_initiatives(chat_id, at);
 """
+
+# أعمدة جديدة لجداول موجودة (إضافة بس — ما نغير ولا نحذف شي)
+COLUMNS = (
+    ("social_groups", "initiatives", "INTEGER NOT NULL DEFAULT 1"),
+)
+
+
+async def _add_columns(conn) -> None:
+    for table, column, kind in COLUMNS:
+        cur = await conn.execute(f"PRAGMA table_info({table})")
+        if column not in {row[1] for row in await cur.fetchall()}:
+            await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 _READY: set[str] = set()
 _INIT_LOCK = asyncio.Lock()
@@ -79,6 +102,7 @@ async def connect():
                 async with aiosqlite.connect(path, timeout=5) as conn:
                     await conn.execute("PRAGMA journal_mode=WAL")
                     await conn.executescript(SCHEMA)
+                    await _add_columns(conn)
                     await conn.commit()
                 _READY.add(path)
     async with aiosqlite.connect(path, timeout=5) as conn:
