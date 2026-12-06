@@ -3,6 +3,8 @@
 cookies.txt
 *.session
 *.session-journal
+# جلسة نايا (لو انرفعت كملف بدل .env)
+naya_session.txt
 sessions/
 
 # بيانات التشغيل

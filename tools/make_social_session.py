@@ -12,6 +12,7 @@
 """
 import asyncio
 import getpass
+import os
 
 from pyrogram import Client, errors
 
@@ -101,8 +102,30 @@ async def main() -> None:
             pass
 
     print(f"\n✅ تم تسجيل الدخول باسم: {me.first_name}" + (f" (@{me.username})" if me.username else ""))
-    print("\nانسخ السطر اللي تحت كامل (من أول SOCIAL لآخر حرف) وحطه سطر جديد في ملف .env:\n")
+    saved = save_file(session)
+    if saved:
+        print("\n📁 الطريقة الأسهل (بدون نسخ): انحفظت الجلسة في الملف:")
+        print(f"   {saved}")
+        print("   ارفعه للسيرفر من Files ← Upload (جنب main.py) وسوّ Restart.")
+        print("   وبعدها احذف الملف من جوالك.")
+    print("\n✍️ أو انسخ السطر اللي تحت كامل وحطه في ملف .env (سطر واحد):\n")
     print(f"SOCIAL_SESSION_STRING={session}\n")
+    print(f"للتأكد: طول الجلسة {len(session)} حرف، وتبدأ بـ «{session[:6]}» وتخلص بـ «{session[-6:]}».")
+
+
+def save_file(session: str) -> str:
+    """يحفظ الجلسة في naya_session.txt (مجلد التنزيلات لو موجود)."""
+    for folder in ("/storage/emulated/0/Download", "/sdcard/Download", os.path.expanduser("~/Downloads"), "."):
+        if not os.path.isdir(folder):
+            continue
+        path = os.path.abspath(os.path.join(folder, "naya_session.txt"))
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(f"SOCIAL_SESSION_STRING={session}\n")
+            return path
+        except OSError:
+            continue
+    return ""
 
 
 if __name__ == "__main__":

@@ -61,6 +61,8 @@ def _reason_from_error(text: str) -> str:
         return "جلسة نايا (SOCIAL_SESSION_STRING) انتهت أو انحذفت — استخرج واحدة جديدة."
     if "API_ID" in text:
         return "API_ID أو API_HASH غلط."
+    if "unpack requires" in text or "Incorrect padding" in text:
+        return "الجلسة (SOCIAL_SESSION_STRING) منسوخة غلط — انسخها كاملة مرة ثانية على سطر واحد."
     return f"تعذّر تشغيل حساب نايا: {text[:150]}"
 
 
@@ -79,7 +81,12 @@ async def start(bot) -> bool:
         REASON = "ناقص في ملف .env: " + "، ".join(missing)
         log.info("🌸 نايا متوقفة: ناقص %s", ", ".join(missing))
         return False
-    if config.session_string() == (os.getenv("SESSION_STRING") or "").strip():
+    problem = config.session_problem(config.session_string())
+    if problem:
+        REASON = problem
+        log.error("🌸 نايا متوقفة: %s", problem)
+        return False
+    if config.session_string() == config.clean_session(os.getenv("SESSION_STRING")):
         # ما نفتح الجلسة أصلاً: فتح نفس الجلسة مرتين ممكن يطفّي حساب المساعد.
         REASON = ASSISTANT_REASON
         log.error("🌸 نايا متوقفة: SOCIAL_SESSION_STRING نفس SESSION_STRING حق المساعد")
