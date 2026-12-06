@@ -10,7 +10,8 @@ from aiogram import Bot, Dispatcher, Router
 from aiogram.types import Chat, Message, Update, User
 
 import zina.db as zina_db
-from zina.social import activity, addressing, commands, config, control, middleware, panel, service, settings
+from zina.social import (activity, addressing, commands, config, context, control, middleware, panel, service,
+                         settings, style, talk)
 from zina.social import db as sdb
 
 CHAT = -100777
@@ -35,7 +36,9 @@ class SocialBase(unittest.IsolatedAsyncioTestCase):
         settings._LOADED["done"] = False
         activity._COUNTS.clear()
         activity._SPEAKERS.clear()
-        commands._LAST_REPLY.clear()
+        for store in (talk._LAST_USER, talk._HOURLY, talk._LAST_FALLBACK, style._FLIRT_LOG, context._BUFFERS):
+            store.clear()
+        talk._BUSY.clear()
         service._SENT_TIMES.clear()
         service._LAST_IN_CHAT.clear()
         service.PAUSED_UNTIL = 0.0
@@ -245,14 +248,12 @@ class RouterTests(SocialBase):
         self.assertIn("SOCIAL_SESSION_STRING", self.replies[-1])
         self.assertTrue(settings.is_enabled_cached(CHAT))
 
-    async def test_addressed_message_gets_a_reply_from_naya_once_a_minute(self):
+    async def test_addressed_message_goes_to_naya_ai_in_background(self):
         await settings.set_enabled(CHAT, True, OWNER)
-        with patch.object(service, "send", new=AsyncMock(return_value=1)) as send:
+        with patch.object(talk, "spawn_reply") as spawn:
             await self.feed(_tg_message("نايا كيفك", MEMBER))
-            await self.feed(_tg_message("نايا ردي", MEMBER))
-        send.assert_awaited_once()
-        self.assertEqual(send.await_args.args[0], CHAT)
-        self.assertEqual(send.await_args.kwargs["reply_to"], 9)
+            await self.feed(_tg_message("ههههه صح", MEMBER, reply_to=NAYA))
+        self.assertEqual([c.args[0].text for c in spawn.call_args_list], ["نايا كيفك", "ههههه صح"])
         self.assertEqual(self.reached, [])
 
     def test_social_commands_are_known_and_do_not_clash(self):

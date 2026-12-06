@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from zina.social import config, control, service, settings
+from zina.social import ai, config, control, service, settings
 
 DENIED = "لوحة {name} لصاحب القروب والأساسي وما فوق."
 
@@ -28,10 +28,11 @@ def panel_text(group: settings.GroupSettings) -> str:
         "شخصية ذكاء اصطناعي تحيي القروب بالسوالف والفعاليات، وتخلي الأعضاء يسولفون مع بعض.\n\n"
         f"• الحالة بهذا القروب: {state}\n"
         f"• حساب {name}: {service.status_line()}\n"
+        f"• ذكاؤها: {ai.status_line()}\n"
         f"• مستوى النشاط: {group.level_label}\n\n"
         f"للكلام معها: ابدأ رسالتك بـ «{name}» أو رد على رسالتها.\n"
-        "<i>قريباً: نبض القروب، سوالف، مع أو ضد، فريق ضد فريق، من معنا؟، خمن المشهور، ملك الضحك، "
-        "النجوم، التقارير، والذاكرة.</i>"
+        "<i>قريباً: تفتح مواضيع لحالها، نبض القروب، مع أو ضد، فريق ضد فريق، من معنا؟، خمن المشهور، "
+        "ملك الضحك، النجوم، التقارير، والذاكرة الدائمة.</i>"
     )
 
 
