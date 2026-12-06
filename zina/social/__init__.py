@@ -42,12 +42,12 @@ async def start_social(bot) -> bool:
 
 
 async def _prune_worker() -> None:
-    """كل 6 ساعات: نمسح الذاكرة اللي عدّى عليها أسبوع، وسجل السوالف اللي عدّى عليه 30 يوم."""
+    """كل 6 ساعات: نمسح الذاكرة اللي عدّى عليها أسبوع، وسجل السوالف اللي عدّى عليه أسبوعين."""
     while True:
         try:
             await memory.prune()
             await db.execute("DELETE FROM social_initiatives WHERE at < strftime('%s','now') - ?",
-                             (initiative.TOPIC_REPEAT_DAYS * 86400,))
+                             (initiative.KEEP_DAYS * 86400,))
         except Exception:  # noqa: BLE001
             log.exception("🌸 تنظيف ذاكرة نايا فشل")
         await asyncio.sleep(6 * 3600)

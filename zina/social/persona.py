@@ -112,7 +112,7 @@ def user_prompt(transcript: str, speaker: str, text: str, *, gender_note: str = 
 
 
 def initiative_prompt(idea: str, *, transcript: str = "", present: list[str] | None = None,
-                      quiet_for: str = "", part_of_day: str = "") -> str:
+                      quiet_for: str = "", part_of_day: str = "", ignored: int = 0) -> str:
     """تفتح سالفة لحالها لما يهدأ القروب (مش رد على أحد)."""
     parts = []
     if transcript:
@@ -120,6 +120,10 @@ def initiative_prompt(idea: str, *, transcript: str = "", present: list[str] | N
     state = f"القروب هادي{(' من ' + quiet_for) if quiet_for else ''}"
     parts.append(f"{state}، والوقت دحين {part_of_day or 'عادي'}. محد كلمك، أنتِ اللي با تفتحي سالفة تحيي القروب.")
     parts.append(f"فكرة السالفة (اكتبيها بكلامك أنتِ، مش نسخ): {idea}")
+    if ignored:
+        parts.append("آخر سالفة فتحتيها ما أحد رد عليها والقروب لسا نايم: جربي أسلوب مختلف تماماً عن رسايلك "
+                     "اللي فوق — أطرف، أو تحدي صغير، أو سؤال سهل يتجاوبوا عليه بكلمة، أو نادي واحد من اللي كانوا "
+                     "موجودين. بدون ما تشتكي إن ما أحد رد ولا تعاتبيهم.")
     if present:
         parts.append("كانوا موجودين قبل شوية: " + "، ".join(present)
                      + " — لو يناسب اسألي واحد منهم بالاسم (مش في أول الكلام)، أو خليها للكل.")

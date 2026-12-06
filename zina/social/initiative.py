@@ -1,18 +1,16 @@
-"""نايا تفتح سالفة لحالها لما يهدأ القروب — وتعرف متى تسكت.
+"""نايا تشغّل القروبات النايمة: لو سكت القروب 5 لين 10 دقايق، تفتح سالفة.
 
-ما نستدعي الذكاء إلا لما كل الشروط تنطبق (فحوصات بالذاكرة كل دقيقة، رخيصة جداً):
-1. نايا مفعّلة بالقروب، و«تفتح سوالف لحالها» ✅، وحسابها شغال.
-2. الوقت من أوقات نشاط القروب (تتعلمها من أرقام النشاط؛ ما تصحّي قروب نايم الفجر).
-3. القروب هادي: ما أحد كتب من فترة (حسب مستوى النشاط). لو الأعضاء يسولفون مع بعض ← تسكت.
-4. لو آخر رسالة بالقروب لها وقريبة ← تسكت (ما تكلم نفسها).
-5. فاصل بين كل سالفة والثانية (45 دقيقة لساعتين ونص حسب المستوى)، وحد يومي: هادئ 3 · متوسط 6 · نشيط 10.
-6. لو فتحت سالفة وما أحد كتب بعدها ← تتراجع: الفاصل يتضاعف، وبعد سالفتين ورا بعض بدون ما أحد
-   يكتب شي تسكت تماماً لين أحد يتكلم.
-7. ما تستهلك ذكاء الردود: لازم يكون باقي ربع الحد اليومي على الأقل.
-8. حتى لو كل شي جاهز، ما تبادر بنفس الدقيقة دايماً (عشوائية خفيفة عشان ما تبان آلية).
+فكرتها الأساسية إحياء القروبات الميتة، فما تتوقف ولا تنتظر:
+- سكت القروب (لا أعضاء ولا هي) ← بعد 5–10 دقايق بالكثير تفتح سالفة
+  (نشيط 5–7 · متوسط 6–9 · هادئ 8–10 دقايق، عشوائي داخلها عشان ما تبان آلية).
+- فتحت سالفة وما أحد رد ← تكرر بعد نفس المدة بسالفة ثانية وأسلوب مختلف. ما فيه تراجع ولا توقف.
+- طول اليوم، بدون أوقات محددة.
+- لو الأعضاء يسولفون ← ما تقاطعهم (القروب أصلاً صاحي). ولو أحد كتب وهي «تكتب...» تلغي.
+- تتشغل مع تفعيل نايا من زينا (ما لها زر مستقل). SOCIAL_INITIATIVES=0 بـ .env إيقاف طوارئ بس.
+- الشي الوحيد اللي يوقفها مؤقتاً: حد الذكاء اليومي (ربعه محجوز لردودها على الناس)، أو حسابها مو شغال.
 
 المواضيع: أفكار من data/topics.json (مش نصوص جاهزة) — الذكاء يكتب الافتتاحية بلهجتها حسب سياق القروب.
-ما تكرر موضوع بنفس القروب 30 يوم، ولا نفس النوع مرتين ورا بعض، وتميل للأنواع اللي تفاعل معها القروب.
+تتنوع: ما تعيد موضوع إلا بعد ما تمر على الباقي، ولا نفس النوع مرتين ورا بعض.
 """
 from __future__ import annotations
 
@@ -32,34 +30,24 @@ log = logging.getLogger("zina.social.initiative")
 
 TOPICS_PATH = Path(__file__).resolve().parent / "data" / "topics.json"
 
-
-@dataclass(frozen=True)
-class Rule:
-    idle: int                       # ثواني هدوء قبل ما تفتح سالفة
-    cooldown: tuple[int, int]       # الفاصل بين سالفتين (عشوائي بينهم)
-    daily: int                      # الحد اليومي
-
-
-RULES = {
-    "quiet": Rule(idle=60 * 60, cooldown=(90 * 60, 150 * 60), daily=3),
-    "medium": Rule(idle=40 * 60, cooldown=(60 * 60, 90 * 60), daily=6),
-    "active": Rule(idle=25 * 60, cooldown=(45 * 60, 60 * 60), daily=10),
+# كم ثانية سكوت قبل ما تحكي (عشوائي بين الرقمين) — بالكثير 10 دقايق
+SILENCE = {
+    "active": (5 * 60, 7 * 60),
+    "medium": (6 * 60, 9 * 60),
+    "quiet": (8 * 60, 10 * 60),
 }
-CHECK_SECONDS = 60
-GO_CHANCE = 0.5                     # كل دقيقة جاهزة: نص فرصة (ما تبادر بنفس اللحظة دايماً)
-ANSWER_WINDOW = 30 * 60             # أي عضو كتب خلال نص ساعة بعدها = تفاعلوا
-MAX_UNANSWERED = 2
-BACKOFF = 2.0                       # سالفة ما أحد رد عليها ← الفاصل الجاي ضعف
-AI_FAIL_RETRY = 30 * 60
-AI_RESERVE = 0.25                   # ربع حد الذكاء اليومي محجوز للردود
-TOPIC_REPEAT_DAYS = 30
+CHECK_SECONDS = 30
+AI_FAIL_RETRY = 3 * 60              # الذكاء أو الإرسال فشل ← تحاول بعد 3 دقايق
+AI_RESERVE = 0.25                   # ربع حد الذكاء اليومي محجوز لردودها على الناس
+TOPIC_REPEAT_DAYS = 3               # الموضوع ما يتكرر قبل 3 أيام (إلا لو خلصت كلها ← الأقدم)
+KEEP_DAYS = 14                      # سجل السوالف بالقاعدة
 
 
 @dataclass
 class State:
     last_at: float = 0.0            # آخر سالفة فتحتها (وقت حقيقي)
-    gap: float = 0.0                # الفاصل الأساسي بعدها (يتضاعف لو ما ردوا)
-    retry_at: float = 0.0           # بعد فشل (الذكاء/الإرسال) ما نعيد قبل هذا الوقت
+    retry_at: float = 0.0           # بعد فشل ما نعيد قبل هذا الوقت
+    target: float = 0.0             # كم ثانية سكوت هالمرة (تنسحب عشوائي، وتتجدد بعد كل سالفة أو كلام)
     day: str = ""
     today: int = 0
     unanswered: int = 0             # سوالف قبل الأخيرة ورا بعض وما أحد كتب بينها
@@ -107,11 +95,11 @@ def state(chat_id: int) -> State:
 
 
 async def load(chat_id: int, now: float | None = None) -> State:
-    """يرجّع حالة القروب من القاعدة (بعد إعادة التشغيل ما تنسى وش فتحت ولا حدها اليومي)."""
+    """يرجّع حالة القروب من القاعدة (بعد إعادة التشغيل ما تنسى وش فتحت)."""
     now = time.time() if now is None else now
     rows = await db.all_rows(
         "SELECT id, topic, category, answered, at FROM social_initiatives WHERE chat_id=? AND at>=? ORDER BY id",
-        (chat_id, int(now - TOPIC_REPEAT_DAYS * 86400)),
+        (chat_id, int(now - KEEP_DAYS * 86400)),
     )
     st = State(day=_day(now))
     for row_id, topic, category, answered, at in rows:
@@ -128,52 +116,35 @@ async def load(chat_id: int, now: float | None = None) -> State:
         else:
             st.unanswered += 1 if st.open_id else 0
             st.open_id = int(row_id)
-    st.gap = float(RULES["medium"].cooldown[0])
     _STATE[chat_id] = st
     return st
 
 
-def unanswered_now(st: State, now: float) -> int:
-    """كم سالفة ورا بعض ما أحد كتب بعدها (الأخيرة تنحسب لو عدّى عليها نص ساعة)."""
-    return st.unanswered + (1 if st.open_id and now - st.last_at > ANSWER_WINDOW else 0)
+def silence_range(level: str) -> tuple[int, int]:
+    return SILENCE.get(level, SILENCE["medium"])
 
 
-def next_allowed(st: State, now: float) -> float:
-    ignored = min(unanswered_now(st, now), MAX_UNANSWERED)
-    after_last = st.last_at + st.gap * (BACKOFF ** ignored) if st.last_at else 0.0
-    return max(after_last, st.retry_at)
-
-
-def decide(chat_id: int, group: settings.GroupSettings, now: float, *, hours: frozenset[int],
-           ai_left: int, ai_limit: int, naya_last_at: float = 0.0, rng=random) -> str:
-    """"go" لو تفتح سالفة دحين، وإلا سبب السكوت. naya_last_at: وقت آخر رسالة لها لو هي آخر وحدة بالقروب (وإلا 0)."""
-    rule = RULES.get(group.activity_level, RULES["medium"])
+def decide(chat_id: int, group: settings.GroupSettings, now: float, *, ai_left: int, ai_limit: int,
+           rng=random) -> str:
+    """"go" لو تحكي دحين، وإلا السبب."""
     st = state(chat_id)
     if st.day != _day(now):
         st.day, st.today = _day(now), 0
-    if not group.initiatives or config.initiatives_disabled():
+    if config.initiatives_disabled():
         return "off"
     if not service.READY:
         return "not_ready"
     if chat_id in _RUNNING:
         return "running"
-    if activity.local_hour(now) not in hours:
-        return "sleep_hours"
-    if st.today >= rule.daily:
-        return "daily_cap"
-    if unanswered_now(st, now) >= MAX_UNANSWERED:
-        return "backed_off"                       # سالفتين بدون ما أحد يكتب: تسكت لين أحد يتكلم
-    if now < next_allowed(st, now):
-        return "cooldown"
+    if now < st.retry_at:
+        return "retry_later"
+    if not st.target:
+        st.target = rng.uniform(*silence_range(group.activity_level))
     last_human = activity.last_human(chat_id)
-    if now - last_human < rule.idle:
-        return "chatting"                         # الأعضاء يسولفون (أو كتبوا قريب) — تسكت
-    if naya_last_at and now - naya_last_at < 2 * rule.idle:
-        return "last_is_naya"
+    if now - max(last_human, st.last_at) < st.target:
+        return "chatting" if last_human >= st.last_at else "waiting"
     if ai_left < max(1, int(ai_limit * AI_RESERVE)):
         return "ai_reserve"
-    if rng.random() >= GO_CHANCE:
-        return "waiting"
     return "go"
 
 
@@ -197,36 +168,44 @@ def pick_topic(chat_id: int, now: float, rng=random) -> dict | None:
     return rng.choices(pool, weights=[weight(t) for t in pool], k=1)[0]
 
 
-def build_messages(chat_id: int, topic: dict, now: float, summary: str = "") -> list[dict]:
-    lines = context.recent(chat_id, 8, now=now)
-    idle = now - activity.last_human(chat_id)
+def _quiet_for(seconds: float) -> str:
+    minutes = max(1, int(seconds // 60))
+    if minutes < 60:
+        return "دقيقة" if minutes == 1 else (f"{minutes} دقايق" if minutes <= 10 else f"{minutes} دقيقة")
     from zina.social import memory
 
+    return memory.ago(seconds).replace("قبل ", "")
+
+
+def build_messages(chat_id: int, topic: dict, now: float, summary: str = "") -> list[dict]:
+    lines = context.recent(chat_id, 8, now=now)
+    st = state(chat_id)
     return [
         {"role": "system", "content": persona.system_prompt("normal", group_memory=summary)},
         {"role": "user", "content": persona.initiative_prompt(
             topic["idea"],
             transcript=context.transcript(lines),
             present=context.speakers(lines, limit=4),
-            quiet_for=memory.ago(idle).replace("قبل ", ""),
+            quiet_for=_quiet_for(now - activity.last_human(chat_id)),
             part_of_day=PART_LABELS[part_of_day(activity.local_hour(now))],
+            ignored=st.unanswered + (1 if st.open_id else 0),
         )},
     ]
 
 
 def note_human(message, now: float | None = None) -> None:
-    """عضو كتب بعد سالفتها: القروب صاحي ← نصفّر التراجع. ولو خلال نص ساعة نسجل السالفة ناجحة."""
+    """عضو كتب: القروب صحي ← مدة سكوت جديدة، ولو بعد سالفتها نسجلها ناجحة."""
     chat = getattr(message, "chat", None)
     user = getattr(message, "from_user", None)
     if chat is None or user is None or user.is_bot or not settings.is_enabled_cached(chat.id):
         return
     st = _STATE.get(chat.id)
-    if st is None or not st.open_id:
+    if st is None:
         return
-    now = time.time() if now is None else now
+    st.target = 0.0
+    if not st.open_id:
+        return
     row_id, st.open_id, st.unanswered = st.open_id, 0, 0
-    if now - st.last_at > ANSWER_WINDOW:
-        return                                     # كتبوا بس متأخر: السالفة نفسها ما نجحت
     if st.recent_cats:
         st.stats.setdefault(st.recent_cats[-1], [0, 0])[1] += 1
     _spawn(db.execute("UPDATE social_initiatives SET answered=1 WHERE id=?", (row_id,)))
@@ -239,7 +218,6 @@ async def run(chat_id: int, group: settings.GroupSettings, now: float | None = N
     if chat_id in _RUNNING:
         return False
     _RUNNING.add(chat_id)
-    rule = RULES.get(group.activity_level, RULES["medium"])
     st = state(chat_id)
     try:
         topic = pick_topic(chat_id, now)
@@ -279,7 +257,7 @@ async def run(chat_id: int, group: settings.GroupSettings, now: float | None = N
         if st.open_id:                             # ما أحد كتب من بعد اللي قبلها
             st.unanswered += 1
         st.open_id = int(row[0]) if row and row[0] else 0
-        st.last_at, st.gap = sent_at, random.uniform(*rule.cooldown)
+        st.last_at, st.target = sent_at, 0.0
         st.today += 1
         st.used[topic["id"]] = sent_at
         st.recent_cats = (st.recent_cats + [topic["cat"]])[-2:]
@@ -294,11 +272,6 @@ async def run(chat_id: int, group: settings.GroupSettings, now: float | None = N
         _RUNNING.discard(chat_id)
 
 
-def _naya_last_at(chat_id: int) -> float:
-    lines = context.recent(chat_id, 1)
-    return lines[-1].at if lines and lines[-1].is_naya else 0.0
-
-
 async def tick(now: float | None = None) -> int:
     """فحص كل القروبات مرة. يرجّع كم سالفة بدأت."""
     now = time.time() if now is None else now
@@ -309,10 +282,7 @@ async def tick(now: float | None = None) -> int:
         chat_id = group.chat_id
         if chat_id not in _STATE:
             await load(chat_id, now)
-        hours, _learned = await activity.active_hours(chat_id, now)
-        verdict = decide(chat_id, group, now, hours=hours, ai_left=ai.budget_left(), ai_limit=ai.daily_limit(),
-                         naya_last_at=_naya_last_at(chat_id))
-        if verdict == "go":
+        if decide(chat_id, group, now, ai_left=ai.budget_left(), ai_limit=ai.daily_limit()) == "go":
             _spawn(run(chat_id, group, now))
             started += 1
     return started
@@ -334,19 +304,17 @@ def _spawn(coro) -> None:
 
 
 async def status_line(chat_id: int, group: settings.GroupSettings, now: float | None = None) -> str:
-    """سطر للوحة و«حالة نايا»: الحالة + سوالف اليوم + أوقات النشاط."""
+    """سطر للوحة و«حالة نايا»."""
     now = time.time() if now is None else now
     if chat_id not in _STATE:
         await load(chat_id, now)
     st = state(chat_id)
     if st.day != _day(now):
         st.day, st.today = _day(now), 0
-    rule = RULES.get(group.activity_level, RULES["medium"])
-    hours, learned = await activity.active_hours(chat_id, now)
-    state_text = "✅" if group.initiatives and not config.initiatives_disabled() else "❌"
-    source = "تعلمتها من القروب" if learned else "افتراضية لين تتعلم"
-    return (f"• تفتح سوالف لحالها: {state_text} (اليوم {st.today} من {rule.daily})\n"
-            f"• أوقات نشاط القروب: {activity.hours_label(hours)} ({source})")
+    low, high = silence_range(group.activity_level)
+    if config.initiatives_disabled():
+        return "• تشغيل القروب: ❌ موقف من السيرفر (SOCIAL_INITIATIVES=0)"
+    return f"• تشغيل القروب: لو سكت {low // 60}–{high // 60} دقايق تفتح سالفة (اليوم فتحت {st.today})"
 
 
 def forget(chat_id: int) -> None:

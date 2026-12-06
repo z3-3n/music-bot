@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS social_group_memory(
 
 # أعمدة جديدة لجداول موجودة (إضافة بس — ما نغير ولا نحذف شي)
 COLUMNS = (
-    ("social_groups", "initiatives", "INTEGER NOT NULL DEFAULT 1"),
+    ("social_groups", "initiatives", "INTEGER NOT NULL DEFAULT 1"),   # ما عاد يُستخدم (تشغيل القروب دايم مع نايا)
     ("social_groups", "memory", "INTEGER NOT NULL DEFAULT 1"),
 )
 

@@ -24,13 +24,13 @@ log = logging.getLogger("zina.social.group_memory")
 
 MAX_PENDING = 200
 PENDING_MAX_AGE = 24 * 3600
-MIN_LINES = 30                      # أقل من كذا ما يستاهل طلب ذكاء
-SUMMARY_EVERY = 6 * 3600            # ملخص كل 6 ساعات بالكثير لكل قروب
-FULL_LINES = 150                    # لو تجمع كذا قبل الوقت ← نلخص بدري (بعد ساعة على الأقل)
-MIN_GAP = 3600
+MIN_LINES = 40                      # أقل من كذا ما يستاهل طلب ذكاء
+SUMMARY_EVERY = 12 * 3600           # ملخص كل 12 ساعة بالكثير لكل قروب (خفيف على الذكاء)
+FULL_LINES = MAX_PENDING            # لو امتلأ قبل الوقت ← نلخص بدري (بعد 3 ساعات على الأقل)
+MIN_GAP = 3 * 3600
 CHECK_SECONDS = 30 * 60
-MAX_SUMMARY = 800
-MAX_INPUT_CHARS = 9000             # بالكثير ~3 آلاف توكن للطلب (الأحدث أول لو زاد)
+MAX_SUMMARY = 400                   # الملخص نفسه قصير (يدخل كل رد، فلازم يكون خفيف)
+MAX_INPUT_CHARS = 3000             # بالكثير ~ألف توكن للطلب (الأحدث أول لو زاد)
 AI_RESERVE = 0.3                    # ما نلخص لو باقي أقل من 30% من حد الذكاء اليومي (الردود أهم)
 
 _PENDING: dict[int, list[tuple[float, str]]] = {}
@@ -96,11 +96,8 @@ def scrub(text: str) -> str:
 
 
 SYSTEM = """أنتِ تكتبي «ذاكرة» قروب تلجرام يمني عشان شخصية اسمها نايا تتذكر القروب.
-اكتبي ملخص قصير بالعربي البسيط (نقاط تبدأ بـ «-»)، بالكثير 12 نقطة و700 حرف، بالأقسام ذي (اللي لها شي بس):
-سوالف تتكرر:
-نكت وكلمات خاصة بالقروب:
-الأعضاء: (شي خفيف معروفين فيه — اهتمام، لقب، أسلوب. بالاسم زي ما هو مكتوب)
-جو القروب:
+اكتبي ملخص قصير جداً بالعربي البسيط: بالكثير 6 نقاط تبدأ بـ «-» و350 حرف. ركزي على:
+سوالف تتكرر، نكت القروب، شي خفيف عن الأعضاء (اهتمام أو لقب، بالاسم زي ما هو مكتوب)، وجو القروب.
 
 قواعد:
 - ادمجي الملخص القديم مع الجديد: خلي المهم اللي لسا له علاقة، وشيلي القديم اللي ما عاد له داعي.
@@ -150,7 +147,7 @@ async def summarize(chat_id: int, now: float | None = None) -> bool:
     try:
         old, _updated = await get(chat_id)
         try:
-            raw = await ai.chat(build_messages(old, lines), max_tokens=450, temperature=0.3, timeout=25)
+            raw = await ai.chat(build_messages(old, lines), max_tokens=220, temperature=0.3, timeout=20)
         except AIUnavailable as exc:
             log.info("🌸 ملخص القروب تأجل (الذكاء مو متاح): %s", exc)
             return False

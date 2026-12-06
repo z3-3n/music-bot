@@ -1,8 +1,7 @@
-"""نايا: تفتح سالفة لحالها لما يهدأ القروب، تعرف متى تسكت، وتتعلم أوقات نشاط القروب."""
+"""نايا تشغّل القروب النايم: لو سكت 5–10 دقايق تفتح سالفة، ولو ما أحد رد تكرر — طول اليوم."""
 import asyncio
 import os
 import random
-import sqlite3
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -18,8 +17,8 @@ CHAT = -100555
 NOW = datetime(2026, 12, 1, 17, 0, tzinfo=UTC).timestamp()
 
 
-def _group(level="medium", on=True):
-    return settings.GroupSettings(CHAT, True, level, on)
+def _group(level="medium"):
+    return settings.GroupSettings(CHAT, True, level)
 
 
 def _msg(user_id=11, chat_id=CHAT, is_bot=False):
@@ -62,8 +61,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         self._clear()
 
     def decide(self, group=None, now=NOW, **kw):
-        args = dict(hours=activity.DEFAULT_HOURS, ai_left=400, ai_limit=400, naya_last_at=0.0,
-                    rng=SimpleNamespace(random=lambda: 0.0))
+        args = dict(ai_left=400, ai_limit=400, rng=SimpleNamespace(uniform=lambda a, b: b))   # أطول مدة بالمستوى
         args.update(kw)
         return initiative.decide(CHAT, group or _group(), now, **args)
 
@@ -111,64 +109,63 @@ class ActiveHoursTests(Base):
 class DecideTests(Base):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        activity.LAST_HUMAN[CHAT] = NOW - 3 * 3600              # القروب هادي من 3 ساعات
+        activity.LAST_HUMAN[CHAT] = NOW - 3 * 3600              # القروب نايم من 3 ساعات
 
-    def test_go_when_quiet_in_active_hour(self):
-        self.assertEqual(self.decide(), "go")
+    def test_dead_group_gets_woken_any_hour(self):
+        for hour in range(24):                                  # طول اليوم — بدون أوقات محددة
+            initiative._STATE.clear()
+            self.assertEqual(self.decide(now=NOW + hour * 3600), "go", hour)
 
-    def test_reasons_to_stay_silent(self):
-        self.assertEqual(self.decide(_group(on=False)), "off")
+    def test_speaks_within_five_to_ten_minutes_of_silence(self):
+        for level, (low, high) in (("active", (5, 7)), ("medium", (6, 9)), ("quiet", (8, 10))):
+            self.assertEqual(initiative.silence_range(level), (low * 60, high * 60))
+            self.assertLessEqual(high, 10)
+            self.assertGreaterEqual(low, 5)
+            initiative._STATE.clear()
+            activity.LAST_HUMAN[CHAT] = NOW - high * 60 + 30
+            self.assertEqual(self.decide(_group(level)), "chatting", level)        # لسا ما كملت المدة
+            activity.LAST_HUMAN[CHAT] = NOW - high * 60
+            self.assertEqual(self.decide(_group(level)), "go", level)
+
+    def test_random_target_inside_range_and_renewed(self):
+        rng = random.Random(4)
+        activity.LAST_HUMAN[CHAT] = NOW - 60
+        targets = set()
+        for _ in range(20):
+            initiative.decide(CHAT, _group(), NOW, ai_left=400, ai_limit=400, rng=rng)
+            st = initiative.state(CHAT)
+            self.assertTrue(6 * 60 <= st.target <= 9 * 60)
+            targets.add(round(st.target))
+            initiative.note_human(_msg(), now=NOW)                                  # أحد كتب ← مدة جديدة
+            self.assertEqual(st.target, 0.0)
+        self.assertGreater(len(targets), 5)
+
+    def test_unanswered_repeats_without_backoff_or_stopping(self):
+        st = initiative.state(CHAT)
+        st.last_at, st.open_id, st.unanswered = NOW - 8 * 60, 9, 5                 # 6 سوالف ورا بعض بدون رد
+        self.assertEqual(self.decide(), "waiting")                                 # 8 دقايق من آخر سالفة
+        self.assertEqual(self.decide(now=NOW + 60), "go")                          # 9 دقايق ← تكرر
+
+    def test_reasons(self):
         with patch.dict(os.environ, {"SOCIAL_INITIATIVES": "0"}):
             self.assertEqual(self.decide(), "off")
         with patch.object(service, "READY", False):
             self.assertEqual(self.decide(), "not_ready")
-        self.assertEqual(self.decide(hours=frozenset({3})), "sleep_hours")              # القروب نايم دحين
-        self.assertEqual(self.decide(ai_left=50), "ai_reserve")                           # ذكاء الردود أهم
-        self.assertEqual(self.decide(naya_last_at=NOW - 600), "last_is_naya")
-        self.assertEqual(self.decide(rng=SimpleNamespace(random=lambda: 0.9)), "waiting")
-
-    def test_silent_while_members_chat(self):
-        activity.LAST_HUMAN[CHAT] = NOW - 10 * 60
-        self.assertEqual(self.decide(), "chatting")
-        self.assertEqual(self.decide(_group("active")), "chatting")
-        activity.LAST_HUMAN[CHAT] = NOW - 30 * 60
-        self.assertEqual(self.decide(_group("active")), "go")                             # نشيط: بعد 25 دقيقة
-        self.assertEqual(self.decide(_group("medium")), "chatting")                        # متوسط: 40
-        self.assertEqual(self.decide(_group("quiet")), "chatting")                         # هادئ: ساعة
+        self.assertEqual(self.decide(ai_left=50), "ai_reserve")                    # ذكاء الردود أهم
+        activity.LAST_HUMAN[CHAT] = NOW - 60
+        self.assertEqual(self.decide(), "chatting")                                # يسولفون ← ما تقاطع
 
     def test_after_restart_waits_like_someone_just_spoke(self):
         activity.LAST_HUMAN.clear()
         with patch.dict(activity.STARTED, {"at": NOW - 60}):
             self.assertEqual(self.decide(), "chatting")
-
-    def test_daily_caps(self):
-        for level, cap in (("quiet", 3), ("medium", 6), ("active", 10)):
-            initiative._STATE.clear()
-            st = initiative.state(CHAT)
-            st.day, st.today = initiative._day(NOW), cap
-            self.assertEqual(self.decide(_group(level)), "daily_cap", level)
-            st.today = cap - 1
-            self.assertEqual(self.decide(_group(level)), "go", level)
-
-    def test_cooldown_and_backoff(self):
-        st = initiative.state(CHAT)
-        st.last_at, st.gap, st.open_id = NOW - 20 * 60, 60 * 60, 0
-        self.assertEqual(self.decide(), "cooldown")
-        st.last_at = NOW - 61 * 60
-        self.assertEqual(self.decide(), "go")                         # فات الفاصل وتفاعلوا قبل
-        st.open_id = 5                                                # بس ما أحد كتب بعدها ← الفاصل ضعف
-        self.assertEqual(self.decide(), "cooldown")
-        st.last_at = NOW - 121 * 60
-        self.assertEqual(self.decide(), "go")
-        st.unanswered = 1                                             # ثاني وحدة بدون رد ← تسكت تماماً
-        self.assertEqual(self.decide(), "backed_off")
-        initiative.note_human(_msg(), now=NOW)                        # أحد تكلم ← رجعت
-        self.assertEqual((st.unanswered, st.open_id), (0, 0))
+        with patch.dict(activity.STARTED, {"at": NOW - 10 * 60}):
+            self.assertEqual(self.decide(), "go")
 
     def test_new_day_resets_count(self):
         st = initiative.state(CHAT)
-        st.day, st.today = "2026-11-30", 6
-        self.assertEqual(self.decide(), "go")
+        st.day, st.today = "2026-11-30", 150
+        self.assertEqual(self.decide(), "go")                                      # ما فيه حد يومي
         self.assertEqual(st.today, 0)
 
 
@@ -224,40 +221,36 @@ class RunTests(Base):
         self.assertEqual(self.send.await_args.args, (CHAT, "مين فيكم يعرف يطبخ صدق؟ 😂"))
         self.assertNotIn("reply_to", self.send.await_args.kwargs)      # سالفة جديدة، مش رد على أحد
         st = initiative.state(CHAT)
-        self.assertEqual(st.today, 1)
+        self.assertEqual((st.today, st.target), (1, 0.0))
         self.assertTrue(st.open_id)
-        self.assertGreaterEqual(st.gap, 60 * 60)
         rows = await sdb.all_rows("SELECT topic, message_id, answered FROM social_initiatives")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0][1:], (77, 0))
-        initiative.note_human(_msg(), now=st.last_at + 120)            # أحد رد خلال دقيقتين
+        initiative.note_human(_msg(), now=st.last_at + 120)            # أحد رد
         await asyncio.gather(*list(initiative._BACKGROUND))
         self.assertEqual((await sdb.one("SELECT answered FROM social_initiatives"))[0], 1)
         self.assertEqual(st.open_id, 0)
 
-    async def test_late_reply_resets_backoff_but_not_success(self):
-        with patch.object(ai, "chat", new=AsyncMock(return_value="ايش أحلى مكان زرتوه؟")):
-            await initiative.run(CHAT, _group(), NOW)
+    async def test_keeps_trying_with_new_topic_and_different_style(self):
+        chat = AsyncMock(side_effect=["سالفة وحدة؟", "سالفة ثانية؟", "سالفة ثالثة؟"])
+        with patch.object(ai, "chat", new=chat):
+            for step in range(3):
+                self.assertTrue(await initiative.run(CHAT, _group(), NOW + step * 9 * 60))
         st = initiative.state(CHAT)
-        initiative.note_human(_msg(), now=st.last_at + 2 * 3600)
-        await asyncio.gather(*list(initiative._BACKGROUND))
-        self.assertEqual((await sdb.one("SELECT answered FROM social_initiatives"))[0], 0)
-        self.assertEqual((st.open_id, st.unanswered), (0, 0))
+        self.assertEqual((st.today, st.unanswered), (3, 2))
+        self.assertEqual(len(st.used), 3)                                          # كل مرة موضوع جديد
+        first, last = chat.await_args_list[0].args[0][1]["content"], chat.await_args_list[2].args[0][1]["content"]
+        self.assertNotIn("أسلوب مختلف", first)
+        self.assertIn("أسلوب مختلف", last)                                         # ما رد أحد ← تغيّر أسلوبها
+        self.assertEqual(self.decide(now=NOW + 18 * 60 + 10 * 60), "go")            # وتكمل
 
-    async def test_second_unanswered_counts(self):
-        with patch.object(ai, "chat", new=AsyncMock(side_effect=["سالفة وحدة؟", "سالفة ثانية؟"])):
-            await initiative.run(CHAT, _group(), NOW)
-            await initiative.run(CHAT, _group(), NOW + 3 * 3600)
-        st = initiative.state(CHAT)
-        self.assertEqual(st.unanswered, 1)
-        self.assertEqual(initiative.unanswered_now(st, NOW + 4 * 3600), 2)
-
-    async def test_ai_down_waits_and_sends_nothing(self):
+    async def test_ai_down_retries_soon(self):
         with patch.object(ai, "chat", new=AsyncMock(side_effect=AIUnavailable("x"))):
             self.assertFalse(await initiative.run(CHAT, _group(), NOW))
         self.send.assert_not_awaited()
-        self.assertEqual(self.decide(), "cooldown")
+        self.assertEqual(self.decide(), "retry_later")
         self.assertEqual(self.decide(now=NOW + initiative.AI_FAIL_RETRY + 1), "go")
+        self.assertLessEqual(initiative.AI_FAIL_RETRY, 5 * 60)
 
     async def test_someone_spoke_while_typing_aborts(self):
         async def chatty_sleep(_seconds):
@@ -278,55 +271,42 @@ class RunTests(Base):
         self.assertEqual(st.today, 1)
         self.assertIn(topic, st.used)
         self.assertTrue(st.open_id)
-        self.assertEqual(self.decide(now=NOW + 60), "cooldown")
+        self.assertEqual(self.decide(now=NOW + 60), "waiting")
 
     async def test_tick_starts_only_in_quiet_groups(self):
         await settings.set_enabled(-100777, True, 1)
         activity.LAST_HUMAN[-100777] = NOW - 60                      # ذا القروب يسولف
-        with patch.object(ai, "chat", new=AsyncMock(return_value="سؤال للكل: ايش هوايتكم؟")), \
-                patch.object(initiative.random, "random", return_value=0.0):
+        with patch.object(ai, "chat", new=AsyncMock(return_value="سؤال للكل: ايش هوايتكم؟")):
             started = await initiative.tick(NOW)
             await asyncio.gather(*list(initiative._BACKGROUND))
         self.assertEqual(started, 1)
         self.assertEqual(self.send.await_args.args[0], CHAT)
         line = await initiative.status_line(CHAT, _group(), NOW)
-        self.assertIn("اليوم 1 من 6", line)
-        self.assertIn("10ص–1ص", line)
+        self.assertIn("لو سكت 6–9 دقايق", line)
+        self.assertIn("اليوم فتحت 1", line)
 
 
-class SettingsAndPanelTests(Base):
-    async def test_old_db_gets_column_with_default_on(self):
-        old = os.path.join(self.tmp, "old.sqlite3")
-        with sqlite3.connect(old) as conn:
-            conn.execute("CREATE TABLE social_groups(chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, "
-                         "activity_level TEXT NOT NULL DEFAULT 'medium', updated_by INTEGER, "
-                         "updated_at INTEGER NOT NULL DEFAULT 0)")
-            conn.execute("INSERT INTO social_groups(chat_id, enabled) VALUES(?, 1)", (CHAT,))
-        with patch.dict(os.environ, {"SOCIAL_DB_PATH": old}):
-            group = await settings.get(CHAT)
-            self.assertTrue(group.enabled)
-            self.assertTrue(group.initiatives)                       # القروبات القديمة: شغالة افتراضياً
-            await settings.set_initiatives(CHAT, False, 1)
-            self.assertFalse((await settings.get(CHAT)).initiatives)
-            self.assertEqual([g.chat_id for g in await settings.enabled_groups()], [CHAT])
-
-    async def test_panel_toggle(self):
+class PanelTests(Base):
+    async def test_no_separate_button_it_runs_with_naya(self):
         group = await settings.get(CHAT)
-        markup = panel.panel_markup(group, 42)
-        datas = [b.callback_data for row in markup.inline_keyboard for b in row]
-        self.assertIn("zina:42:social:init:off", datas)
+        texts = [b.text for row in panel.panel_markup(group, 42).inline_keyboard for b in row]
+        datas = [b.callback_data for row in panel.panel_markup(group, 42).inline_keyboard for b in row]
+        self.assertFalse(any("سوالف لحالها" in t for t in texts))
+        self.assertFalse(any(":init:" in d for d in datas))
         query = SimpleNamespace(
             message=SimpleNamespace(chat=SimpleNamespace(id=CHAT), edit_text=AsyncMock(), answer=AsyncMock()),
             from_user=SimpleNamespace(id=42), answer=AsyncMock(), bot=MagicMock())
         with patch.object(panel.control, "can_control", new=AsyncMock(return_value=True)):
-            await panel.handle_panel(query, "social:init:off")
-        self.assertFalse((await settings.get(CHAT)).initiatives)
+            await panel.handle_panel(query, "social")
         text = query.message.edit_text.await_args.args[0]
-        self.assertIn("تفتح سوالف لحالها: ❌", text)
-        self.assertIn("أوقات نشاط القروب", text)
-        labels = [b.text for row in query.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
-                  for b in row]
-        self.assertIn("❌ تفتح سوالف لحالها · اضغط للتشغيل", labels)
+        self.assertIn("تشغيل القروب: لو سكت", text)
+        self.assertNotIn("أوقات نشاط", text)
+
+    async def test_old_initiatives_off_flag_is_ignored(self):
+        await sdb.execute("UPDATE social_groups SET initiatives=0 WHERE chat_id=?", (CHAT,))
+        activity.LAST_HUMAN[CHAT] = NOW - 3600
+        group = (await settings.enabled_groups())[0]
+        self.assertEqual(initiative.decide(CHAT, group, NOW, ai_left=400, ai_limit=400), "go")
 
 
 if __name__ == "__main__":

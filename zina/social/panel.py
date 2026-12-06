@@ -52,11 +52,6 @@ def panel_markup(group: settings.GroupSettings, owner_id: int, *, confirm_wipe: 
         )
         for key, label in config.ACTIVITY_LEVELS.items()
     ]
-    initiatives = (
-        InlineKeyboardButton(text="✅ تفتح سوالف لحالها · اضغط للإيقاف", callback_data=_cb(owner_id, "social:init:off"))
-        if group.initiatives else
-        InlineKeyboardButton(text="❌ تفتح سوالف لحالها · اضغط للتشغيل", callback_data=_cb(owner_id, "social:init:on"))
-    )
     memory = (
         InlineKeyboardButton(text="✅ الذاكرة: تتذكر · اضغط للإيقاف", callback_data=_cb(owner_id, "social:mem:off"))
         if group.memory else
@@ -75,7 +70,6 @@ def panel_markup(group: settings.GroupSettings, owner_id: int, *, confirm_wipe: 
         [toggle],
         [InlineKeyboardButton(text="📶 مستوى النشاط:", callback_data=_cb(owner_id, "social:level_info"))],
         levels,
-        [initiatives],
         [memory],
         *memory_rows,
         [InlineKeyboardButton(text="🔄 تحديث الحالة", callback_data=_cb(owner_id, "social"))],
@@ -83,9 +77,8 @@ def panel_markup(group: settings.GroupSettings, owner_id: int, *, confirm_wipe: 
     ])
 
 
-LEVEL_INFO = ("لما يهدأ القروب تفتح سالفة: هادئ 3 باليوم (بعد ساعة هدوء) · متوسط 6 (بعد 40 دقيقة) · "
-              "نشيط 10 (بعد 25 دقيقة). بس بأوقات نشاط القروب، وتسكت لما الأعضاء يسولفون مع بعض، "
-              "ولو ما أحد رد عليها تتراجع.")
+LEVEL_INFO = ("لو سكت القروب تفتح سالفة وتشغّله: نشيط بعد 5–7 دقايق · متوسط 6–9 · هادئ 8–10. "
+              "ولو ما أحد رد تكرر بسالفة ثانية. طول اليوم.")
 
 
 async def memory_line(chat_id: int, group: settings.GroupSettings) -> str:
@@ -130,10 +123,6 @@ async def handle_panel(query, action: str) -> None:
             return
         await settings.set_level(chat_id, level, owner_id)
         note = f"تم: مستوى النشاط {config.ACTIVITY_LEVELS[level]}"
-    elif action in ("social:init:on", "social:init:off"):
-        on = action.endswith(":on")
-        await settings.set_initiatives(chat_id, on, owner_id)
-        note = "تم: بتفتح سوالف لحالها لما يهدأ القروب" if on else "تم: ما بتفتح سوالف لحالها (بس ترد لما أحد يكلمها)"
     elif action in ("social:mem:on", "social:mem:off"):
         on = action.endswith(":on")
         await settings.set_memory(chat_id, on, owner_id)

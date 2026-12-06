@@ -91,10 +91,15 @@ class CollectTests(Base):
         self.assertFalse(group_memory.due(CHAT, NOW, 0))
         _fill(1)
         self.assertTrue(group_memory.due(CHAT, NOW, 0))                                     # أول ملخص
-        self.assertFalse(group_memory.due(CHAT, NOW, int(NOW - 3600)))                     # قبل 6 ساعات
-        _fill(group_memory.FULL_LINES)
-        self.assertTrue(group_memory.due(CHAT, NOW, int(NOW - 3700)))                      # تجمع كثير: بدري
-        self.assertFalse(group_memory.due(CHAT, NOW, int(NOW - 600)))                      # بس مو قبل ساعة
+        self.assertFalse(group_memory.due(CHAT, NOW, int(NOW - 6 * 3600)))                 # كل 12 ساعة
+        _fill(group_memory.MAX_PENDING)
+        self.assertTrue(group_memory.due(CHAT, NOW, int(NOW - 3 * 3600 - 10)))             # امتلأ: بدري
+        self.assertFalse(group_memory.due(CHAT, NOW, int(NOW - 3600)))                     # بس مو قبل 3 ساعات
+
+    def test_light_on_ai(self):
+        self.assertLessEqual(group_memory.MAX_INPUT_CHARS, 3000)
+        self.assertLessEqual(group_memory.MAX_SUMMARY, 400)
+        self.assertGreaterEqual(group_memory.SUMMARY_EVERY, 12 * 3600)
 
 
 class SummarizeTests(Base):
