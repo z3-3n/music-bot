@@ -104,6 +104,45 @@ CREATE TABLE IF NOT EXISTS social_event_points(
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_social_event_points_chat ON social_event_points(chat_id, at);
+-- «نجوم القروب»: لكل عضو باليوم (أرقام بس): رسائل، ردود على أعضاء، نجوم التفاعل — 100 يوم
+CREATE TABLE IF NOT EXISTS social_member_days(
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  day INTEGER NOT NULL,                    -- رقم اليوم بتوقيت القروب
+  msgs INTEGER NOT NULL DEFAULT 0,
+  replies INTEGER NOT NULL DEFAULT 0,
+  stars INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(chat_id, user_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_social_member_days_day ON social_member_days(chat_id, day);
+-- أوسمة نجوم الأسبوع/الشهر (دائمة)
+CREATE TABLE IF NOT EXISTS social_badges(
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  badge TEXT NOT NULL,
+  period TEXT NOT NULL,
+  rank INTEGER NOT NULL,
+  stars INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL,
+  UNIQUE(chat_id, period, rank)
+);
+CREATE INDEX IF NOT EXISTS idx_social_badges_user ON social_badges(chat_id, user_id);
+-- الفترات اللي انعلنت (نجوم الأسبوع/الشهر، والتقارير) عشان ما تتكرر بعد إعادة التشغيل
+CREATE TABLE IF NOT EXISTS social_awards(
+  chat_id INTEGER NOT NULL,
+  period TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL,
+  PRIMARY KEY(chat_id, period)
+);
+-- اللي طلبوا تقرير القروب بالخاص (بطلبهم بس)
+CREATE TABLE IF NOT EXISTS social_report_subs(
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(chat_id, user_id)
+);
 """
 
 # أعمدة جديدة لجداول موجودة (إضافة بس — ما نغير ولا نحذف شي)

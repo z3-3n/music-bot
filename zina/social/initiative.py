@@ -219,6 +219,10 @@ def note_human(message, now: float | None = None) -> None:
     if not st.open_id:
         return
     row_id, st.open_id, st.unanswered = st.open_id, 0, 0
+    from zina.social import stars
+
+    if not stars.is_command(getattr(message, "text", None) or ""):
+        stars.spark(chat.id, user.id, now)             # أول واحد رد على سالفتها ← نجمتين (مو أمر)
     if st.recent_cats:
         st.stats.setdefault(st.recent_cats[-1], [0, 0])[1] += 1
     _spawn(db.execute("UPDATE social_initiatives SET answered=1 WHERE id=?", (row_id,)))

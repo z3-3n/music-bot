@@ -13,7 +13,7 @@ import logging
 from aiogram import BaseMiddleware
 from aiogram.types import Message
 
-from zina.social import activity, context, initiative, names, service, settings
+from zina.social import activity, context, initiative, names, service, settings, stars
 
 log = logging.getLogger("zina.social")
 
@@ -26,6 +26,7 @@ class SocialObserverMiddleware(BaseMiddleware):
                 if user is not None and service.ME_ID and user.id == service.ME_ID:
                     return None
                 activity.observe(event, naya_id=service.ME_ID)
+                stars.observe(event, naya_id=service.ME_ID)        # نجوم التفاعل (أرقام بس)
                 initiative.note_human(event)                     # كتبوا بعد سالفتها؟
                 if (event.chat.type in {"group", "supergroup"} and settings.is_enabled_cached(event.chat.id)
                         and not (event.text or "").lstrip().startswith(("/", "."))):
