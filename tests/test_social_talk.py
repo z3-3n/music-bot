@@ -188,6 +188,9 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(os.environ, {"SOCIAL_DB_PATH": os.path.join(self.tmp, "s.sqlite3")}),
             patch.object(service, "READY", True), patch.object(service, "ME_ID", NAYA),
             patch.object(service, "typing", new=AsyncMock()),
+            patch.object(talk, "_sleep", new=AsyncMock()),           # بدون انتظار حقيقي
+            patch.object(talk, "NO_QUOTE_CHANCE", 0.0),               # دايم يقتبس (إلا باختبار الاقتباس)
+            patch.dict(os.environ, {"SOCIAL_HUMAN_DELAY": "1"}),
         ]
         for p in self.patches:
             p.start()
@@ -216,7 +219,63 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prompt[0]["role"], "system")
         self.assertIn("سارة: مين يحب القهوة؟", prompt[1]["content"])
         self.assertIn("«نايا وانتي؟»", prompt[1]["content"])
-        service.typing.assert_awaited_once_with(CHAT)
+        service.typing.assert_awaited_with(CHAT)
+
+    async def test_human_delay_reads_then_types_by_reply_length(self):
+        reply_text = "ي" * 60
+        with patch.object(ai, "chat", new=AsyncMock(return_value=reply_text)), \
+                patch.object(talk.random, "uniform", side_effect=lambda a, b: a):
+            await talk.reply(_msg("نايا " + "ك" * 35))
+        waits = [c.args[0] for c in talk._sleep.await_args_list]
+        self.assertEqual(len(waits), 2)
+        self.assertAlmostEqual(waits[0], 2.0 + 40 * talk.READ_PER_CHAR, places=1)     # قراءة
+        self.assertAlmostEqual(waits[1], 60 / 5.0, delta=1.5)                          # كتابة ~ الطول
+        self.assertLessEqual(waits[1], talk.TYPE_MAX)
+        service.typing.assert_awaited()
+
+    def test_delay_bounds(self):
+        rng = random.Random(3)
+        self.assertLessEqual(talk.read_delay("ك" * 5000, rng), talk.READ_MAX)
+        self.assertGreaterEqual(talk.read_delay("", rng), talk.READ_BASE[0])
+        self.assertEqual(talk.typing_seconds("هه", rng), talk.TYPE_MIN)
+        self.assertEqual(talk.typing_seconds("ك" * 1000, rng), talk.TYPE_MAX)
+
+    async def test_ai_time_counts_toward_typing(self):
+        import asyncio
+
+        async def slow_ai(_messages):
+            await asyncio.sleep(0.3)                                  # الذكاء أبطأ من وقت الكتابة المطلوب
+            return "رد قصير"
+
+        with patch.object(ai, "chat", new=slow_ai), patch.object(talk, "typing_seconds", return_value=0.2):
+            await talk.reply(_msg("نايا هلا"))
+        self.assertEqual(len(talk._sleep.await_args_list), 1)        # الذكاء أخذ وقت، فما ننتظر زيادة
+
+    async def test_no_delay_when_disabled(self):
+        with patch.dict(os.environ, {"SOCIAL_HUMAN_DELAY": "0"}), \
+                patch.object(ai, "chat", new=AsyncMock(return_value="تمام")):
+            await talk.reply(_msg("نايا هلا"))
+        talk._sleep.assert_not_awaited()
+        self.send.assert_awaited_once_with(CHAT, "تمام", reply_to=9)
+
+    async def test_quote_only_when_others_spoke_after(self):
+        context.add(CHAT, MEMBER, "علي", "نايا هلا", message_id=9)
+        message = _msg("نايا هلا")
+        with patch.object(talk, "NO_QUOTE_CHANCE", 1.0):
+            self.assertIsNone(talk._quote_target(CHAT, message))                # ما أحد تكلم بعده
+            context.add(CHAT, MEMBER, "علي", "وينك", message_id=10)
+            self.assertIsNone(talk._quote_target(CHAT, message))                # نفس الشخص بس
+            context.add(CHAT, 5, "سارة", "هلا", message_id=11)
+            self.assertEqual(talk._quote_target(CHAT, message), 9)              # غيره تكلم: نقتبس
+
+    async def test_disabled_while_typing_is_not_sent(self):
+        async def disable_mid_typing(_seconds):
+            settings.ENABLED.discard(CHAT)
+
+        with patch.object(ai, "chat", new=AsyncMock(return_value="تمام")), \
+                patch.object(talk, "_sleep", new=AsyncMock(side_effect=disable_mid_typing)):
+            self.assertFalse(await talk.reply(_msg("نايا هلا")))
+        self.send.assert_not_awaited()
 
     async def test_user_gap_busy_and_hourly_cap(self):
         with patch.object(ai, "chat", new=AsyncMock(return_value="تمام")):
