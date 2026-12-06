@@ -23,7 +23,7 @@ import random
 import time
 
 from zina.ai_pool import AIUnavailable
-from zina.social import ai, context, memory, persona, service, settings, style
+from zina.social import ai, context, group_memory, memory, persona, service, settings, style
 
 log = logging.getLogger("zina.social.talk")
 
@@ -145,8 +145,9 @@ async def build_messages(message, tone: str) -> list[dict]:
     chat_id, user = message.chat.id, message.from_user
     speaker = context.clean_name(user)
     text = context.clean_text(message.text or "")
+    remember = settings.memory_on_cached(chat_id)
     try:
-        past = await memory.history(chat_id, user.id)
+        past = await memory.history(chat_id, user.id) if remember else []
     except Exception:  # noqa: BLE001
         log.exception("🌸 قراءة ذاكرة العضو فشلت")
         past = []
@@ -156,7 +157,8 @@ async def build_messages(message, tone: str) -> list[dict]:
              if line.message_id != message.message_id and line.text not in remembered][-TRANSCRIPT_LINES:]
     while past and past[0][0] != "user":          # المحادثة لازم تبدأ برسالة العضو (بعض المزودين يشترطون)
         past = past[1:]
-    system = persona.system_prompt(tone, moods=await _moods(chat_id))
+    system = persona.system_prompt(tone, moods=await _moods(chat_id) if remember else None,
+                                   group_memory=await group_memory.summary_for_prompt(chat_id))
     if past:
         system += (f"\n\nالرسايل اللي قبل آخر رسالة هي سوالفك السابقة مع {speaker} "
                    f"(أقدمها {memory.ago(time.time() - past[0][2])}) — تذكريها وكمّلي عليها.")
@@ -198,7 +200,7 @@ async def reply(message) -> bool:
         _LAST_USER[key] = now
         tone = style.detect_tone(chat_id, user_id, message.text or "")
         speaker = context.clean_name(message.from_user)
-        if tone in MOOD_REASONS:
+        if tone in MOOD_REASONS and settings.memory_on_cached(chat_id):
             try:
                 await memory.record_mood(chat_id, user_id, speaker if speaker != context.NO_NAME else "",
                                          MOOD_REASONS[tone])
@@ -233,6 +235,8 @@ async def reply(message) -> bool:
         sent = await service.send(chat_id, text, reply_to=message.message_id)   # دايم تقتبس رسالته
         if sent:
             _HOURLY.setdefault(chat_id, []).append(time.monotonic())
+            if not settings.memory_on_cached(chat_id):
+                return True
             try:
                 await memory.add_exchange(chat_id, user_id, message.text or "", text)
             except Exception:  # noqa: BLE001

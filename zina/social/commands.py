@@ -13,7 +13,8 @@ from aiogram import Router
 from aiogram.filters import BaseFilter
 from aiogram.types import Message
 
-from zina.social import addressing, ai, config, context, control, initiative, memory, panel, service, settings, talk
+from zina.social import (addressing, ai, config, context, control, group_memory, initiative, memory, panel, service,
+                         settings, talk)
 
 router = Router(name="zeena_social")
 
@@ -22,7 +23,9 @@ DISABLE_COMMANDS = ("تعطيل نايا", "تعطيل زينا الاجتماع
 PANEL_COMMANDS = ("لوحة نايا", "اعدادات نايا", "إعدادات نايا")
 STATUS_COMMANDS = ("حالة نايا",)
 FORGET_COMMANDS = ("حذف ذاكرة نايا", "مسح ذاكرة نايا")
-SOCIAL_COMMANDS = (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *PANEL_COMMANDS, *STATUS_COMMANDS, *FORGET_COMMANDS)
+SHOW_MEMORY_COMMANDS = ("ذاكرة نايا", "وش تتذكر نايا")
+SOCIAL_COMMANDS = (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *PANEL_COMMANDS, *STATUS_COMMANDS, *FORGET_COMMANDS,
+                   *SHOW_MEMORY_COMMANDS)
 
 
 def _clean(text: str | None) -> str:
@@ -70,11 +73,41 @@ async def panel_command(message: Message):
 
 @router.message(SocialCommand(FORGET_COMMANDS))
 async def forget_command(message: Message):
-    """يمسح ذاكرة نايا لهذا القروب (محادثاتها ومواقفها). الأسماء اللي قالها الأعضاء تبقى."""
+    """يمسح ذاكرة نايا لهذا القروب (محادثاتها ومواقفها وملخص القروب). الأسماء اللي قالها الأعضاء تبقى."""
     if await _allowed(message):
-        await memory.forget_chat(message.chat.id)
-        context.forget(message.chat.id)
-        await message.reply(f"🧹 تم مسح ذاكرة {config.name()} لهذا القروب (سوالفها ومواقفها).")
+        await wipe_memory(message.chat.id)
+        await message.reply(f"🧹 تم مسح ذاكرة {config.name()} لهذا القروب (سوالفها ومواقفها وملخص القروب).")
+
+
+async def wipe_memory(chat_id: int) -> None:
+    await memory.forget_chat(chat_id)
+    await group_memory.forget(chat_id)
+    context.forget(chat_id)
+
+
+@router.message(SocialCommand(SHOW_MEMORY_COMMANDS))
+async def show_memory_command(message: Message):
+    """يعرض لصاحب القروب وش تتذكر نايا عن القروب (شفافية)."""
+    if await _allowed(message):
+        await message.reply(await memory_report(message.chat.id))
+
+
+async def memory_report(chat_id: int) -> str:
+    name = config.name()
+    if not settings.memory_on_cached(chat_id):
+        return f"🧠 ذاكرة {name} موقفة بهذا القروب (ما تجمع ولا تتذكر شي). تشغلونها من «لوحة نايا»."
+    summary, _updated = await group_memory.get(chat_id)
+    people = await memory.people_count(chat_id)
+    lines = [f"🧠 <b>وش تتذكر {name} عن القروب</b>",
+             f"• سوالفها مع {people} عضو (آخر أسبوع)",
+             f"• {group_memory.status_text(chat_id)}"]
+    if summary:
+        lines.append("\n" + html.escape(summary))
+    else:
+        lines.append(f"\nالملخص يتسوى لحاله بعد ما يسولف القروب شوية (كل {group_memory.SUMMARY_EVERY // 3600} "
+                     "ساعات بالكثير).")
+    lines.append("\n<i>للمسح: «حذف ذاكرة نايا» — وللإيقاف: «لوحة نايا».</i>")
+    return "\n".join(lines)
 
 
 @router.message(SocialCommand(STATUS_COMMANDS))
@@ -84,7 +117,8 @@ async def status_command(message: Message):
     extra = ""
     if group.enabled:
         try:
-            extra = "\n" + html.escape(await initiative.status_line(message.chat.id, group)).replace("• ", "")
+            lines = [await initiative.status_line(message.chat.id, group), await panel.memory_line(message.chat.id, group)]
+            extra = "\n" + html.escape("\n".join(lines)).replace("• ", "")
         except Exception:  # noqa: BLE001
             extra = ""
     await message.reply(

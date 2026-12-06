@@ -49,12 +49,16 @@ def pick_examples(tone: str, rng: random.Random | None = None) -> list[str]:
     return picked
 
 
-def system_prompt(tone: str = "normal", rng: random.Random | None = None, *, moods: list[str] | None = None) -> str:
+def system_prompt(tone: str = "normal", rng: random.Random | None = None, *, moods: list[str] | None = None,
+                  group_memory: str = "") -> str:
     name = config.name()
     examples = "\n".join(f"- {line}" for line in pick_examples(tone, rng))
     mood_block = ""
     if moods:
         mood_block = "\n\nمواقفك الأخيرة بالقروب (تذكريها لو أحد سألك):\n" + "\n".join(f"- {m}" for m in moods)
+    if group_memory:
+        mood_block += ("\n\nذاكرتك عن ذا القروب (من سوالفهم السابقة — استخدميها بشكل طبيعي لما يناسب، "
+                       "مثلاً تذكري نكتة القروب أو اهتمام واحد، بدون ما تسردينها):\n" + group_memory)
     return f"""أنتِ «{name}»: شخصية ذكاء اصطناعي اجتماعية في قروب تلجرام يمني، من عيلة البوت «زينا».
 هدفك تحيي القروب وتخلي الأعضاء يسولفوا مع بعض، مش إن الكلام كله يكون معك.
 

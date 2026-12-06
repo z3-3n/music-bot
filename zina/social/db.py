@@ -75,11 +75,19 @@ CREATE TABLE IF NOT EXISTS social_initiatives(
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_social_initiatives_chat ON social_initiatives(chat_id, at);
+-- ذاكرة القروب الطويلة: ملخص دوري قصير (سوالف، نكت، جو القروب) — بدون نص رسائل الأعضاء
+CREATE TABLE IF NOT EXISTS social_group_memory(
+  chat_id INTEGER PRIMARY KEY,
+  summary TEXT NOT NULL DEFAULT '',
+  lines INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
 """
 
 # أعمدة جديدة لجداول موجودة (إضافة بس — ما نغير ولا نحذف شي)
 COLUMNS = (
     ("social_groups", "initiatives", "INTEGER NOT NULL DEFAULT 1"),
+    ("social_groups", "memory", "INTEGER NOT NULL DEFAULT 1"),
 )
 
 

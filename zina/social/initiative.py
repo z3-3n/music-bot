@@ -197,13 +197,13 @@ def pick_topic(chat_id: int, now: float, rng=random) -> dict | None:
     return rng.choices(pool, weights=[weight(t) for t in pool], k=1)[0]
 
 
-def build_messages(chat_id: int, topic: dict, now: float) -> list[dict]:
+def build_messages(chat_id: int, topic: dict, now: float, summary: str = "") -> list[dict]:
     lines = context.recent(chat_id, 8, now=now)
     idle = now - activity.last_human(chat_id)
     from zina.social import memory
 
     return [
-        {"role": "system", "content": persona.system_prompt("normal")},
+        {"role": "system", "content": persona.system_prompt("normal", group_memory=summary)},
         {"role": "user", "content": persona.initiative_prompt(
             topic["idea"],
             transcript=context.transcript(lines),
@@ -246,7 +246,10 @@ async def run(chat_id: int, group: settings.GroupSettings, now: float | None = N
         if topic is None:
             return False
         try:
-            raw = await ai.chat(build_messages(chat_id, topic, now), max_tokens=160)
+            from zina.social import group_memory
+
+            summary = await group_memory.summary_for_prompt(chat_id)
+            raw = await ai.chat(build_messages(chat_id, topic, now, summary), max_tokens=160)
         except AIUnavailable as exc:
             log.info("🌸 نايا ما فتحت سالفة (الذكاء مو متاح): %s", exc)
             st.retry_at = now + AI_FAIL_RETRY

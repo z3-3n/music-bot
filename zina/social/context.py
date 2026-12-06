@@ -2,7 +2,7 @@
 
 - بس للقروبات المفعّل فيها نايا، وبس آخر MAX_MESSAGES رسالة وآخر MAX_AGE_SECONDS.
 - نشيل الروابط والأرقام الطويلة (جوالات وغيرها) والمنشنات قبل ما نحفظ أي شي.
-- ينمسح كله مع إعادة التشغيل أو تعطيل نايا. (الذاكرة الدائمة والملخصات: المرحلة 3.)
+- ينمسح كله مع إعادة التشغيل أو تعطيل نايا. (الذاكرة الطويلة: ملخص القروب في group_memory.py.)
 """
 from __future__ import annotations
 
@@ -60,8 +60,11 @@ def add(chat_id: int, user_id: int, name: str, text: str, *, reply_to_name: str 
     if not text:
         return
     buffer = _BUFFERS.setdefault(chat_id, deque(maxlen=MAX_MESSAGES))
-    buffer.append(Line(time.time() if now is None else now, user_id, name, text, reply_to_name,
-                       is_naya, message_id))
+    at = time.time() if now is None else now
+    buffer.append(Line(at, user_id, name, text, reply_to_name, is_naya, message_id))
+    from zina.social import group_memory
+
+    group_memory.observe(chat_id, "نايا" if is_naya else name, text, now=at)   # لملخص القروب (رام بس)
 
 
 def add_message(message, *, naya_id: int = 0) -> None:
