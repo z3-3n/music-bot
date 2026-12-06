@@ -182,18 +182,20 @@ MOOD_REASONS = {
 async def reply(message) -> bool:
     """يولّد رد نايا ويرسله. يرجّع True لو انرسل شي."""
     chat_id, user_id = message.chat.id, message.from_user.id
-    group = await settings.get(chat_id)
-    now = time.monotonic()
-    if not should_reply(chat_id, user_id, group.activity_level, now):
-        return False
-    key = (chat_id, user_id)
-    _BUSY.add(key)
-    _LAST_USER[key] = now
-    ticket = next(_TICKETS)
+    ticket = next(_TICKETS)                    # الدور يتحدد لحظة وصول الرسالة، قبل أي انتظار
     _QUEUE.setdefault(chat_id, []).append(ticket)
+    key = (chat_id, user_id)
     typing_task: asyncio.Task | None = None
     human = human_delay_enabled()
+    busy = False
     try:
+        group = await settings.get(chat_id)
+        now = time.monotonic()
+        if not should_reply(chat_id, user_id, group.activity_level, now):
+            return False
+        _BUSY.add(key)
+        busy = True
+        _LAST_USER[key] = now
         tone = style.detect_tone(chat_id, user_id, message.text or "")
         speaker = context.clean_name(message.from_user)
         if tone in MOOD_REASONS:
@@ -239,7 +241,8 @@ async def reply(message) -> bool:
     finally:
         if typing_task is not None:
             typing_task.cancel()
-        _BUSY.discard(key)
+        if busy:
+            _BUSY.discard(key)
         queue = _QUEUE.get(chat_id)
         if queue and ticket in queue:
             queue.remove(ticket)
