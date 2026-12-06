@@ -396,8 +396,17 @@ class ServiceTests(SocialBase):
             self.assertFalse(await service.start(self.bot))
             self.assertIn("SOCIAL_DISABLED", service.REASON)
 
+    async def test_broken_session_gives_clear_reason_without_opening_it(self):
+        env = {"SOCIAL_SESSION_STRING": _real_session()[:280], "SESSION_STRING": "MUSIC", "API_ID": "1",
+               "API_HASH": "h", "SOCIAL_DISABLED": "", "SOCIAL_SESSION_FILE": "/nonexistent/naya.txt"}
+        with patch.object(service, "READY", False), patch.dict(os.environ, env), \
+                patch("pyrogram.Client") as client_cls:
+            self.assertFalse(await service.start(self.bot))
+        client_cls.assert_not_called()
+        self.assertIn("280 حرف والمفروض 362", service.REASON)
+
     async def test_refuses_music_assistant_session_without_opening_it(self):
-        env = {"SOCIAL_SESSION_STRING": "SAME", "SESSION_STRING": "SAME", "API_ID": "1", "API_HASH": "h",
+        env = {"SOCIAL_SESSION_STRING": _real_session(), "SESSION_STRING": _real_session(), "API_ID": "1", "API_HASH": "h",
                "SOCIAL_DISABLED": ""}
         with patch.object(service, "READY", False), patch.dict(os.environ, env), \
                 patch("pyrogram.Client") as client_cls:
@@ -406,7 +415,7 @@ class ServiceTests(SocialBase):
         self.assertIn("مساعد الموسيقى", service.REASON)
 
     async def test_refuses_when_logged_in_account_is_the_assistant(self):
-        env = {"SOCIAL_SESSION_STRING": "NAYA", "SESSION_STRING": "MUSIC", "API_ID": "1", "API_HASH": "h",
+        env = {"SOCIAL_SESSION_STRING": _real_session(), "SESSION_STRING": "MUSIC", "API_ID": "1", "API_HASH": "h",
                "SOCIAL_DISABLED": ""}
         fake = MagicMock()
         fake.start = AsyncMock()
@@ -421,7 +430,7 @@ class ServiceTests(SocialBase):
         self.assertIn("مساعد الموسيقى", service.REASON)
 
     async def test_starts_with_a_new_account(self):
-        env = {"SOCIAL_SESSION_STRING": "NAYA", "SESSION_STRING": "MUSIC", "API_ID": "1", "API_HASH": "h",
+        env = {"SOCIAL_SESSION_STRING": _real_session(), "SESSION_STRING": "MUSIC", "API_ID": "1", "API_HASH": "h",
                "SOCIAL_DISABLED": ""}
         fake = MagicMock()
         fake.start = AsyncMock()
@@ -432,7 +441,7 @@ class ServiceTests(SocialBase):
             self.assertEqual(service.ME_ID, 8123)
             self.assertTrue(service.READY)
         self.assertTrue(client_cls.call_args.kwargs["no_updates"])
-        self.assertEqual(client_cls.call_args.kwargs["session_string"], "NAYA")
+        self.assertEqual(client_cls.call_args.kwargs["session_string"], _real_session())
 
     async def test_join_and_introduce_says_it_is_ai(self):
         self.bot.get_chat_member.return_value = SimpleNamespace(status="administrator")
@@ -442,6 +451,54 @@ class ServiceTests(SocialBase):
         self.assertIn("ذكاء اصطناعي", text)
         self.assertIn("مش إنسانة", text)
         self.bot.send_message.assert_not_awaited()
+
+
+def _real_session():
+    import base64
+    import struct
+
+    packed = struct.pack(">BI?256sQ?", 2, 12345, False, b"k" * 256, 8123, False)
+    return base64.urlsafe_b64encode(packed).decode().rstrip("=")
+
+
+class SessionCleaningTests(unittest.TestCase):
+    def test_valid_session_length_and_common_paste_mistakes_are_fixed(self):
+        good = _real_session()
+        self.assertEqual(len(good), 362)
+        self.assertEqual(config.session_problem(good), "")
+        for pasted in (f"SOCIAL_SESSION_STRING={good}", f'"{good}"', f" {good[:100]}\n{good[100:]} ",
+                       f"SOCIAL_SESSION_STRING=SOCIAL_SESSION_STRING={good}", f"“{good}”"):
+            self.assertEqual(config.clean_session(pasted), good)
+
+    def test_broken_sessions_explain_the_problem_in_arabic(self):
+        good = _real_session()
+        self.assertIn("ناقصة", config.session_problem(good[:300]))
+        self.assertIn("300", config.session_problem(good[:300]))
+        self.assertIn("زايدة", config.session_problem(good + "abc"))
+        self.assertIn("Telethon", config.session_problem("1" + "A" * 352))
+        self.assertIn("حروف غلط", config.session_problem("!" * 362))
+
+    def test_session_file_is_used_when_env_is_missing_or_broken(self):
+        good = _real_session()
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "naya_session.txt")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(f"SOCIAL_SESSION_STRING={good}\n")
+            with patch.dict(os.environ, {"SOCIAL_SESSION_FILE": path, "SOCIAL_SESSION_STRING": ""}):
+                self.assertEqual(config.session_string(), good)
+            with patch.dict(os.environ, {"SOCIAL_SESSION_FILE": path, "SOCIAL_SESSION_STRING": good[:200]}):
+                self.assertEqual(config.session_string(), good)
+            with patch.dict(os.environ, {"SOCIAL_SESSION_FILE": os.path.join(folder, "none.txt"),
+                                         "SOCIAL_SESSION_STRING": good[:200]}):
+                self.assertEqual(config.session_string(), good[:200])
+
+    def test_session_file_is_gitignored(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        self.assertIn("naya_session.txt", (root / ".gitignore").read_text(encoding="utf-8"))
+        with patch.dict(os.environ, {"SOCIAL_SESSION_FILE": ""}):
+            self.assertEqual(config.session_file(), str(root / "naya_session.txt"))     # جنب main.py
 
 
 class StyleExamplesTests(unittest.TestCase):
