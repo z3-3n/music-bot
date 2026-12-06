@@ -77,6 +77,9 @@ async def disable(chat_id: int, actor: int) -> str:
     context.forget(chat_id)
     style.forget(chat_id)
     talk.forget(chat_id)
+    from zina.social import events
+
+    events.forget(chat_id)                          # فعالية شغالة؟ تنلغي
     initiative.forget(chat_id)
     group_memory.drop_pending(chat_id)
     _spawn(_say_goodbye_and_leave(chat_id))

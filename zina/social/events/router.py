@@ -1,0 +1,213 @@
+"""أوامر وأزرار الفعاليات. ما يمسك إلا أوامر الفعاليات بالضبط (مطابقة كاملة) وأزرار nev:،
+وفي وقت الفعالية: الإجابة الصح في «خمن المشهور» والنكت اللي ترد على بطاقة «ملك الضحك» —
+وحتى هذي تكمل بعدها لزينا عادي (الحماية والإحصائيات ما تتأثر).
+كل شي هنا يشتغل بس بالقروبات اللي نايا مفعّلة فيها.
+"""
+from __future__ import annotations
+
+import logging
+
+from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.filters import BaseFilter
+from aiogram.types import CallbackQuery, Message
+
+from zina.social import settings
+from zina.social.events import core, debate, guess, jokes, pulse, teams, whois
+
+log = logging.getLogger("zina.social.events")
+router = Router(name="zeena_social_events")
+
+START_COMMANDS = {
+    "مع او ضد": debate.KIND, "مع أو ضد": debate.KIND,
+    "فريق ضد فريق": teams.KIND,
+    "خمن المشهور": guess.KIND,
+    "من معنا": whois.KIND,
+    "ملك الضحك": jokes.KIND,
+}
+MENU_COMMANDS = ("فعاليات", "الفعاليات", "فعاليات نايا")
+STOP_COMMANDS = ("انهاء الفعالية", "إنهاء الفعالية", "الغاء الفعالية", "إلغاء الفعالية")
+PULSE_COMMANDS = ("نبض القروب",)
+EVENT_COMMANDS = (*START_COMMANDS, *MENU_COMMANDS, *STOP_COMMANDS, *PULSE_COMMANDS)
+DENIED = "🤏 الفعاليات يبدأها الأدمن وفوق"
+
+
+def clean(text: str | None) -> str:
+    return " ".join((text or "").strip().lstrip(".").rstrip("؟?!").split())
+
+
+def _group_on(message: Message) -> bool:
+    return message.chat.type in {"group", "supergroup"} and settings.is_enabled_cached(message.chat.id)
+
+
+class EventCommand(BaseFilter):
+    def __init__(self, commands):
+        self.commands = {clean(c) for c in commands}
+
+    async def __call__(self, message: Message) -> bool:
+        return bool(message.text) and _group_on(message) and clean(message.text) in self.commands
+
+
+class GuessAnswer(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        ev = core.running(message.chat.id)
+        if ev is None or ev.kind != guess.KIND or ev.stage != "open" or not message.text:
+            return False
+        if message.from_user is None or message.from_user.is_bot:
+            return False
+        from zina.profanity import find_insult
+
+        return guess.matches(message.text, ev.data["person"]) and not find_insult(message.text)
+
+
+class JokeEntry(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        ev = core.running(message.chat.id)
+        reply = message.reply_to_message
+        return bool(ev is not None and ev.kind == jokes.KIND and ev.stage == "collect" and message.text
+                    and reply is not None and reply.message_id == ev.card_id
+                    and message.from_user is not None and not message.from_user.is_bot)
+
+
+def menu_markup():
+    rows = [[core.button(debate.TITLE, "nev:go:debate"), core.button(teams.TITLE, "nev:go:teams")],
+            [core.button(guess.TITLE, "nev:go:guess"), core.button(whois.TITLE, "nev:go:whois")],
+            [core.button(jokes.TITLE, "nev:go:jokes"), core.button("نبض القروب ❤️", "nev:pulse")]]
+    return core.markup(rows)
+
+
+MENU_TEXT = (
+    "🎉 <b>فعاليات القروب</b>\nاختار فعالية (للأدمن وفوق) — أو اكتب اسمها:\n\n"
+    "⚖️ «مع أو ضد» — عبارة وتصويت ونقاش\n"
+    "⚔️ «فريق ضد فريق» — فريقين و5 أسئلة\n"
+    "🎭 «خمن المشهور» — تلميحات وأسرع واحد يعرف\n"
+    "👀 «من معنا» — مين موجود ونتعرف\n"
+    "😂 «ملك الضحك» — نكت وتصويت\n"
+    "❤️ «نبض القروب» — حالة القروب (للكل)\n\n"
+    "<i>لإيقاف فعالية شغالة: «إنهاء الفعالية»</i>"
+)
+
+
+async def _busy_text(chat_id: int) -> str:
+    ev = core.running(chat_id)
+    from zina.social import events
+
+    title = getattr(events.KINDS.get(ev.kind), "TITLE", "فعالية") if ev else "فعالية"
+    return f"فيه فعالية شغالة دحين ({title}) — خلّصوها أو «إنهاء الفعالية»"
+
+
+async def _start(bot, chat_id: int, user_id: int, kind: str) -> str:
+    """يرجّع رسالة للي طلب (فاضي = بدأت)."""
+    from zina.social import events
+
+    if not await core.can_start(bot, chat_id, user_id):
+        return DENIED
+    if core.running(chat_id):
+        return await _busy_text(chat_id)
+    ev = await events.start(kind, chat_id, user_id)
+    return "" if ev is not None else "ما قدرت أنزل الفعالية 😑 جرب بعد شوي"
+
+
+@router.message(EventCommand(START_COMMANDS))
+async def start_command(message: Message):
+    kind = START_COMMANDS[clean(message.text)]
+    problem = await _start(message.bot, message.chat.id, message.from_user.id if message.from_user else 0, kind)
+    if problem:
+        await message.reply(problem)
+
+
+@router.message(EventCommand(MENU_COMMANDS))
+async def menu_command(message: Message):
+    await message.reply(MENU_TEXT, reply_markup=menu_markup())
+
+
+@router.message(EventCommand(STOP_COMMANDS))
+async def stop_command(message: Message):
+    if not message.from_user or not await core.can_start(message.bot, message.chat.id, message.from_user.id):
+        await message.reply(DENIED)
+        return
+    ev = core.running(message.chat.id)
+    if ev is None or not core.cancel(message.chat.id):
+        await message.reply("ما فيه فعالية شغالة 🥱")
+        return
+    await core.edit(ev, "🛑 انلغت الفعالية.")
+    await message.reply("🛑 تم إنهاء الفعالية.")
+
+
+@router.message(EventCommand(PULSE_COMMANDS))
+async def pulse_command(message: Message):
+    if pulse.allowed(message.chat.id):
+        await message.reply(pulse.render(await pulse.stats(message.chat.id)))
+
+
+@router.message(GuessAnswer())
+async def guess_answer(message: Message):
+    ev = core.running(message.chat.id)
+    if ev is not None:
+        core.spawn(guess.answer(ev, message))
+    raise SkipHandler
+
+
+@router.message(JokeEntry())
+async def joke_entry(message: Message):
+    ev = core.running(message.chat.id)
+    if ev is not None:
+        core.spawn(jokes.submit(ev, message))
+    raise SkipHandler
+
+
+# ---------------------------------------------------------------- الأزرار
+def _same_card(ev: core.Event | None, callback: CallbackQuery, kind: str, stage: str) -> bool:
+    return bool(ev is not None and ev.kind == kind and ev.stage == stage and callback.message is not None
+                and callback.message.message_id == ev.card_id)
+
+
+@router.callback_query(F.data.startswith("nev:"))
+async def event_button(callback: CallbackQuery):
+    if callback.message is None or callback.message.chat.type not in {"group", "supergroup"}:
+        await callback.answer()
+        return
+    chat_id = callback.message.chat.id
+    user = callback.from_user
+    parts = (callback.data or "").split(":")
+    action = parts[1] if len(parts) > 1 else ""
+    ev = core.running(chat_id)
+    try:
+        if action == "go" and len(parts) == 3:
+            if not settings.is_enabled_cached(chat_id):
+                await callback.answer("نايا مو مفعّلة بهذا القروب", show_alert=True)
+                return
+            problem = await _start(callback.bot, chat_id, user.id, parts[2])
+            await callback.answer(problem or "يلا 🎉", show_alert=bool(problem))
+            return
+        if action == "pulse":
+            if not pulse.allowed(chat_id):
+                await callback.answer("شوي شوي 😅 جرب بعد دقيقة")
+                return
+            await callback.answer()
+            await core.send(chat_id, pulse.render(await pulse.stats(chat_id)))
+            return
+        if action == "deb" and len(parts) == 3 and parts[2] in {"pro", "con"} \
+                and _same_card(ev, callback, debate.KIND, "open"):
+            await callback.answer(debate.vote(ev, user, parts[2]))
+            return
+        if action == "who" and _same_card(ev, callback, whois.KIND, "open"):
+            await callback.answer(whois.here(ev, user))
+            return
+        if action == "tm" and ev is not None and ev.kind == teams.KIND:
+            if len(parts) == 3 and parts[2] == "join" and _same_card(ev, callback, teams.KIND, "join"):
+                await callback.answer(teams.join(ev, user))
+                return
+            if len(parts) == 5 and parts[2] == "a" and parts[3].isdigit() and parts[4].isdigit():
+                await callback.answer(await teams.answer(ev, user, int(parts[3]), int(parts[4])))
+                return
+        if action == "jok" and len(parts) == 3 and parts[2].isdigit() and _same_card(ev, callback, jokes.KIND, "vote"):
+            await callback.answer(jokes.vote(ev, user, int(parts[2])))
+            return
+        await callback.answer("الفعالية هذي خلصت ⌛")
+    except Exception:  # noqa: BLE001
+        log.exception("🎉 زر فعالية فشل")
+        try:
+            await callback.answer()
+        except Exception:  # noqa: BLE001
+            pass

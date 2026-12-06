@@ -82,6 +82,28 @@ CREATE TABLE IF NOT EXISTS social_group_memory(
   lines INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL DEFAULT 0
 );
+-- فعاليات القروب (مع أو ضد، فريق ضد فريق، خمن المشهور، من معنا، ملك الضحك) — النتيجة بس
+CREATE TABLE IF NOT EXISTS social_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  started_by INTEGER NOT NULL DEFAULT 0,   -- 0 = نايا بدأتها لحالها
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  participants INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_social_events_chat ON social_events(chat_id, started_at);
+-- نقاط الفعاليات لكل عضو (تتحول لنجوم في «نجوم القروب» بالمرحلة 5)
+CREATE TABLE IF NOT EXISTS social_event_points(
+  event_id INTEGER NOT NULL,
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  points INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_social_event_points_chat ON social_event_points(chat_id, at);
 """
 
 # أعمدة جديدة لجداول موجودة (إضافة بس — ما نغير ولا نحذف شي)

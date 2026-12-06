@@ -59,6 +59,7 @@ class State:
 
 _STATE: dict[int, State] = {}
 _RUNNING: set[int] = set()
+_EVENT_END: dict[int, float] = {}       # آخر فعالية خلصت بكل قروب (بعدها مدة سكوت جديدة 5–10 دقايق)
 _BACKGROUND: set[asyncio.Task] = set()
 _sleep = asyncio.sleep              # الاختبارات تبدّله
 
@@ -136,13 +137,17 @@ def decide(chat_id: int, group: settings.GroupSettings, now: float, *, ai_left: 
         return "not_ready"
     if chat_id in _RUNNING:
         return "running"
+    from zina.social.events import core as events
+
+    if events.running(chat_id):
+        return "event"                             # فيه فعالية شغالة ← ما تقاطعها بسالفة
     if now < st.retry_at:
         return "retry_later"
     if not st.target:
         st.target = rng.uniform(*silence_range(group.activity_level))
     last_human = activity.last_human(chat_id)
-    if now - max(last_human, st.last_at) < st.target:
-        return "chatting" if last_human >= st.last_at else "waiting"
+    if now - max(last_human, st.last_at, _EVENT_END.get(chat_id, 0.0)) < st.target:
+        return "chatting" if last_human >= max(st.last_at, _EVENT_END.get(chat_id, 0.0)) else "waiting"
     if ai_left < max(1, int(ai_limit * AI_RESERVE)):
         return "ai_reserve"
     return "go"
@@ -191,6 +196,14 @@ def build_messages(chat_id: int, topic: dict, now: float, summary: str = "") -> 
             ignored=st.unanswered + (1 if st.open_id else 0),
         )},
     ]
+
+
+def note_event_end(chat_id: int, now: float | None = None) -> None:
+    """خلصت فعالية: تنتظر مدة سكوت جديدة (5–10 دقايق حسب المستوى) قبل ما تفتح سالفة."""
+    _EVENT_END[chat_id] = time.time() if now is None else now
+    st = _STATE.get(chat_id)
+    if st is not None:
+        st.target = 0.0
 
 
 def note_human(message, now: float | None = None) -> None:
@@ -242,8 +255,11 @@ async def run(chat_id: int, group: settings.GroupSettings, now: float | None = N
 
         if talk.human_delay_enabled():
             await _sleep(talk.typing_seconds(text))
-        if activity.last_human(chat_id) != before or not settings.is_enabled_cached(chat_id):
-            return False                           # أحد تكلم وهي تكتب ← ما تقاطع
+        from zina.social.events import core as events
+
+        if activity.last_human(chat_id) != before or not settings.is_enabled_cached(chat_id) \
+                or events.running(chat_id):
+            return False                           # أحد تكلم (أو بدأت فعالية) وهي تكتب ← ما تقاطع
         message_id = await service.send(chat_id, text)
         if not message_id:
             st.retry_at = now + AI_FAIL_RETRY
@@ -283,9 +299,39 @@ async def tick(now: float | None = None) -> int:
         if chat_id not in _STATE:
             await load(chat_id, now)
         if decide(chat_id, group, now, ai_left=ai.budget_left(), ai_limit=ai.daily_limit()) == "go":
-            _spawn(run(chat_id, group, now))
+            from zina.social import events
+
+            st = state(chat_id)
+            if await events.auto_due(chat_id, st.unanswered + (1 if st.open_id else 0), now):
+                _spawn(run_event(chat_id, now))     # القروب ميت: فعالية بدل سالفة
+            else:
+                _spawn(run(chat_id, group, now))
             started += 1
     return started
+
+
+async def run_event(chat_id: int, now: float | None = None) -> bool:
+    """نايا تبدأ فعالية لحالها (زينا ينزل البطاقة وهي تعلّق)."""
+    now = time.time() if now is None else now
+    if chat_id in _RUNNING:
+        return False
+    _RUNNING.add(chat_id)
+    st = state(chat_id)
+    try:
+        from zina.social import events
+
+        if await events.auto_start(chat_id, now):
+            st.unanswered, st.open_id, st.target = 0, 0, 0.0
+            log.info("🌸 نايا بدأت فعالية في %s", chat_id)
+            return True
+        st.retry_at = now + AI_FAIL_RETRY
+        return False
+    except Exception:  # noqa: BLE001
+        log.exception("🌸 بدء فعالية فشل")
+        st.retry_at = now + AI_FAIL_RETRY
+        return False
+    finally:
+        _RUNNING.discard(chat_id)
 
 
 async def worker() -> None:
@@ -319,3 +365,4 @@ async def status_line(chat_id: int, group: settings.GroupSettings, now: float | 
 
 def forget(chat_id: int) -> None:
     _STATE.pop(chat_id, None)
+    _EVENT_END.pop(chat_id, None)

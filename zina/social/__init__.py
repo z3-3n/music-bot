@@ -9,12 +9,24 @@ import asyncio
 import logging
 import time
 
+from aiogram import Router
+
 from zina.social import activity, db, group_memory, initiative, memory, names, service, settings
-from zina.social.commands import SOCIAL_COMMANDS, router
+from zina.social.commands import SOCIAL_COMMANDS
+from zina.social.commands import router as commands_router
+from zina.social.events import core as events_core
+from zina.social.events.router import EVENT_COMMANDS
+from zina.social.events.router import router as events_router
 from zina.social.middleware import SocialObserverMiddleware
+
+# راوتر نايا: الفعاليات أول (أوامرها بالضبط + أزرار nev:)، بعدها أوامر نايا والكلام الموجّه لها
+router = Router(name="zeena_social_root")
+router.include_router(events_router)
+router.include_router(commands_router)
 
 log = logging.getLogger("zina.social")
 _TASKS: list[asyncio.Task] = []
+EVENTS_KEEP_DAYS = 100               # نتايج الفعاليات ونقاطها (تكفي للنجوم الشهرية + مقارنة بالشهر اللي قبله)
 
 
 async def start_social(bot) -> bool:
@@ -48,12 +60,17 @@ async def _prune_worker() -> None:
             await memory.prune()
             await db.execute("DELETE FROM social_initiatives WHERE at < strftime('%s','now') - ?",
                              (initiative.KEEP_DAYS * 86400,))
+            await db.execute("DELETE FROM social_events WHERE started_at < strftime('%s','now') - ?",
+                             (EVENTS_KEEP_DAYS * 86400,))
+            await db.execute("DELETE FROM social_event_points WHERE at < strftime('%s','now') - ?",
+                             (EVENTS_KEEP_DAYS * 86400,))
         except Exception:  # noqa: BLE001
             log.exception("🌸 تنظيف ذاكرة نايا فشل")
         await asyncio.sleep(6 * 3600)
 
 
 async def stop_social() -> None:
+    events_core.cancel_all()
     for task in _TASKS:
         task.cancel()
     await asyncio.gather(*_TASKS, return_exceptions=True)
@@ -65,4 +82,4 @@ async def stop_social() -> None:
     await service.stop()
 
 
-__all__ = ["router", "start_social", "stop_social", "SocialObserverMiddleware", "SOCIAL_COMMANDS"]
+__all__ = ["router", "start_social", "stop_social", "SocialObserverMiddleware", "SOCIAL_COMMANDS", "EVENT_COMMANDS"]
