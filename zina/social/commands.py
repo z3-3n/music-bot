@@ -13,7 +13,7 @@ from aiogram import Router
 from aiogram.filters import BaseFilter
 from aiogram.types import Message
 
-from zina.social import addressing, ai, config, control, panel, service, settings, talk
+from zina.social import addressing, ai, config, context, control, memory, panel, service, settings, talk
 
 router = Router(name="zeena_social")
 
@@ -21,7 +21,8 @@ ENABLE_COMMANDS = ("تفعيل نايا", "تفعيل زينا الاجتماع�
 DISABLE_COMMANDS = ("تعطيل نايا", "تعطيل زينا الاجتماعية")
 PANEL_COMMANDS = ("لوحة نايا", "اعدادات نايا", "إعدادات نايا")
 STATUS_COMMANDS = ("حالة نايا",)
-SOCIAL_COMMANDS = (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *PANEL_COMMANDS, *STATUS_COMMANDS)
+FORGET_COMMANDS = ("حذف ذاكرة نايا", "مسح ذاكرة نايا")
+SOCIAL_COMMANDS = (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *PANEL_COMMANDS, *STATUS_COMMANDS, *FORGET_COMMANDS)
 
 
 def _clean(text: str | None) -> str:
@@ -65,6 +66,15 @@ async def disable_command(message: Message):
 async def panel_command(message: Message):
     if await _allowed(message):
         await panel.show(message, message.chat.id, message.from_user.id, edit=False)
+
+
+@router.message(SocialCommand(FORGET_COMMANDS))
+async def forget_command(message: Message):
+    """يمسح ذاكرة نايا لهذا القروب (محادثاتها ومواقفها). الأسماء اللي قالها الأعضاء تبقى."""
+    if await _allowed(message):
+        await memory.forget_chat(message.chat.id)
+        context.forget(message.chat.id)
+        await message.reply(f"🧹 تم مسح ذاكرة {config.name()} لهذا القروب (سوالفها ومواقفها).")
 
 
 @router.message(SocialCommand(STATUS_COMMANDS))

@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import random
 import re
 import time
 
@@ -26,6 +27,10 @@ _COMPLIMENT = re.compile(r"ذوق|تسلمي|تسلمين|كفو|عسى|الله
                          r"دمك خفيف|ضحكتيني|مبدعة|ما قصرتي")
 _JOKE = re.compile(r"ه{3,}|خخخ|😂|🤣|😆|😹")
 
+_RUDE = re.compile(
+    r"غبية|غبيه|حمارة|حماره|كلبة|كلبه|تافهة|تافهه|سخيفة|سخيفه|بايخة|بايخه|اسكتي|انقلعي|انطمي|اخرسي|"
+    r"وجهك|مالك داعي|محد سألك|ما احد سألك|مش طايقك|كرهتك|(?:ا|أ)كرهك|ثقيلة دم|دمك ثقيل|روحي انقلعي"
+)
 _FLIRT_LOG: dict[tuple[int, int], list[float]] = {}
 
 LAUGH_EMOJI = re.compile(r"[😂🤣😆😁😄😅😹😜🤪]")
@@ -40,9 +45,22 @@ _MARKDOWN = re.compile(r"[*_`#]+")
 HUMAN_CLAIM_FIX = "أنا شخصية ذكاء اصطناعي، بس دمي خفيف والله 🌚"
 
 
+def is_rude(text: str) -> bool:
+    if _RUDE.search(text or ""):
+        return True
+    try:
+        from zina.profanity import find_insult
+
+        return bool(find_insult(text))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def detect_tone(chat_id: int, user_id: int, text: str, now: float | None = None) -> str:
-    """يرجّع: firm / flirt / clarified / joke / warm / normal."""
+    """يرجّع: rude / firm / flirt / clarified / joke / warm / normal."""
     now = time.time() if now is None else now
+    if is_rude(text):
+        return "rude"
     key = (chat_id, user_id)
     history = [t for t in _FLIRT_LOG.get(key, []) if now - t < FLIRT_WINDOW]
     if history and _JOKE_CLARIFY.search(text):
@@ -63,6 +81,8 @@ def detect_tone(chat_id: int, user_id: int, text: str, now: float | None = None)
 
 
 TONE_HINTS = {
+    "rude": ("هذا العضو غلط عليك: ردي بقوة وثقة ومختصر، بدون سب ولا إهانة وبدون إيموجي ضحك، "
+             "وبيّني إنك منزعجة منه شوية."),
     "firm": ("هذا العضو قلب السالفة غزل أكثر من مرة: صديه بحزم ذكي ومختصر، بدون إهانة وبدون أي إيموجي ضحك "
              "(لو احتجتي إيموجي: 😒 أو 🙄 أو 😑 أو 🌚)."),
     "flirt": "فيه غزل خفيف: ردي بذكاء ولطف وغيّري السالفة، بدون ما تتجاوبي مع الغزل.",
@@ -82,18 +102,52 @@ def _normalize(text: str) -> str:
     return re.sub(r"[^\w\s]", "", " ".join(text.split())).strip()
 
 
+_DIALECT = [(re.compile(rf"(?<![\w]){src}(?![\w])"), dst) for src, dst in (
+    ("لماذا", "ليش"), ("ماذا", "ايش"), ("وش", "ايش"), ("الآن", "دحين"), ("الان", "دحين"), ("الحين", "دحين"),
+    ("هذا", "ذا"), ("هذه", "ذي"), ("ابغى", "اشتي"), ("أبغى", "اشتي"), ("حسناً", "طيب"), ("حسنا", "طيب"),
+)]
+
+
+def to_dialect(text: str) -> str:
+    """يبدّل كلمات فصحى/خليجية واضحة بالصنعاني (ليش، ايش، دحين، ذا، ذي، اشتي)."""
+    for pattern, replacement in _DIALECT:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def strip_names(text: str, names: list[str] | None) -> str:
+    """يشيل اسم الشخص من بداية الرد ونهايته (يا فلان، ...)، ويبدّل الاسم المزخرف بالعادي."""
+    for raw in sorted({n.strip() for n in (names or []) if n and len(n.strip()) >= 2}, key=len, reverse=True):
+        name = re.escape(raw)
+        # نداء بالبداية بس («يا علي ...» أو «علي، ...») — «علي قال ...» تبقى لأنها جزء من الكلام
+        text = re.sub(rf"^\s*(?:يا\s*{name}\s*[،,!:.\-–]*|{name}\s*[،,!:.\-–]+)\s*", "", text)
+        text = re.sub(rf"\s*[،,]?\s*يا\s*{name}(?=\s*[؟?!.🌚😒🙄😑😂🤣]*\s*$)", "", text)
+    return text
+
+
 def clean_reply(text: str, *, tone: str = "normal", previous: list[str] | None = None,
-                max_chars: int = 320) -> str:
-    """ينظف رد الذكاء. يرجّع "" لو الرد ما يصلح يترسل."""
+                max_chars: int = 320, names: list[str] | None = None, plain: str = "") -> str:
+    """ينظف رد الذكاء. يرجّع "" لو الرد ما يصلح يترسل.
+
+    names: اسم الشخص (العادي والمزخرف) عشان ما تبدأ فيه. plain: اسمه العادي يحل محل المزخرف لو انكتب.
+    """
     text = (text or "").strip().strip("\"'«»“”")
     text = _PREFIX.sub("", text)
+    text = strip_names(text, names)
+    from zina.social.names import plain_name
+
+    for raw in names or []:
+        # الاسم المزخرف ← العادي (ولو ما له شكل عادي أصلاً، رموز/إيموجي، نشيله)
+        if raw and raw != plain and len(raw) >= 2 and raw in text and (plain or not plain_name(raw)):
+            text = text.replace(raw, plain)
+    text = to_dialect(text)
     text = _MARKDOWN.sub("", text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     text = "\n".join(lines[:3])
     if _HUMAN_CLAIM.search(text):
         return HUMAN_CLAIM_FIX
     text = _ENDEARMENTS.sub("", text).strip(" ،,")
-    if tone == "firm":
+    if tone in {"firm", "rude"}:
         text = LAUGH_EMOJI.sub("", _LAUGH_TEXT.sub("", text))
     if len(text) > max_chars:
         cut = max(text.rfind(mark, 0, max_chars) for mark in (".", "؟", "!", "\n", "،"))
@@ -104,3 +158,15 @@ def clean_reply(text: str, *, tone: str = "normal", previous: list[str] | None =
     if previous and _normalize(text) in {_normalize(p) for p in previous}:
         return ""
     return text
+
+
+_QUESTION = re.compile(r"[؟?]|^(?:ايش|إيش|ليش|كيف|فين|وين|متى|مين|من|هل|كم|وش)\b")
+
+
+def length_hint(text: str, rng=None) -> str:
+    """رسالة قصيرة وما فيها سؤال ← نطلب رد قصير جداً (مثل الناس)."""
+    rng = rng or random
+    body = (text or "").strip()
+    if len(body) <= 35 and not _QUESTION.search(body) and rng.random() < 0.7:
+        return "ردك هذي المرة قصير جداً: كلمتين لخمس كلمات بس."
+    return ""

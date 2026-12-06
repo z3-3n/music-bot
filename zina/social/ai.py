@@ -2,6 +2,7 @@
 
 الترتيب (يتغير من SOCIAL_AI_ORDER):
   1. Gemini      — GEMINI_API_KEY, GEMINI_API_KEY_2 ...      (مجاني بدون بطاقة)
+                   النموذج: GEMINI_MODEL (أو SOCIAL_GEMINI_MODELS)، وبعده gemini-flash-lite-latest احتياطي
   2. OpenRouter  — OPENROUTER_API_KEY, OPENROUTER_API_KEY_2 ... (نماذج :free)
   3. Groq        — نفس مفاتيح زينا (GROQ_API_KEY ...) — آخر شي، عشان ما ناخذ حصة ألعاب زينا
 
@@ -25,6 +26,7 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_GEMINI_MODELS = "gemini-flash-lite-latest,gemini-flash-latest"
 DEFAULT_OPENROUTER_MODELS = "openrouter/free"
+DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b"
 DEFAULT_ORDER = "gemini,openrouter,groq"
 DEFAULT_DAILY_LIMIT = 400
 
@@ -85,7 +87,10 @@ def build_pool(env=None) -> SocialPool:
     available = {
         "gemini": (
             _numbered_keys(env, "GEMINI_API_KEY"), GEMINI_BASE_URL,
-            _split(env.get("SOCIAL_GEMINI_MODELS", DEFAULT_GEMINI_MODELS)),
+            # النموذج اللي يحدده المالك أول (SOCIAL_GEMINI_MODELS أو GEMINI_MODEL)، وبعده الاحتياطي:
+            # لو اسمه غلط أو انحذف، يتبرّد لحاله ونكمل على اللي بعده.
+            _unique([*_split(env.get("SOCIAL_GEMINI_MODELS") or env.get("GEMINI_MODEL") or env.get("GEMINI_MODELS")),
+                     *_split(DEFAULT_GEMINI_MODELS)]),
         ),
         "openrouter": (
             _numbered_keys(env, "OPENROUTER_API_KEY"), OPENROUTER_BASE_URL,
@@ -93,10 +98,8 @@ def build_pool(env=None) -> SocialPool:
         ),
         "groq": (
             groq_keys(env), GROQ_BASE_URL,
-            _split(env.get("SOCIAL_GROQ_MODELS")) or _unique([
-                (env.get("AI_MODEL") or "openai/gpt-oss-20b").strip(),
-                *_split(env.get("AI_FALLBACK_MODELS", "openai/gpt-oss-120b")),
-            ]),
+            # الأكبر أول: عربيته ولهجته أحسن بكثير من 20b
+            _split(env.get("SOCIAL_GROQ_MODELS", DEFAULT_GROQ_MODELS)),
         ),
     }
     routes: list[tuple[Provider, list[str]]] = []
@@ -111,6 +114,7 @@ def build_pool(env=None) -> SocialPool:
 
 POOL: SocialPool | None = None
 _USAGE = {"day": "", "count": 0}
+LAST_OK = {"provider": "", "model": ""}       # آخر مزوّد/نموذج رد بنجاح (يظهر في «حالة نايا»)
 
 
 def pool() -> SocialPool:
@@ -142,7 +146,10 @@ def status_line() -> str:
     current = pool()
     if not current.configured:
         return "🔴 ما فيه مفاتيح ذكاء (GEMINI_API_KEY أو GROQ_API_KEY)"
-    return f"🟢 {current.describe()} · باقي اليوم {max(0, budget_left())}"
+    line = f"🟢 {current.describe()} · باقي اليوم {max(0, budget_left())}"
+    if LAST_OK["model"]:
+        line += f"\nآخر رد من: {LAST_OK['provider'].split('#')[0]} / {LAST_OK['model']}"
+    return line
 
 
 async def chat(messages: list[dict], *, max_tokens: int = 220, temperature: float = 0.9,
@@ -159,6 +166,7 @@ async def chat(messages: list[dict], *, max_tokens: int = 220, temperature: floa
                                     timeout=timeout, reasoning="low")
         text = (result.choices[0].message.content or "").strip()
         if text:
+            LAST_OK.update(provider=str(getattr(result, "provider", "")), model=str(getattr(result, "model", "")))
             return text
         # رد فاضي (بعض النماذج تصرف التوكنات على التفكير): نبرّد هذا النموذج شوي ونجرب غيره
         for provider, models in current.routes:

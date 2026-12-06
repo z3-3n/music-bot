@@ -36,6 +36,34 @@ CREATE TABLE IF NOT EXISTS social_audit(
   created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_social_audit_chat ON social_audit(chat_id, id);
+-- أسماء الأعضاء بحروف عادية (اللي قالوها بأنفسهم «اسمي ...») — دائمة
+CREATE TABLE IF NOT EXISTS social_people(
+  user_id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'self',
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+-- ذاكرة محادثة نايا مع كل عضو بكل قروب (أسبوع، وآخر 12 تبادل بس)
+CREATE TABLE IF NOT EXISTS social_dialogue(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  role TEXT NOT NULL,                 -- user / naya
+  text TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_social_dialogue_user ON social_dialogue(chat_id, user_id, id);
+CREATE INDEX IF NOT EXISTS idx_social_dialogue_at ON social_dialogue(at);
+-- مواقف نايا مع الأعضاء (مين نرفزها وليش) — أسبوع
+CREATE TABLE IF NOT EXISTS social_mood(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_social_mood_chat ON social_mood(chat_id, at);
 """
 
 _READY: set[str] = set()
