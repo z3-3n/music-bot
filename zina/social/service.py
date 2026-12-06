@@ -219,6 +219,18 @@ async def leave(chat_id: int) -> None:
 
 
 # ═══════════════════════════ الإرسال ═══════════════════════════
+async def typing(chat_id: int) -> None:
+    """«نايا تكتب...» — شكلي بس، وأي خطأ يتجاهل."""
+    if not READY:
+        return
+    try:
+        from pyrogram import enums
+
+        await CLIENT.send_chat_action(chat_id, enums.ChatAction.TYPING)
+    except Exception:  # noqa: BLE001
+        log.debug("naya typing", exc_info=True)
+
+
 def _global_budget_ok(now: float) -> bool:
     while _SENT_TIMES and now - _SENT_TIMES[0] > 60:
         _SENT_TIMES.popleft()
@@ -258,5 +270,9 @@ async def send(chat_id: int, text: str, reply_to: int | None = None) -> int | No
             sent_at = time.monotonic()
             _SENT_TIMES.append(sent_at)
             _LAST_IN_CHAT[chat_id] = sent_at
-            return getattr(message, "id", None)
+            message_id = getattr(message, "id", None)
+            from zina.social import context
+
+            context.add_naya(chat_id, text, message_id or 0)
+            return message_id
     return None

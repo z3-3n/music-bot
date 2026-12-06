@@ -1,0 +1,350 @@
+"""نايا — المرحلة 2: الذكاء متعدد المزودين، النبرة، السياق، والرد."""
+import os
+import random
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+
+import zina.db as zina_db
+from zina.ai_pool import AIUnavailable
+from zina.social import ai, context, persona, service, settings, style, talk
+
+CHAT = -100555
+MEMBER = 66
+NAYA = 7000
+
+
+def _env(**extra):
+    base = {"GEMINI_API_KEY": "g1", "GEMINI_API_KEY_2": "g2", "OPENROUTER_API_KEY": "o1",
+            "GROQ_API_KEY": "q1", "AI_MODEL": "openai/gpt-oss-20b", "AI_FALLBACK_MODELS": ""}
+    base.update(extra)
+    return base
+
+
+class PoolTests(unittest.IsolatedAsyncioTestCase):
+    def test_order_gemini_openrouter_then_groq_last(self):
+        pool = ai.build_pool(_env())
+        names = [p.name for p, _m in pool.routes]
+        self.assertEqual(names, ["gemini#1", "gemini#2", "openrouter#1", "groq#1"])
+        providers = [p.name.split("#")[0] for p, _m in pool.candidates()]
+        self.assertEqual(providers[0], "gemini")
+        self.assertEqual(providers[-1], "groq")
+        self.assertIn("Gemini (2)", pool.describe())
+        self.assertNotIn("g1", pool.describe())                          # المفاتيح ما تنطبع
+
+    def test_keys_rotate_inside_a_provider(self):
+        pool = ai.build_pool(_env())
+        first = [p.name for p, _m in pool.candidates()][0]
+        second = [p.name for p, _m in pool.candidates()][0]
+        self.assertEqual({first, second}, {"gemini#1", "gemini#2"})
+
+    def test_groq_only_still_works_and_custom_order(self):
+        pool = ai.build_pool({"GROQ_API_KEY": "q1"})
+        self.assertTrue(pool.configured)
+        self.assertEqual([p.name for p, _m in pool.routes], ["groq#1"])
+        self.assertFalse(ai.build_pool({}).configured)
+        pool = ai.build_pool(_env(SOCIAL_AI_ORDER="groq,gemini"))
+        self.assertEqual(pool.routes[0][0].name, "groq#1")
+        self.assertNotIn("openrouter#1", [p.name for p, _m in pool.routes])
+
+    def test_cooled_provider_is_skipped(self):
+        pool = ai.build_pool(_env(GEMINI_API_KEY_2=""))
+        gemini = pool.routes[0][0]
+        for model in pool.routes[0][1]:
+            pool._cool(gemini, model, 600, "test")
+        self.assertNotIn("gemini#1", [p.name for p, _m in pool.candidates()])
+
+    async def test_gemini_payload_has_no_groq_only_fields_and_fails_over(self):
+        pool = ai.build_pool(_env(GEMINI_API_KEY_2="", OPENROUTER_API_KEY=""))
+        sent = []
+
+        async def fake_post(provider, path, timeout, **kwargs):
+            sent.append((provider.name, kwargs["json"]))
+            if provider.name.startswith("gemini"):
+                return httpx.Response(429, text="quota per day", headers={})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "هلا والله"}}]})
+
+        with patch.object(pool, "_post", side_effect=fake_post), patch.object(ai, "POOL", pool), \
+                patch.dict(os.environ, {"SOCIAL_AI_DAILY_LIMIT": "50"}):
+            ai._USAGE.update(day="", count=0)
+            self.assertEqual(await ai.chat([{"role": "user", "content": "x"}]), "هلا والله")
+        gemini_payload = sent[0][1]
+        self.assertTrue(sent[0][0].startswith("gemini"))
+        self.assertNotIn("reasoning_effort", gemini_payload)
+        self.assertEqual(sent[-1][0], "groq#1")
+        self.assertEqual(sent[-1][1]["reasoning_effort"], "low")
+
+    async def test_daily_budget_and_empty_reply_retry(self):
+        pool = ai.build_pool({"GROQ_API_KEY": "q1", "AI_MODEL": "m1", "AI_FALLBACK_MODELS": "m2"})
+        replies = iter([
+            SimpleNamespace(provider="groq#1", model="m1",
+                            choices=[SimpleNamespace(message=SimpleNamespace(content=""))]),
+            SimpleNamespace(provider="groq#1", model="m2",
+                            choices=[SimpleNamespace(message=SimpleNamespace(content="تمام"))]),
+        ])
+        with patch.object(ai, "POOL", pool), patch.object(pool, "chat", new=AsyncMock(side_effect=lambda **k: next(replies))), \
+                patch.dict(os.environ, {"SOCIAL_AI_DAILY_LIMIT": "3"}):
+            ai._USAGE.update(day="", count=0)
+            self.assertEqual(await ai.chat([]), "تمام")
+            self.assertTrue(pool._cooled(pool.routes[0][0], "m1", ai.time.monotonic()))
+            ai._USAGE["count"] = 3
+            with self.assertRaises(AIUnavailable):
+                await ai.chat([])
+
+
+class ToneTests(unittest.TestCase):
+    def setUp(self):
+        style._FLIRT_LOG.clear()
+
+    def test_flirt_escalates_to_firm_and_joke_clarification_resets(self):
+        self.assertEqual(style.detect_tone(CHAT, MEMBER, "احبك يا نايا", now=0), "flirt")
+        self.assertEqual(style.detect_tone(CHAT, MEMBER, "تتزوجيني؟", now=60), "flirt")
+        self.assertEqual(style.detect_tone(CHAT, MEMBER, "يا قمر 😍😘", now=120), "firm")
+        self.assertEqual(style.detect_tone(CHAT, 99, "احبك", now=120), "flirt")      # عضو ثاني مستقل
+        self.assertEqual(style.detect_tone(CHAT, MEMBER, "خلاص والله امزح", now=180), "clarified")
+        self.assertEqual(style.detect_tone(CHAT, MEMBER, "احبك", now=240), "flirt")
+
+    def test_flirt_window_expires(self):
+        for t in (0, 10):
+            style.detect_tone(CHAT, MEMBER, "احبك", now=t)
+        self.assertEqual(style.detect_tone(CHAT, MEMBER, "احبك", now=style.FLIRT_WINDOW + 100), "flirt")
+
+    def test_compliment_is_not_flirt(self):
+        self.assertEqual(style.detect_tone(CHAT, MEMBER, "ذوق والله، تسلمي"), "warm")
+        self.assertEqual(style.detect_tone(CHAT, MEMBER, "هههههه قوية"), "joke")
+        self.assertEqual(style.detect_tone(CHAT, MEMBER, "وش رايك بالموضوع؟"), "normal")
+        self.assertFalse(style._FLIRT_LOG)
+
+
+class CleanReplyTests(unittest.TestCase):
+    def test_cleaning_rules(self):
+        self.assertEqual(style.clean_reply("نايا: **هلا** بالجميع"), "هلا بالجميع")
+        self.assertEqual(style.clean_reply("«تمام يا حبيبي، كيفك؟»"), "تمام، كيفك؟")
+        self.assertEqual(style.clean_reply("عمري ما شفت كذا 😂"), "عمري ما شفت كذا 😂")
+        self.assertEqual(style.clean_reply("روحي نامي بدري"), "روحي نامي بدري")
+        self.assertEqual(style.clean_reply("خلك محترم ههههه 😂", tone="firm"), "خلك محترم")
+        self.assertEqual(style.clean_reply("لا أنا إنسانة حقيقية"), style.HUMAN_CLAIM_FIX)
+        self.assertEqual(style.clean_reply("مش بوت أنا"), style.HUMAN_CLAIM_FIX)
+        self.assertEqual(style.clean_reply("سطر1\nسطر2\nسطر3\nسطر4"), "سطر1\nسطر2\nسطر3")
+        self.assertEqual(style.clean_reply("نفس الكلام!", previous=["نفس الكلام"]), "")
+        self.assertEqual(style.clean_reply("   "), "")
+        long = ("كلام طويل جداً. " * 40).strip()
+        self.assertLessEqual(len(style.clean_reply(long)), 320)
+
+
+class ContextTests(unittest.TestCase):
+    def setUp(self):
+        context._BUFFERS.clear()
+
+    def test_private_data_is_stripped(self):
+        cleaned = context.clean_text("رقمي 0096777123456 وايميلي a.b@x.com وhttps://t.me/x و@someone123")
+        for leaked in ("777123456", "a.b@x.com", "t.me", "someone123"):
+            self.assertNotIn(leaked, cleaned)
+        self.assertIn("[رقم]", cleaned)
+
+    def test_buffer_is_bounded_and_transcript(self):
+        for i in range(context.MAX_MESSAGES + 10):
+            context.add(CHAT, MEMBER, "علي", f"رسالة {i}", now=1000 + i)
+        self.assertEqual(len(context._BUFFERS[CHAT]), context.MAX_MESSAGES)
+        context.add_naya(CHAT, "هلا علي")
+        context.add(CHAT, 5, "سارة", "صح", reply_to_name="نايا")
+        lines = context.recent(CHAT, 3)
+        text = context.transcript(lines)
+        self.assertIn("نايا (أنتِ): هلا علي", text)
+        self.assertIn("سارة ← رد على نايا: صح", text)
+        self.assertEqual(context.naya_recent_texts(CHAT), ["هلا علي"])
+        old = context.recent(CHAT, 50, now=10**12)
+        self.assertEqual(old, [])
+
+
+class PersonaTests(unittest.TestCase):
+    def test_prompt_has_rules_and_tone_examples(self):
+        prompt = persona.system_prompt("firm", random.Random(1))
+        self.assertIn("«نايا»", prompt)
+        self.assertIn("لا تدّعي أبداً إنك إنسانة", prompt)
+        examples = persona.pick_examples("firm", random.Random(1))
+        self.assertEqual(len(examples), 5)
+        self.assertTrue(any(e in persona._examples()["boundaries"] for e in examples))
+        self.assertLess(len(prompt), 2500)                                  # نوفّر التوكنات
+        user = persona.user_prompt("علي: هلا", "سارة", "نايا كيفك", gender_note="خاطبها بالمؤنث",
+                                   tone_hint="جاريه")
+        self.assertIn("آخر السوالف بالقروب:\nعلي: هلا", user)
+        self.assertIn("رسالة سارة لك الحين: «نايا كيفك»", user)
+
+
+def _msg(text, user_id=MEMBER, message_id=9):
+    return SimpleNamespace(text=text, message_id=message_id, chat=SimpleNamespace(id=CHAT, type="supergroup"),
+                           from_user=SimpleNamespace(id=user_id, is_bot=False, first_name="علي", full_name="علي"))
+
+
+class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.patches = [
+            patch.object(zina_db, "DB_PATH", os.path.join(self.tmp, "z.sqlite3")),
+            patch.dict(os.environ, {"SOCIAL_DB_PATH": os.path.join(self.tmp, "s.sqlite3")}),
+            patch.object(service, "READY", True), patch.object(service, "ME_ID", NAYA),
+            patch.object(service, "typing", new=AsyncMock()),
+            patch.object(talk, "_sleep", new=AsyncMock()),           # بدون انتظار حقيقي
+            patch.object(talk, "NO_QUOTE_CHANCE", 0.0),               # دايم يقتبس (إلا باختبار الاقتباس)
+            patch.dict(os.environ, {"SOCIAL_HUMAN_DELAY": "1"}),
+        ]
+        for p in self.patches:
+            p.start()
+        await zina_db.init_db()
+        for store in (talk._LAST_USER, talk._HOURLY, talk._LAST_FALLBACK, style._FLIRT_LOG, context._BUFFERS):
+            store.clear()
+        talk._BUSY.clear()
+        settings.ENABLED.clear()
+        await settings.set_enabled(CHAT, True, 1)
+        self.send = AsyncMock(return_value=55)
+        self.send_patch = patch.object(service, "send", new=self.send)
+        self.send_patch.start()
+
+    async def asyncTearDown(self):
+        self.send_patch.stop()
+        for p in reversed(self.patches):
+            p.stop()
+        settings.ENABLED.clear()
+
+    async def test_reply_uses_ai_cleans_and_replies_to_message(self):
+        context.add(CHAT, 5, "سارة", "مين يحب القهوة؟")
+        with patch.object(ai, "chat", new=AsyncMock(return_value="نايا: أنا أحب القهوة يا حبيبي ☕")) as chat:
+            self.assertTrue(await talk.reply(_msg("نايا وانتي؟")))
+        self.send.assert_awaited_once_with(CHAT, "أنا أحب القهوة ☕", reply_to=9)
+        prompt = chat.await_args.args[0]
+        self.assertEqual(prompt[0]["role"], "system")
+        self.assertIn("سارة: مين يحب القهوة؟", prompt[1]["content"])
+        self.assertIn("«نايا وانتي؟»", prompt[1]["content"])
+        service.typing.assert_awaited_with(CHAT)
+
+    async def test_human_delay_reads_then_types_by_reply_length(self):
+        reply_text = "ي" * 60
+        with patch.object(ai, "chat", new=AsyncMock(return_value=reply_text)), \
+                patch.object(talk.random, "uniform", side_effect=lambda a, b: a):
+            await talk.reply(_msg("نايا " + "ك" * 35))
+        waits = [c.args[0] for c in talk._sleep.await_args_list]
+        self.assertEqual(len(waits), 2)
+        self.assertAlmostEqual(waits[0], 2.0 + 40 * talk.READ_PER_CHAR, places=1)     # قراءة
+        self.assertAlmostEqual(waits[1], 60 / 5.0, delta=1.5)                          # كتابة ~ الطول
+        self.assertLessEqual(waits[1], talk.TYPE_MAX)
+        service.typing.assert_awaited()
+
+    def test_delay_bounds(self):
+        rng = random.Random(3)
+        self.assertLessEqual(talk.read_delay("ك" * 5000, rng), talk.READ_MAX)
+        self.assertGreaterEqual(talk.read_delay("", rng), talk.READ_BASE[0])
+        self.assertEqual(talk.typing_seconds("هه", rng), talk.TYPE_MIN)
+        self.assertEqual(talk.typing_seconds("ك" * 1000, rng), talk.TYPE_MAX)
+
+    async def test_ai_time_counts_toward_typing(self):
+        import asyncio
+
+        async def slow_ai(_messages):
+            await asyncio.sleep(0.3)                                  # الذكاء أبطأ من وقت الكتابة المطلوب
+            return "رد قصير"
+
+        with patch.object(ai, "chat", new=slow_ai), patch.object(talk, "typing_seconds", return_value=0.2):
+            await talk.reply(_msg("نايا هلا"))
+        self.assertEqual(len(talk._sleep.await_args_list), 1)        # الذكاء أخذ وقت، فما ننتظر زيادة
+
+    async def test_no_delay_when_disabled(self):
+        with patch.dict(os.environ, {"SOCIAL_HUMAN_DELAY": "0"}), \
+                patch.object(ai, "chat", new=AsyncMock(return_value="تمام")):
+            await talk.reply(_msg("نايا هلا"))
+        talk._sleep.assert_not_awaited()
+        self.send.assert_awaited_once_with(CHAT, "تمام", reply_to=9)
+
+    async def test_quote_only_when_others_spoke_after(self):
+        context.add(CHAT, MEMBER, "علي", "نايا هلا", message_id=9)
+        message = _msg("نايا هلا")
+        with patch.object(talk, "NO_QUOTE_CHANCE", 1.0):
+            self.assertIsNone(talk._quote_target(CHAT, message))                # ما أحد تكلم بعده
+            context.add(CHAT, MEMBER, "علي", "وينك", message_id=10)
+            self.assertIsNone(talk._quote_target(CHAT, message))                # نفس الشخص بس
+            context.add(CHAT, 5, "سارة", "هلا", message_id=11)
+            self.assertEqual(talk._quote_target(CHAT, message), 9)              # غيره تكلم: نقتبس
+
+    async def test_disabled_while_typing_is_not_sent(self):
+        async def disable_mid_typing(_seconds):
+            settings.ENABLED.discard(CHAT)
+
+        with patch.object(ai, "chat", new=AsyncMock(return_value="تمام")), \
+                patch.object(talk, "_sleep", new=AsyncMock(side_effect=disable_mid_typing)):
+            self.assertFalse(await talk.reply(_msg("نايا هلا")))
+        self.send.assert_not_awaited()
+
+    async def test_user_gap_busy_and_hourly_cap(self):
+        with patch.object(ai, "chat", new=AsyncMock(return_value="تمام")):
+            self.assertTrue(await talk.reply(_msg("نايا 1")))
+            self.assertFalse(await talk.reply(_msg("نايا 2")))                 # نفس العضو بسرعة
+            self.assertTrue(await talk.reply(_msg("نايا 3", user_id=77)))      # عضو ثاني عادي
+            talk._BUSY.add((CHAT, 88))
+            self.assertFalse(await talk.reply(_msg("نايا", user_id=88)))
+            talk._HOURLY[CHAT] = [talk.time.monotonic()] * talk.HOURLY_REPLIES["medium"]
+            self.assertFalse(await talk.reply(_msg("نايا", user_id=99)))
+        self.assertEqual(self.send.await_count, 2)
+
+    async def test_ai_down_sends_one_short_apology_then_stays_quiet(self):
+        with patch.object(ai, "chat", new=AsyncMock(side_effect=AIUnavailable("x"))):
+            self.assertTrue(await talk.reply(_msg("نايا هلا", user_id=1)))
+            self.assertFalse(await talk.reply(_msg("نايا هلا", user_id=2)))
+        self.assertIn(self.send.await_args.args[1], talk.FALLBACK_LINES)
+        self.assertEqual(self.send.await_count, 1)
+
+    async def test_firm_tone_after_repeated_flirting(self):
+        with patch.object(ai, "chat", new=AsyncMock(return_value="خلك في حدود الأدب 😂😒")) as chat:
+            for i, text in enumerate(("نايا احبك", "نايا يا قمر", "نايا تتزوجيني")):
+                talk._LAST_USER.clear()
+                await talk.reply(_msg(text, message_id=i))
+        self.assertIn("بحزم", chat.await_args.args[0][1]["content"])
+        self.assertEqual(self.send.await_args.args[1], "خلك في حدود الأدب 😒")
+
+    async def test_repeated_reply_is_not_sent(self):
+        context.add_naya(CHAT, "صباح الورد")
+        with patch.object(ai, "chat", new=AsyncMock(return_value="صباح الورد")):
+            self.assertFalse(await talk.reply(_msg("نايا صباح الخير")))
+        self.send.assert_not_awaited()
+
+
+class WiringTests(unittest.IsolatedAsyncioTestCase):
+    async def test_middleware_feeds_context_only_for_enabled_groups(self):
+        from datetime import UTC, datetime
+
+        from aiogram.types import Chat, Message, User
+
+        from zina.social import middleware
+
+        context._BUFFERS.clear()
+        settings.ENABLED.clear()
+        settings.ENABLED.add(CHAT)
+
+        def make(chat_id, text):
+            return Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=chat_id, type="supergroup"),
+                           from_user=User(id=MEMBER, is_bot=False, first_name="علي"), text=text)
+
+        handler = AsyncMock()
+        with patch.object(service, "ME_ID", NAYA):
+            for chat_id, text in ((CHAT, "هلا"), (CHAT, ".ايدي"), (CHAT, "/start"), (-1, "قروب ثاني")):
+                await middleware.SocialObserverMiddleware()(handler, make(chat_id, text), {})
+        self.assertEqual([line.text for line in context.recent(CHAT)], ["هلا"])
+        self.assertNotIn(-1, context._BUFFERS)
+        settings.ENABLED.clear()
+
+    async def test_successful_send_is_remembered_in_context(self):
+        context._BUFFERS.clear()
+        client = MagicMock()
+        client.send_message = AsyncMock(return_value=SimpleNamespace(id=31))
+        service._SENT_TIMES.clear()
+        service._LAST_IN_CHAT.clear()
+        with patch.object(service, "READY", True), patch.object(service, "CLIENT", client), \
+                patch.object(service, "PAUSED_UNTIL", 0.0):
+            await service.send(CHAT, "هلا بالجميع")
+        self.assertEqual(context.naya_recent_texts(CHAT), ["هلا بالجميع"])
+
+
+if __name__ == "__main__":
+    unittest.main()

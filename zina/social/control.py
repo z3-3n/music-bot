@@ -5,7 +5,7 @@ import asyncio
 import html
 import logging
 
-from zina.social import activity, config, service, settings
+from zina.social import activity, config, context, service, settings, style, talk
 
 log = logging.getLogger("zina.social")
 
@@ -74,5 +74,8 @@ async def enable(bot, chat_id: int, actor: int) -> str:
 async def disable(chat_id: int, actor: int) -> str:
     await settings.set_enabled(chat_id, False, actor)
     activity.forget(chat_id)
+    context.forget(chat_id)
+    style.forget(chat_id)
+    talk.forget(chat_id)
     _spawn(_say_goodbye_and_leave(chat_id))
     return f"❌ تم تعطيل {config.name()} لهذا القروب."
