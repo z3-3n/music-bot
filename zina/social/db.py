@@ -143,6 +143,13 @@ CREATE TABLE IF NOT EXISTS social_report_subs(
   created_at INTEGER NOT NULL,
   PRIMARY KEY(chat_id, user_id)
 );
+-- إعدادات صغيرة لكل قروب (مثل: «نايا غادري» مفتوح للأعضاء)
+CREATE TABLE IF NOT EXISTS social_chat_flags(
+  chat_id INTEGER NOT NULL,
+  flag TEXT NOT NULL,
+  value INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(chat_id, flag)
+);
 """
 
 # أعمدة جديدة لجداول موجودة (إضافة بس — ما نغير ولا نحذف شي)

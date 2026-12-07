@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from collections import deque
 import os
 import re
 import time
@@ -27,11 +28,18 @@ from zina.social import config, service, settings, tts
 log = logging.getLogger("zina.social.voice")
 
 MAX_NOTE_SECONDS = 60          # أطول بصمة تسمعها
-DEFAULT_STT_DAILY_LIMIT = 300  # تحويل صوت ← نص لنايا (البصمات + المكالمة)
+# تحويل صوت ← نص (Groq Whisper): الحد المجاني لكل مفتاح ولكل نموذج 20 بالدقيقة و2000 باليوم.
+# مراقبة المكالمات صارت لنايا بس (المساعد ما يسمع)، فالحصة كلها لها.
+STT_PER_MINUTE_PER_SLOT = 18
+STT_PER_DAY_PER_SLOT = 1900
 VOICE_HINT = ("\n\n(ردك بيتحول لبصمة صوتية: خليه قصير وطبيعي ككلام منطوق، جملة أو جملتين، "
               "بدون إيموجي ولا رموز.)")
 
+CALL_HINT = ("\n(أنتي داخل مكالمة صوتية: الكلام اللي فوق انقال بصوته بالمكالمة وتحول نص — ممكن فيه غلط بسيط "
+             "بالكتابة، افهمي المقصود. ردي كأنك تسولفين معه بالمكالمة.)")
+
 _STT_USAGE = {"day": "", "count": 0}
+_STT_TIMES: deque = deque()
 _BACKGROUND: set[asyncio.Task] = set()
 
 
@@ -50,11 +58,29 @@ def wants_voice(text: str | None) -> bool:
 
 
 # ═══════════════════════════ تحويل صوت ← نص ═══════════════════════════
+def stt_slots() -> int:
+    from zina import ai_pool
+
+    return max(1, len(ai_pool.POOL.providers)) * max(1, len(ai_pool.POOL.stt_models))
+
+
 def stt_daily_limit() -> int:
+    default = STT_PER_DAY_PER_SLOT * stt_slots()
     try:
-        return max(0, int(os.getenv("SOCIAL_STT_DAILY_LIMIT") or DEFAULT_STT_DAILY_LIMIT))
+        return max(0, int(os.getenv("SOCIAL_STT_DAILY_LIMIT") or default))
     except ValueError:
-        return DEFAULT_STT_DAILY_LIMIT
+        return default
+
+
+def stt_minute_ok(now: float | None = None) -> bool:
+    """حد الدقيقة (لكل نايا). لو وصلناه نترك المقطع بدل ما ننتظر (عشان ما تتأخر)."""
+    now = time.monotonic() if now is None else now
+    while _STT_TIMES and now - _STT_TIMES[0] > 60:
+        _STT_TIMES.popleft()
+    if len(_STT_TIMES) >= STT_PER_MINUTE_PER_SLOT * stt_slots():
+        return False
+    _STT_TIMES.append(now)
+    return True
 
 
 def stt_used_today() -> int:

@@ -54,6 +54,13 @@ async def start_social(bot) -> bool:
                 await service.ensure_member(chat_id)
             except Exception as exc:  # noqa: BLE001
                 log.info("🌸 نايا ما قدرت تتأكد من قروب %s: %s", chat_id, exc)
+    if ok:
+        try:
+            from zina.social import voice_call
+
+            voice_call.start()                           # مراقبة سب المكالمات (صارت على حسابها)
+        except Exception:  # noqa: BLE001
+            log.exception("🎙 مراقبة مكالمات نايا ما اشتغلت")
     return ok
 
 

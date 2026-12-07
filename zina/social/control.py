@@ -71,6 +71,46 @@ async def enable(bot, chat_id: int, actor: int) -> str:
     return f"✅ تم تفعيل {name} لهذا القروب — بتدخل وتعرّف بنفسها الحين."
 
 
+# ═══════════ «نايا غادري»: تطلع من القروب ═══════════
+# ما تطلع من أي قروب لحالها أبداً. تطلع بس بـ «تعطيل نايا» أو «نايا غادري» من الأساسي وفوق (وصاحب القروب)،
+# وصاحب القروب يقدر يفتح «نايا غادري» للأعضاء («فتح نايا غادري») — مقفول افتراضياً.
+LEAVE_OPEN_FLAG = "leave_open"
+LEAVE_OPEN: set[int] = set()
+_FLAGS_LOADED = {"done": False}
+
+
+async def _load_flags() -> None:
+    if _FLAGS_LOADED["done"]:
+        return
+    from zina.social import db
+
+    rows = await db.all_rows("SELECT chat_id FROM social_chat_flags WHERE flag=? AND value=1", (LEAVE_OPEN_FLAG,))
+    LEAVE_OPEN.update(int(row[0]) for row in rows)
+    _FLAGS_LOADED["done"] = True
+
+
+async def leave_open(chat_id: int) -> bool:
+    try:
+        await _load_flags()
+    except Exception:  # noqa: BLE001
+        log.debug("naya flags", exc_info=True)
+        return False                                # لو ما قدرنا نقرا: يبقى مقفول
+    return chat_id in LEAVE_OPEN
+
+
+async def set_leave_open(chat_id: int, value: bool) -> None:
+    from zina.social import db
+
+    await db.execute("INSERT INTO social_chat_flags(chat_id, flag, value) VALUES(?,?,?) "
+                     "ON CONFLICT(chat_id, flag) DO UPDATE SET value=excluded.value",
+                     (chat_id, LEAVE_OPEN_FLAG, int(value)))
+    (LEAVE_OPEN.add if value else LEAVE_OPEN.discard)(chat_id)
+
+
+async def may_leave_group(bot, chat_id: int, user_id: int) -> bool:
+    return await can_control(bot, chat_id, user_id) or await leave_open(chat_id)
+
+
 async def disable(chat_id: int, actor: int) -> str:
     await settings.set_enabled(chat_id, False, actor)
     activity.forget(chat_id)

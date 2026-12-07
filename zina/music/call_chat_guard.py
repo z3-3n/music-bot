@@ -5,6 +5,8 @@
 
 - يشتغل بالقروبات اللي مفعّل فيها «تفعيل سب المكالمات» أو «قفل السب».
 - المساعد لازم يكون داخل المكالمة (أغاني شغالة أو مراقبة سب المكالمات شغالة).
+- مراجعة المرحلة 6: لو نايا داخل المكالمة، هي اللي تتعامل مع الرسائل (بحسابها)، والمساعد يتركها
+  عشان ما يتعاقب الشخص مرتين. المساعد يتعامل بس لو نايا مو بالمكالمة (يعني أغاني شغالة).
 - الرسالة اللي فيها سب تنحذف من المكالمة (يحتاج المساعد صلاحية «إدارة المكالمات»)،
   وصاحبها ياخذ عقوبة الحماية حق زينا. المشرفين وأصحاب الرتب والمستثنين ما يتعاقبون.
 
@@ -100,26 +102,69 @@ async def chat_for_call(call_id: int) -> int | None:
     return CALL_CHATS.get(call_id)
 
 
-async def delete_in_call(call, message_id: int) -> bool:
+def _naya_sessions() -> dict:
+    try:
+        from zina.social import voice_call
+
+        return voice_call.SESSIONS
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _naya_id() -> int:
+    try:
+        from zina.social import service
+
+        return service.ME_ID or -1
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+async def _naya_chat_for_call(call_id: int, client) -> int | None:
+    """رقم المكالمة ← القروب، من المكالمات اللي نايا داخلها."""
+    if call_id in CALL_CHATS and CALL_CHATS[call_id] in _naya_sessions():
+        return CALL_CHATS[call_id]
+    from zina.music.voice_guard import _input_call
+
+    for chat_id in list(_naya_sessions()):
+        try:
+            call = await _input_call(chat_id, client)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("naya input call %s: %s", chat_id, exc)
+            continue
+        if call is not None:
+            CALL_CHATS[call.id] = chat_id
+            if call.id == call_id:
+                return chat_id
+    return None
+
+
+async def delete_in_call(call, message_id: int, client=None) -> bool:
     try:
         from pyrogram.raw import functions
 
-        await E.ASSISTANT.invoke(functions.phone.DeleteGroupCallMessages(call=call, messages=[message_id]))
+        await (client or E.ASSISTANT).invoke(functions.phone.DeleteGroupCallMessages(call=call, messages=[message_id]))
         return True
     except Exception as exc:  # noqa: BLE001
         log.info("💬 ما قدرت أحذف رسالة من دردشة المكالمة (المساعد يحتاج إدارة المكالمات): %s", exc)
         return False
 
 
-async def handle_call_message(call, message) -> bool:
-    """يرجّع True لو الرسالة كانت سب وتعاملنا معها."""
+async def handle_call_message(call, message, client=None) -> bool:
+    """يرجّع True لو الرسالة كانت سب وتعاملنا معها. client: الحساب اللي وصلته (المساعد أو نايا)."""
     text = getattr(getattr(message, "message", None), "text", "") or ""
     user_id = getattr(getattr(message, "from_id", None), "user_id", 0) or 0
-    if not text or not user_id or user_id == E.ASSISTANT_ID or getattr(message, "from_admin", False):
+    if not text or not user_id or user_id in (E.ASSISTANT_ID, _naya_id()) or getattr(message, "from_admin", False):
         return False
     if not contains_insult(text):
         return False
-    chat_id = await chat_for_call(getattr(call, "id", 0))
+    is_naya = client is not None and client is not E.ASSISTANT
+    if is_naya:
+        chat_id = await _naya_chat_for_call(getattr(call, "id", 0), client)
+    else:
+        chat_id = await chat_for_call(getattr(call, "id", 0))
+        if chat_id is not None and chat_id in _naya_sessions():
+            return False                    # نايا داخل المكالمة وهي تتعامل معها
     if chat_id is None or not await protection_enabled(chat_id):
         return False
     from zina.music import voice_guard
@@ -132,7 +177,7 @@ async def handle_call_message(call, message) -> bool:
     except Exception:  # noqa: BLE001
         log.debug("call chat guard: rank check failed", exc_info=True)
         return False
-    deleted = await delete_in_call(call, message.id)
+    deleted = await delete_in_call(call, message.id, client if is_naya else None)
     await voice_guard.punish(chat_id, user_id, where="chat", deleted=deleted)
     return True
 
@@ -145,14 +190,14 @@ async def on_raw_update(_client, update, _users, _chats) -> None:
             return
     except Exception:  # noqa: BLE001
         return
-    task = asyncio.create_task(_safe_handle(update))
+    task = asyncio.create_task(_safe_handle(update, _client))
     _BACKGROUND.add(task)
     task.add_done_callback(_BACKGROUND.discard)
 
 
-async def _safe_handle(update) -> None:
+async def _safe_handle(update, client=None) -> None:
     try:
-        await handle_call_message(update.call, update.message)
+        await handle_call_message(update.call, update.message, client)
     except Exception:  # noqa: BLE001
         log.exception("💬 حماية دردشة المكالمة")
 

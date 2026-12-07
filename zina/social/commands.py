@@ -26,8 +26,13 @@ PANEL_COMMANDS = ("لوحة نايا", "اعدادات نايا", "إعدادا�
 STATUS_COMMANDS = ("حالة نايا",)
 FORGET_COMMANDS = ("حذف ذاكرة نايا", "مسح ذاكرة نايا")
 SHOW_MEMORY_COMMANDS = ("ذاكرة نايا", "وش تتذكر نايا")
+LEAVE_GROUP_COMMANDS = ("نايا غادري", "غادري نايا", "نايا غادري القروب", "نايا اطلعي من القروب")
+LEAVE_OPEN_COMMANDS = ("فتح نايا غادري",)
+LEAVE_CLOSE_COMMANDS = ("قفل نايا غادري",)
+RESTART_COMMANDS = ("نايا ريستارت", "ريستارت نايا", "نايا رستارت")
 SOCIAL_COMMANDS = (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *PANEL_COMMANDS, *STATUS_COMMANDS, *FORGET_COMMANDS,
-                   *SHOW_MEMORY_COMMANDS)
+                   *SHOW_MEMORY_COMMANDS, *LEAVE_GROUP_COMMANDS, *LEAVE_OPEN_COMMANDS, *LEAVE_CLOSE_COMMANDS,
+                   *RESTART_COMMANDS)
 
 
 def _clean(text: str | None) -> str:
@@ -65,6 +70,45 @@ async def enable_command(message: Message):
 async def disable_command(message: Message):
     if await _allowed(message):
         await message.reply(await control.disable(message.chat.id, message.from_user.id))
+
+
+@router.message(SocialCommand(LEAVE_GROUP_COMMANDS))
+async def leave_group_command(message: Message):
+    """«نايا غادري»: تطلع من القروب (وتتعطل فيه). للأساسي وفوق وصاحب القروب — أو الكل لو انفتح."""
+    if not message.from_user:
+        return
+    if not await control.may_leave_group(message.bot, message.chat.id, message.from_user.id):
+        await message.reply(f"«{config.name()} غادري» للأساسي وفوق بس 😌 (صاحب القروب يقدر يفتحه للأعضاء: "
+                            f"«فتح {config.name()} غادري»)")
+        return
+    await message.reply(await control.disable(message.chat.id, message.from_user.id))
+
+
+@router.message(SocialCommand((*LEAVE_OPEN_COMMANDS, *LEAVE_CLOSE_COMMANDS)))
+async def leave_lock_command(message: Message):
+    """صاحب القروب (والأساسي وفوق) يفتح/يقفل «نايا غادري» للأعضاء. مقفول افتراضياً."""
+    if not await _allowed(message):
+        return
+    opened = _clean(message.text) in {_clean(c) for c in LEAVE_OPEN_COMMANDS}
+    await control.set_leave_open(message.chat.id, opened)
+    name = config.name()
+    await message.reply(f"🔓 تم فتح «{name} غادري» للأعضاء — أي عضو يقدر يطلّعها من القروب." if opened else
+                        f"🔒 تم قفل «{name} غادري» — للأساسي وفوق وصاحب القروب بس.")
+
+
+@router.message(SocialCommand(RESTART_COMMANDS))
+async def restart_command(message: Message):
+    """«نايا ريستارت»: لو علّقت أو سكتت — ترجع تشتغل بدون ما تطلع من المكالمة ولا تنسى ذاكرتها."""
+    from zina.roles import ROLE_POWER, power
+
+    if not message.from_user or not settings.is_enabled_cached(message.chat.id):
+        return
+    if await power(message.bot, message.chat.id, message.from_user.id) < ROLE_POWER["ادمن"]:
+        await message.reply(f"«{config.name()} ريستارت» للأدمن وفوق 😌")
+        return
+    text = await voice_call.restart_chat(message.chat.id)
+    if not await service.send(message.chat.id, text, reply_to=message.message_id):
+        await message.reply(f"⚠️ {config.name()} ما ردت — حسابها: {html.escape(service.REASON)}")
 
 
 @router.message(SocialCommand(PANEL_COMMANDS))
