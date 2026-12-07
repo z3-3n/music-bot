@@ -59,6 +59,10 @@ OP_TIMEOUT = 15.0                  # أي أمر للمكالمة ما ياخذ 
 REPLY_TIMEOUT = 120.0              # رد واحد كامل (ذكاء + صوت + كلام)
 STUCK_SECONDS = 150.0              # الشغل علّق أكثر من كذا ← تعيد تشغيل نفسها
 RESTART_GAP = 20.0
+JOIN_GRACE = 15.0                  # بعد الدخول بكذا ثانية لازم تكون بقائمة المكالمة
+MISSING_CHECKS = 2                 # كم فحص ورا بعض مو موجودة ← ترجع تدخل لحالها
+MAX_REJOINS = 3                    # بالكثير كذا رجعة كل REJOIN_WINDOW (لو أكثر: تطلع وتقول)
+REJOIN_WINDOW = 600.0
 
 CALLS = None                       # PyTgCalls على حساب نايا (ينسوى أول مرة تحتاجه)
 SESSIONS: dict[int, "Session"] = {}
@@ -98,6 +102,10 @@ class Session:
     ended: asyncio.Event | None = None
     busy_since: float | None = None
     music_noted: bool = False
+    missing: int = 0                                     # كم فحص ورا بعض هي مو بقائمة المكالمة
+    rejoining: bool = False
+    heard: bool = False                                  # وصلها صوت من المكالمة؟ (للسجل)
+    rejoins: list = field(default_factory=list)
     worker: asyncio.Task | None = None
     watcher: asyncio.Task | None = None
 
@@ -243,7 +251,14 @@ async def restart_chat(chat_id: int) -> str:
     if session is not None:
         await soft_restart(session, rearm=True)
         log.info("🎙 نايا ريستارت بمكالمة %s", chat_id)
-        return "رجعت 🔄 أسمعكم، كمّلوا."
+        if SESSIONS.get(chat_id) is session and await wait_present(chat_id) is not False:
+            return "رجعت 🔄 أسمعكم، كمّلوا."
+        origin = session.origin                     # ما رجعت فعلاً: ننظف وندخل من جديد
+        await reset_session(chat_id)
+        reason = await join(chat_id, origin="invite" if origin == "invite" else "guard")
+        if chat_id in SESSIONS:
+            return "رجعت 🔄 ودخلت المكالمة من جديد."
+        return reason or "ما قدرت أرجع للمكالمة 😑 ناديني «نايا اصعدي» بعد شوي."
     log.info("🌸 نايا ريستارت بقروب %s", chat_id)
     return "رجعت 🔄"
 
@@ -269,6 +284,9 @@ async def _ensure_calls():
         calls = PyTgCalls(service.CLIENT)
         calls.on_update(call_filters.stream_frame(Direction.INCOMING, Device.MICROPHONE))(on_frames)
         calls.on_update(call_filters.stream_end(StreamEnded.Type.AUDIO))(on_stream_end)
+        from pytgcalls.types import ChatUpdate
+
+        calls.on_update(call_filters.chat_update(ChatUpdate.Status.LEFT_CALL))(on_left_call)
         await _op(calls.start(), 30)
         CALLS = calls
         log.info("🎙 مكالمات نايا جاهزة (على حسابها هي)")
@@ -333,7 +351,10 @@ async def join(chat_id: int, origin: str = "invite") -> str:
     if not service.READY or not settings.is_enabled_cached(chat_id):
         return ""
     if chat_id in SESSIONS:
-        return "أنا معكم بالمكالمة أصلاً 🙄" if origin == "invite" else ""
+        if origin != "invite" or await is_present(chat_id) is not False:
+            return "أنا معكم بالمكالمة أصلاً 🙄" if origin == "invite" else ""
+        log.warning("🎙 نايا كانت مسجلة بمكالمة %s بس مو موجودة فيها — نبدأ من جديد", chat_id)
+        await reset_session(chat_id)              # جلسة معلّقة: ننظفها وندخل من جديد
     if origin == "invite" and music_playing(chat_id) and not guard_on(chat_id):
         return "فيه أغاني شغالة 🎶 أدخل بعد ما تخلص."   # مع المراقبة: تدخل وتسكت لين تخلص الأغاني
     if not voice.stt_ready():
@@ -462,6 +483,9 @@ async def _check_people(session: Session, now: float) -> bool:
     session.ssrc_users = {source: user_id for user_id, _muted, source in rows if source}
     session.ssrc_refreshed = now
     session.ignored |= {source for user_id, _muted, source in rows if source and user_id in accounts}
+    if service.ME_ID and now - session.joined_at >= JOIN_GRACE:
+        here = any(user_id == service.ME_ID for user_id, _muted, _source in rows)
+        session.missing = 0 if here else session.missing + 1
     open_mics = [row for row in _talkers(rows) if not row[1]]
     session.talkers = len(open_mics)
     if open_mics:
@@ -470,6 +494,93 @@ async def _check_people(session: Session, now: float) -> bool:
     if session.empty_since is None:
         session.empty_since = now
     return now - session.empty_since < EMPTY_GRACE
+
+
+async def is_present(chat_id: int) -> bool | None:
+    """هي فعلاً بقائمة المكالمة؟ True/False — أو None لو ما قدرنا نعرف (خطأ شبكة)."""
+    if not service.ME_ID:
+        return None
+    try:
+        rows = await _op(people(chat_id))
+    except Exception as exc:  # noqa: BLE001
+        log.debug("naya presence %s: %s", chat_id, exc)
+        return None
+    if rows is None:
+        return False
+    return any(user_id == service.ME_ID for user_id, _muted, _source in rows)
+
+
+async def wait_present(chat_id: int, tries: int = 4, gap: float = 1.0) -> bool | None:
+    """بعد الدخول، القائمة تتأخر شوي: نجرب كم مرة."""
+    result = None
+    for attempt in range(tries):
+        result = await is_present(chat_id)
+        if result is not False:
+            return result
+        if attempt + 1 < tries:
+            await asyncio.sleep(gap)
+    return result
+
+
+async def reset_session(chat_id: int) -> None:
+    """ننسى جلسة معلّقة بدون إعلان وبدون مهلة الرجعة (عشان تقدر تدخل على طول)."""
+    await leave(chat_id)
+    _LEFT_AT.pop(chat_id, None)
+    _LEFT_BY_COMMAND.discard(chat_id)
+
+
+async def rejoin(session: Session) -> bool:
+    """طاحت من المكالمة (أو تلجرام طلّعها): ترجع تدخل بنفس الجلسة بدون إعلان جديد."""
+    chat_id = session.chat_id
+    now = time.monotonic()
+    session.rejoins = [t for t in session.rejoins if now - t < REJOIN_WINDOW]
+    if len(session.rejoins) >= MAX_REJOINS:
+        await leave(chat_id, note="المكالمة تطيّحني كل شوي 😑 طلعت — ناديني «نايا اصعدي» لو بغيتوني.")
+        return False
+    session.rejoins.append(now)
+    session.rejoining = True
+    try:
+        if CALLS is not None:
+            try:
+                await _op(CALLS.leave_call(chat_id), 8)        # ننظف الاتصال القديم
+            except Exception as exc:  # noqa: BLE001
+                log.debug("naya stale leave %s: %s", chat_id, exc)
+        if SESSIONS.get(chat_id) is not session:
+            return False
+        try:
+            if not await _op(_has_call(chat_id)):
+                await leave(chat_id)
+                return False
+            await _record(await _ensure_calls(), chat_id)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("🎙 نايا ما قدرت ترجع لمكالمة %s: %s", chat_id, exc)
+            await leave(chat_id, note="طحت من المكالمة وما قدرت أرجع 😑 ناديني «نايا اصعدي» بعد شوي.")
+            return False
+        session.joined_at = time.monotonic()
+        session.missing = 0
+        session.people_checked = float("-inf")
+        await soft_restart(session)
+        log.info("🎙 نايا رجعت لمكالمة %s", chat_id)
+        return True
+    finally:
+        session.rejoining = False
+
+
+async def on_left_call(_, update) -> None:
+    """تلجرام قال إنها طلعت من المكالمة (انطردت/المكالمة انقفلت/انقطعت)."""
+    session = SESSIONS.get(update.chat_id)
+    if session is None or session.rejoining:
+        return
+    from pytgcalls.types import ChatUpdate
+
+    status = update.status
+    if status & ChatUpdate.Status.KICKED or status & ChatUpdate.Status.LEFT_GROUP:
+        await leave(update.chat_id, note="انطردت من المكالمة 😑")
+    elif status & ChatUpdate.Status.CLOSED_VOICE_CHAT:
+        await leave(update.chat_id)
+    else:
+        log.warning("🎙 نايا انقطعت من مكالمة %s (%s) — ترجع", update.chat_id, status)
+        await rejoin(session)
 
 
 async def _watch(session: Session) -> None:
@@ -497,6 +608,10 @@ async def _watch(session: Session) -> None:
                         else "")
                 await leave(chat_id, note=note)
                 return
+            if session.missing >= MISSING_CHECKS and not session.rejoining:
+                log.warning("🎙 نايا مو موجودة بمكالمة %s (طاحت) — ترجع تدخل", chat_id)
+                await rejoin(session)
+                continue
             if session.worker is None or session.worker.done():
                 log.warning("🎙 شغل نايا بمكالمة %s وقف — نرجّعه", chat_id)
                 _start_tasks(session, watcher=False)
@@ -683,6 +798,9 @@ async def on_frames(_, update) -> None:
     if session is None:
         return
     now = time.monotonic()
+    if not session.heard:
+        session.heard = True
+        log.info("🎙 نايا بدأ يوصلها صوت من مكالمة %s", update.chat_id)
     for frame in update.frames:
         try:
             feed_frame(session, frame.ssrc, frame.frame, now)
@@ -768,6 +886,7 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
         return
     text = " ".join((await voice.transcribe(pcm_to_wav(pcm, SAMPLE_RATE))).split())
     if not text:
+        log.info("🎙 مقطع بمكالمة %s ما تحول لنص (فاضي أو خلص الحد)", chat_id)
         return
     if user_id and guard_on(chat_id):
         from zina.profanity import find_insult
@@ -779,7 +898,9 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
     now = time.monotonic()
     said = addressed_text(text) or (text if in_conversation(session, user_id, now) else "")
     if not said:
+        log.debug("naya call: speech not for her in %s", chat_id)
         return                                  # كلام مو لها: ما يتخزن ولا يروح لأي ذكاء
+    log.info("🎙 كلام لنايا بمكالمة %s من %s — ترد", chat_id, user_id or "؟")
     command = command_of(chat_id, said) if addressed_text(said) else ""
     if command == "leave":
         if await may_leave(chat_id, user_id):

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import html
 import logging
+import re
+import time
 
 from aiogram import Router
 from aiogram.filters import BaseFilter
@@ -180,6 +182,63 @@ def _voice_status() -> str:
         return "🎙 " + voice.status_line()
     except Exception:  # noqa: BLE001
         return "🎙 الصوت: غير معروف"
+
+
+# ═══════════ «صوت+ الكلام»: تقول نفس الكلام بصوتها حرفياً (بدون ذكاء وبدون تغيير) ═══════════
+_SAY = re.compile(r"^\.?\s*(?:(?:يا\s*)?نايا\s*[،,:]?\s*)?صوت\s*\+\s*(.*)$", re.DOTALL)
+SAY_GAP_SECONDS = 15.0                 # نفس العضو: مرة كل 15 ثانية
+_SAY_LAST: dict[tuple[int, int], float] = {}
+
+
+def say_text(text: str | None) -> str | None:
+    """«صوت+ هلا والله» ← «هلا والله». None لو مو هالأمر."""
+    match = _SAY.match((text or "").strip())
+    return " ".join(match.group(1).split()) if match else None
+
+
+def say_limit() -> int:
+    from zina.social import tts
+
+    return tts.GROQ_MAX_CHARS * tts.GROQ_MAX_PARTS     # أطول كلام ينقال كامل (حتى لو الصوت الاحتياطي اشتغل)
+
+
+class SayCommand(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        return (message.chat.type in {"group", "supergroup"} and say_text(message.text) is not None
+                and settings.is_enabled_cached(message.chat.id) and voice.enabled())
+
+
+@router.message(SayCommand())
+async def say_command(message: Message):
+    """«صوت+ الكلام» (أو «نايا صوت+ الكلام»، أو «صوت+» بالرد على رسالة): بصمة بصوتها تقول الكلام نفسه
+    بالضبط — بدون ذكاء ولا رفض.
+    الشي الوحيد اللي ما تقوله: السب."""
+    from zina.music.call_chat_guard import contains_insult
+    from zina.social import tts
+
+    chat_id, user_id = message.chat.id, getattr(message.from_user, "id", 0)
+    text = say_text(message.text) or ""
+    reply = getattr(message, "reply_to_message", None)
+    if not text and reply is not None:                       # «صوت+» بالرد على رسالة ← تقول الرسالة نفسها
+        text = " ".join((getattr(reply, "text", None) or getattr(reply, "caption", None) or "").split())
+    spoken = tts.speakable(text)
+    if not spoken:
+        await service.send(chat_id, "اكتب الكلام بعد «صوت+» 🙄 مثل: صوت+ هلا والله بالجميع", reply_to=message.message_id)
+        return
+    if len(spoken) > say_limit():
+        await service.send(chat_id, f"طويل مرة 🥱 بالكثير {say_limit()} حرف.", reply_to=message.message_id)
+        return
+    if contains_insult(text):
+        await service.send(chat_id, "ما أقول سب بصوتي 😒", reply_to=message.message_id)
+        return
+    now = time.monotonic()
+    if now - _SAY_LAST.get((chat_id, user_id), float("-inf")) < SAY_GAP_SECONDS:
+        return
+    _SAY_LAST[(chat_id, user_id)] = now
+    await service.typing(chat_id, "record")                     # «نايا تسجل صوت...»
+    sent = await voice.send_voice_reply(chat_id, spoken, reply_to=message.message_id)
+    if not sent:
+        await service.send(chat_id, "ما قدرت أسجل الحين 😑 جرب بعد شوي.", reply_to=message.message_id)
 
 
 @router.message(AddressedToNaya())
