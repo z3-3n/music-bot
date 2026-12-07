@@ -441,8 +441,14 @@ class ServiceTests(SocialBase):
             self.assertTrue(await service.start(self.bot))
             self.assertEqual(service.ME_ID, 8123)
             self.assertTrue(service.READY)
-        self.assertTrue(client_cls.call_args.kwargs["no_updates"])
+        self.assertFalse(client_cls.call_args.kwargs["no_updates"])     # المكالمات تحتاج التحديثات
         self.assertEqual(client_cls.call_args.kwargs["session_string"], _real_session())
+        service.READY, service.CLIENT = False, None
+        with patch.object(service, "ME_ID", 0), patch.dict(os.environ, {**env, "SOCIAL_VOICE_CALLS": "0"}), \
+                patch("pyrogram.Client", return_value=fake) as client_cls:
+            self.assertTrue(await service.start(self.bot))
+        self.assertTrue(client_cls.call_args.kwargs["no_updates"])      # بدون مكالمات: بدون تحديثات (أخف)
+        service.READY, service.CLIENT = False, None
 
     async def test_join_and_introduce_says_it_is_ai(self):
         self.bot.get_chat_member.return_value = SimpleNamespace(status="administrator")

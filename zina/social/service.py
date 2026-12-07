@@ -35,6 +35,15 @@ KNOWN_MUSIC_ASSISTANT_IDS = {6718096038}
 ASSISTANT_REASON = "⛔ الجلسة حقت حساب مساعد الموسيقى! نايا تحتاج حساب جديد مستقل."
 
 
+def _calls_need_updates() -> bool:
+    try:
+        from zina.social import voice_call
+
+        return voice_call.enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _music_assistant_ids() -> set[int]:
     ids = set(KNOWN_MUSIC_ASSISTANT_IDS)
     try:
@@ -100,7 +109,9 @@ async def start(bot) -> bool:
             api_hash=config.api_hash(),
             session_string=config.session_string(),
             in_memory=True,
-            no_updates=True,
+            # مكتبة المكالمات (py-tgcalls) تعتمد على تحديثات تلجرام (مين بالمكالمة، انقطعت/انطردت...)،
+            # فلو المكالمات شغالة لازم التحديثات تكون مفتوحة — وإلا تدخل المكالمة وما تسمع وتطيح بدون ما ندري.
+            no_updates=not _calls_need_updates(),
         )
         await CLIENT.start()
         me = await CLIENT.get_me()

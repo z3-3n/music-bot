@@ -395,6 +395,71 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(CHAT, talk._CALL_HOURLY)
         self.assertIn("ثواني", await voice_call.restart_chat(CHAT))      # ما تتكرر ورا بعض
 
+    # ─── اللي صار بالتجربة: دخلت، طاحت من المكالمة، وظلت «مسجلة» إنها داخل ───
+    async def test_go_up_when_registered_but_not_really_in_call(self):
+        await voice_call.join(CHAT)
+        stale = voice_call.SESSIONS[CHAT]
+        self.people = [(MEMBER, False, 5)]                             # هي مو بالقائمة
+        self.events.clear()
+        self.assertTrue(await voice_call.handle_command(_msg("نايا اصعدي المكالمة")))
+        self.assertIsNot(voice_call.SESSIONS[CHAT], stale)
+        self.assertNotIn("أنا معكم بالمكالمة أصلاً 🙄", self._texts())
+        self.assertIn("record", self.events)
+
+    async def test_go_up_when_really_there_says_already_in(self):
+        await voice_call.join(CHAT)
+        self.assertIn("أصلاً", await voice_call.join(CHAT))           # هي بالقائمة فعلاً
+        voice_call.people.side_effect = RuntimeError("network")
+        self.assertIn("أصلاً", await voice_call.join(CHAT))           # ما ندري: ما نخرّب شي
+
+    async def test_restart_rejoins_when_not_really_in_call(self):
+        await voice_call.join(CHAT)
+        self.people = [(MEMBER, False, 5)]
+        with patch.object(voice_call, "wait_present", new=AsyncMock(return_value=False)):
+            text = await voice_call.restart_chat(CHAT)
+        self.assertIn("من جديد", text)
+        self.assertIn(CHAT, voice_call.SESSIONS)
+        self.assertGreaterEqual(self.events.count("record"), 3)
+
+    async def test_watcher_rejoins_when_dropped_without_new_announcement(self):
+        with patch.object(voice_call, "PEOPLE_EVERY", 0.0), patch.object(voice_call, "JOIN_GRACE", 0.0):
+            await voice_call.join(CHAT)
+            session = voice_call.SESSIONS[CHAT]
+            announcements = len(self._texts())
+            self.people = [(MEMBER, False, 5), (OTHER, False, 6)]      # نايا طاحت
+            self.assertTrue(await self._until(lambda: self.events.count("record") >= 2))
+            self.people = [(MEMBER, False, 5), (NAYA, False, 9)]
+            await asyncio.sleep(0.1)
+        self.assertIs(voice_call.SESSIONS[CHAT], session)
+        self.calls.leave_call.assert_awaited()
+        self.assertEqual(len(self._texts()), announcements)
+        self.assertEqual(session.missing, 0)
+
+    async def test_too_many_drops_then_she_leaves_and_says(self):
+        await voice_call.join(CHAT)
+        session = voice_call.SESSIONS[CHAT]
+        session.rejoins = [10**9] * voice_call.MAX_REJOINS
+        with patch.object(voice_call.time, "monotonic", return_value=10**9 + 1):
+            self.assertFalse(await voice_call.rejoin(session))
+        self.assertNotIn(CHAT, voice_call.SESSIONS)
+        self.assertTrue(any("تطيّحني" in t for t in self._texts()))
+
+    async def test_left_call_updates(self):
+        from pytgcalls.types import ChatUpdate
+
+        await voice_call.join(CHAT)
+        session = voice_call.SESSIONS[CHAT]
+        with patch.object(voice_call, "rejoin", new=AsyncMock()) as rejoin:
+            await voice_call.on_left_call(None, SimpleNamespace(chat_id=CHAT, status=ChatUpdate.Status.DISCARDED_CALL))
+            rejoin.assert_awaited_once_with(session)
+            session.rejoining = True
+            await voice_call.on_left_call(None, SimpleNamespace(chat_id=CHAT, status=ChatUpdate.Status.DISCARDED_CALL))
+            rejoin.assert_awaited_once()                               # وهي ترجع: نتجاهل
+            session.rejoining = False
+        await voice_call.on_left_call(None, SimpleNamespace(chat_id=CHAT, status=ChatUpdate.Status.KICKED))
+        self.assertNotIn(CHAT, voice_call.SESSIONS)
+        self.assertIn("انطردت من المكالمة 😑", self._texts())
+
     async def test_watcher_recovers_dead_or_stuck_worker(self):
         with patch.object(voice_call, "STUCK_SECONDS", 0.0):
             await voice_call.join(CHAT)
