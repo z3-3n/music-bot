@@ -8,15 +8,17 @@
 from __future__ import annotations
 
 import html
+import logging
 
 from aiogram import Router
 from aiogram.filters import BaseFilter
 from aiogram.types import Message
 
 from zina.social import (addressing, ai, config, context, control, group_memory, initiative, memory, panel, service,
-                         settings, talk)
+                         settings, talk, voice, voice_call)
 
 router = Router(name="zeena_social")
+log = logging.getLogger("zina.social")
 
 ENABLE_COMMANDS = ("تفعيل نايا", "تفعيل زينا الاجتماعية")
 DISABLE_COMMANDS = ("تعطيل نايا", "تعطيل زينا الاجتماعية")
@@ -125,10 +127,31 @@ async def status_command(message: Message):
         f"🌸 {name}: {'✅ مفعّلة' if group.enabled else '❌ معطّلة'} بهذا القروب\n"
         f"حسابها: {html.escape(service.status_line())}\n"
         f"ذكاؤها: {html.escape(ai.status_line())}{extra}"
+        f"\n{html.escape(_voice_status())}"
     )
+
+
+def _voice_status() -> str:
+    try:
+        return "🎙 " + voice.status_line()
+    except Exception:  # noqa: BLE001
+        return "🎙 الصوت: غير معروف"
 
 
 @router.message(AddressedToNaya())
 async def addressed(message: Message):
-    """الكلام الموجّه لنايا: ترد بالذكاء بالخلفية (وزينا ما يرد عليه)."""
+    """الكلام الموجّه لنايا: ترد بالذكاء بالخلفية (وزينا ما يرد عليه).
+
+    المرحلة 6: «نايا تعالي المكالمة / اطلعي من المكالمة» ← أوامر المكالمة،
+    و«نايا قولي بصوتك ...» ← ترد ببصمة بدل الكتابة.
+    """
+    if voice.enabled():
+        try:
+            if await voice_call.handle_command(message):
+                return
+        except Exception:  # noqa: BLE001
+            log.exception("🎙 أمر مكالمة نايا فشل")
+        if voice.wants_voice(message.text):
+            talk.spawn_reply(message, voice="note")
+            return
     talk.spawn_reply(message)

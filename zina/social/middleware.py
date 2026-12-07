@@ -13,7 +13,7 @@ import logging
 from aiogram import BaseMiddleware
 from aiogram.types import Message
 
-from zina.social import activity, context, initiative, names, service, settings, stars
+from zina.social import activity, context, initiative, names, service, settings, stars, voice
 
 log = logging.getLogger("zina.social")
 
@@ -32,6 +32,8 @@ class SocialObserverMiddleware(BaseMiddleware):
                         and not (event.text or "").lstrip().startswith(("/", "."))):
                     await names.learn_from_message(event)        # «اسمي ...» ← تحفظه (قبل السياق)
                     context.add_message(event, naya_id=service.ME_ID)
+                if getattr(event, "voice", None) is not None and voice.is_voice_for_naya(event):
+                    voice.spawn_voice_note(event)                # بصمة لها: تسمعها بالخلفية (والرسالة تكمل لزينا)
         except Exception:  # noqa: BLE001
             log.debug("social observer", exc_info=True)
         return await handler(event, data)

@@ -86,6 +86,12 @@ async def stop_social() -> None:
         await stars.flush()
     except Exception:  # noqa: BLE001
         log.debug("final flush", exc_info=True)
+    try:
+        from zina.social import voice_call
+
+        await voice_call.stop_all()                      # تطلع من أي مكالمة قبل ما يطفى حسابها
+    except Exception:  # noqa: BLE001
+        log.debug("naya calls stop", exc_info=True)
     await service.stop()
 
 

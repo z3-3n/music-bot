@@ -66,11 +66,11 @@ def typing_seconds(reply_text: str, rng=random) -> float:
     return max(TYPE_MIN, min(TYPE_MAX, len(reply_text) / rng.uniform(*TYPE_CHARS_PER_SECOND)))
 
 
-async def _keep_typing(chat_id: int) -> None:
-    """يجدد «يكتب...» كل كم ثانية لين ينلغي."""
+async def _keep_typing(chat_id: int, action: str = "typing") -> None:
+    """يجدد «يكتب...» (أو «يسجل صوت...») كل كم ثانية لين ينلغي."""
     while True:
         await asyncio.sleep(TYPING_REFRESH)
-        await service.typing(chat_id)
+        await service.typing(chat_id, action) if action != "typing" else await service.typing(chat_id)
 
 
 def _queue_size(chat_id: int) -> int:
@@ -181,14 +181,18 @@ MOOD_REASONS = {
 }
 
 
-async def reply(message) -> bool:
-    """يولّد رد نايا ويرسله. يرجّع True لو انرسل شي."""
+async def reply(message, voice: str = "") -> bool:
+    """يولّد رد نايا ويرسله. يرجّع True لو انرسل شي.
+
+    voice: "" = كتابة (العادي) | "note" = بصمة بصوتها (لما أحد يطلب) | "call" = تقوله داخل المكالمة.
+    لو الصوت ما زبط، الرد ينرسل كتابة بداله.
+    """
     chat_id, user_id = message.chat.id, message.from_user.id
     ticket = next(_TICKETS)                    # الدور يتحدد لحظة وصول الرسالة، قبل أي انتظار
     _QUEUE.setdefault(chat_id, []).append(ticket)
     key = (chat_id, user_id)
     typing_task: asyncio.Task | None = None
-    human = human_delay_enabled()
+    human = human_delay_enabled() and voice != "call"          # بالمكالمة ترد على طول
     busy = False
     try:
         group = await settings.get(chat_id)
@@ -208,11 +212,21 @@ async def reply(message) -> bool:
                 log.exception("🌸 حفظ الموقف فشل")
         if human:
             await _sleep(read_delay(message.text or "") * rush_factor(chat_id))     # «تقرأ»
-        await service.typing(chat_id)                               # «نايا تكتب...»
-        typing_task = asyncio.create_task(_keep_typing(chat_id))
+        action = "record" if voice == "note" else "typing"
+        if voice != "call":
+            if voice:
+                await service.typing(chat_id, action)               # «نايا تسجل صوت...»
+            else:
+                await service.typing(chat_id)                       # «نايا تكتب...»
+            typing_task = asyncio.create_task(_keep_typing(chat_id, action) if voice else _keep_typing(chat_id))
         started = time.monotonic()
         try:
-            raw = await ai.chat(await build_messages(message, tone))
+            messages = await build_messages(message, tone)
+            if voice:
+                from zina.social.voice import VOICE_HINT
+
+                messages[-1]["content"] += VOICE_HINT               # رد قصير يناسب الكلام
+            raw = await ai.chat(messages)
         except AIUnavailable as exc:
             log.info("🌸 ذكاء نايا مو متاح: %s", exc)
             return await _fallback(chat_id, message.message_id)
@@ -232,7 +246,9 @@ async def reply(message) -> bool:
         if not settings.is_enabled_cached(chat_id):                 # انطفت وهي تكتب
             return False
         await _wait_turn(chat_id, ticket)                           # بالترتيب
-        sent = await service.send(chat_id, text, reply_to=message.message_id)   # دايم تقتبس رسالته
+        sent = await _send_voice(chat_id, text, message.message_id, voice) if voice else None
+        if not sent:
+            sent = await service.send(chat_id, text, reply_to=message.message_id or None)   # دايم تقتبس رسالته
         if sent:
             _HOURLY.setdefault(chat_id, []).append(time.monotonic())
             if not settings.memory_on_cached(chat_id):
@@ -254,6 +270,21 @@ async def reply(message) -> bool:
                 _QUEUE.pop(chat_id, None)
 
 
+async def _send_voice(chat_id: int, text: str, reply_to: int, voice: str):
+    """بصمة أو كلام بالمكالمة. None/False لو ما زبط (ونرسله كتابة)."""
+    try:
+        if voice == "call":
+            from zina.social import voice_call
+
+            return 1 if await voice_call.speak(chat_id, text) else None
+        from zina.social import voice as voice_mod
+
+        return await voice_mod.send_voice_reply(chat_id, text, reply_to=reply_to or None)
+    except Exception:  # noqa: BLE001
+        log.exception("🎙 رد نايا الصوتي فشل")
+        return None
+
+
 async def _fallback(chat_id: int, reply_to: int) -> bool:
     now = time.monotonic()
     if now - _LAST_FALLBACK.get(chat_id, float("-inf")) < FALLBACK_GAP_SECONDS:
@@ -262,11 +293,11 @@ async def _fallback(chat_id: int, reply_to: int) -> bool:
     return bool(await service.send(chat_id, random.choice(FALLBACK_LINES), reply_to=reply_to))
 
 
-def spawn_reply(message) -> None:
+def spawn_reply(message, voice: str = "") -> None:
     """يشتغل بالخلفية عشان زينا يكمل استقبال الرسائل بدون انتظار الذكاء."""
     async def runner():
         try:
-            await reply(message)
+            await reply(message, voice) if voice else await reply(message)
         except Exception:  # noqa: BLE001
             log.exception("🌸 رد نايا فشل")
 
