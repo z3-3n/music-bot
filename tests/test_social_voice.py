@@ -309,6 +309,62 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
             await commands.addressed(_msg("نايا قولي بصوتك"))
             self.assertEqual(spawn.call_args.kwargs, {})              # الصوت موقف: رد عادي
 
+    # ─── «صوت+ الكلام»: تقوله حرفياً ───
+    def test_say_text_parsing(self):
+        self.assertEqual(commands.say_text("صوت+ هلا والله بالجميع"), "هلا والله بالجميع")
+        self.assertEqual(commands.say_text("صوت + هلا"), "هلا")
+        self.assertEqual(commands.say_text("صوت+هلا"), "هلا")
+        self.assertEqual(commands.say_text("نايا صوت+ صباح الخير"), "صباح الخير")
+        self.assertEqual(commands.say_text("يا نايا، صوت+ صباح الخير"), "صباح الخير")
+        self.assertEqual(commands.say_text(".صوت+ هلا"), "هلا")
+        self.assertEqual(commands.say_text("صوت+"), "")
+        for text in ("صوتي له", "صوت حلو", "نايا قولي بصوتك هلا", "", None):
+            self.assertIsNone(commands.say_text(text), text)
+
+    async def test_say_command_speaks_exact_words_without_ai(self):
+        commands._SAY_LAST.clear()
+        message = _msg("صوت+ هلا والله بالجميع، كيفكم اليوم؟")
+        self.assertTrue(await commands.SayCommand()(message))
+        with patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=90)) as send_voice, \
+                patch.object(talk.ai, "chat", new=AsyncMock()) as ai_chat:
+            await commands.say_command(message)
+        send_voice.assert_awaited_once_with(CHAT, "هلا والله بالجميع، كيفكم اليوم؟", reply_to=9)
+        ai_chat.assert_not_awaited()                                    # بدون ذكاء
+        self.send.assert_not_awaited()
+
+    async def test_say_command_reads_replied_message(self):
+        commands._SAY_LAST.clear()
+        replied = SimpleNamespace(text="مبروك يا عروسة 🎉", caption=None)
+        message = _msg("صوت+", reply_to=replied)
+        with patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=90)) as send_voice:
+            await commands.say_command(message)
+        self.assertEqual(send_voice.await_args.args[1], "مبروك يا عروسة")
+
+    async def test_say_command_refuses_only_insults_and_limits(self):
+        commands._SAY_LAST.clear()
+        with patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=90)) as send_voice:
+            await commands.say_command(_msg("صوت+ انت حمار"))
+            self.assertIn("سب", self.send.await_args.args[1])
+            await commands.say_command(_msg("صوت+ " + "كلام " * 120))
+            self.assertIn("طويل", self.send.await_args.args[1])
+            await commands.say_command(_msg("صوت+ 🎉🎉"))
+            self.assertIn("اكتب الكلام", self.send.await_args.args[1])
+            send_voice.assert_not_awaited()
+            await commands.say_command(_msg("صوت+ هلا"))
+            await commands.say_command(_msg("صوت+ هلا مرة ثانية"))          # نفس العضو بسرعة: تتجاهل
+            await commands.say_command(_msg("صوت+ هلا", user_id=MEMBER + 1))
+        self.assertEqual(send_voice.await_count, 2)
+        with patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=None)):
+            await commands.say_command(_msg("صوت+ هلا", user_id=MEMBER + 2))
+        self.assertIn("ما قدرت أسجل", self.send.await_args.args[1])
+
+    async def test_say_command_only_where_naya_and_voice_are_on(self):
+        self.assertTrue(await commands.SayCommand()(_msg("صوت+ هلا")))
+        with patch.dict(os.environ, {"SOCIAL_VOICE": "0"}):
+            self.assertFalse(await commands.SayCommand()(_msg("صوت+ هلا")))
+        settings.ENABLED.clear()
+        self.assertFalse(await commands.SayCommand()(_msg("صوت+ هلا")))  # نايا مو مفعّلة: يكمل لزينا
+
     async def test_send_voice_uses_naya_account_and_limits(self):
         client = MagicMock()
         client.send_voice = AsyncMock(return_value=SimpleNamespace(id=88))
