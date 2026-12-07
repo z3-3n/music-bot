@@ -16,7 +16,8 @@
 متى تطلع؟
 - لحالها بس لو ما فيه أحد بالمكالمة، أو كلهم كاتمين، لمدة EMPTY_GRACE ثانية (ما فيه طلوع بسبب السكوت).
 - أو لو شغلوا أغاني (شوف فوق).
-- أو بأمر «نايا اطلعي من المكالمة» (أي أحد — إلا لو مراقبة السب شغالة: المدير وفوق).
+- أو بأمر «نايا اطلعي من المكالمة» (أي أحد — إلا لو مراقبة السب شغالة: المالك الأساسي وفوق).
+  ولو رجعوا قالوا «نايا اصعدي المكالمة / الكول» أو «نايا اصعدي راقبي» ← تصعد على طول وترجع تراقب وتسولف.
   («نايا غادري» لحالها = تطلع من القروب كله، وهذا أمر ثاني للأساسي وفوق — شوف control.py).
 
 لو علّقت: «نايا ريستارت» يرجّعها بدون ما تطلع. وفيه مراقب يرجّعها لحاله لو شي علّق.
@@ -52,7 +53,7 @@ PEOPLE_EVERY = 15.0                # كل كم ثانية تشوف مين بال
 EMPTY_GRACE = 60.0                 # فاضية/كلهم كاتمين كذا ثانية ← تطلع
 REJOIN_GAP = 60.0
 GUARD_EVERY = 15.0                 # كل كم ثانية تشيك على مكالمات القروبات اللي فيها المراقبة
-GUARD_RETRY_AFTER_FAIL = 30 * 60      # المراقبة ما قدرت تدخل: تعيد المحاولة بعد نص ساعة
+GUARD_RETRY_AFTER_FAIL = 5 * 60       # المراقبة ما قدرت تدخل: تعيد المحاولة بعد 5 دقايق
 SUPPRESS_SECONDS = 3 * 3600        # الأساسي طلّعها: ما ترجع للمراقبة لين تخلص المكالمة (أو 3 ساعات)
 OP_TIMEOUT = 15.0                  # أي أمر للمكالمة ما ياخذ أكثر من كذا
 REPLY_TIMEOUT = 120.0              # رد واحد كامل (ذكاء + صوت + كلام)
@@ -63,6 +64,7 @@ CALLS = None                       # PyTgCalls على حساب نايا (ينس�
 SESSIONS: dict[int, "Session"] = {}
 _LEFT_AT: dict[int, float] = {}
 _SUPPRESSED: dict[int, float] = {}
+_LEFT_BY_COMMAND: set[int] = set()  # آخر طلوع كان بأمر (لو رجعوا نادوها تصعد بدون انتظار)
 _RESTARTED_AT: dict[int, float] = {}
 _USERS: dict[int, object] = {}
 _START_LOCK = asyncio.Lock()
@@ -144,7 +146,11 @@ def status_text() -> str:
 
 # ═══════════════════════════ الأوامر ═══════════════════════════
 _CALL_WORD = re.compile(r"(مكالم[ةه]|كول|اتصال|صوتي[ةه]|الروم|الفويس\s*شات)")
-_JOIN = re.compile(r"(تعال[يى]|ادخل[يى]|خش[يى]|انضم[يى]|اطلع[يى]\s*(?:على|ع|لل|ل)|اركب[يى]|نزل[يى])")
+_JOIN = re.compile(r"(تعال[يى]|ادخل[يى]|خش[يى]|انضم[يى]|اطلع[يى]\s*(?:على|ع|لل|ل)|اركب[يى]|نزل[يى]|[اإأ]صعد[يى]|"
+                   r"راقب[يى])")
+# بدون كلمة «المكالمة»: بس هالجمل القصيرة بالضبط («نايا اصعدي» / «نايا اصعدي راقبي»)
+_JOIN_SHORT = {"اصعدي", "إصعدي", "أصعدي", "اصعدي راقبي", "اصعدي وراقبي", "راقبي", "تعالي راقبي", "اصعدي يلا",
+               "يلا اصعدي", "اصعدي راقبي المكالمة", "راقبي المكالمة"}
 # «غادري» لحالها = تطلع من القروب كله (أمر ثاني بـ control) — هنا بس الطلوع من المكالمة
 _LEAVE = re.compile(r"(اطلع[يى]\s*من|اخرج[يى]|انقلع[يى]|سكر[يى]|اقفل[يى]|روح[يى]\s*من|طلع[يى]\s*من|اترك[يى]|"
                     r"غادر[يى]\s*(?:من\s*)?(?:ال)?(?:مكالم|كول))")
@@ -176,25 +182,25 @@ def command_of(chat_id: int, text: str) -> str:
     if (_LEAVE.search(rest) and (has_call or chat_id in SESSIONS)) or \
             (chat_id in SESSIONS and rest.strip(" .!") in _LEAVE_SHORT):
         return "leave"
-    if has_call and _JOIN.search(rest):
+    if (has_call and _JOIN.search(rest)) or rest.strip(" .!") in _JOIN_SHORT:
         return "join"
     return ""
 
 
 async def may_leave(chat_id: int, user_id: int) -> bool:
-    """مين يطلّعها من المكالمة؟ أي أحد (مثل قبل) — إلا لو مراقبة السب شغالة: المدير وفوق بس
+    """مين يطلّعها من المكالمة؟ أي أحد (مثل قبل) — إلا لو مراقبة السب شغالة: المالك الأساسي وفوق بس
     (عشان اللي يسب ما يطلّعها ويرتاح)."""
     if not guard_on(chat_id):
         return True
     try:
         from zina.roles import ROLE_POWER, power
 
-        return bool(user_id) and await power(service.BOT, chat_id, user_id) >= ROLE_POWER["مدير"]
+        return bool(user_id) and await power(service.BOT, chat_id, user_id) >= ROLE_POWER["مالك اساسي"]
     except Exception:  # noqa: BLE001
         return False
 
 
-LEAVE_DENIED = "مراقبة السب شغالة، ما أطلع من المكالمة إلا بأمر المدير وفوق 😌"
+LEAVE_DENIED = "مراقبة السب شغالة، ما أطلع من المكالمة إلا بأمر المالك الأساسي وفوق 😌"
 
 
 async def handle_command(message) -> bool:
@@ -328,11 +334,12 @@ async def join(chat_id: int, origin: str = "invite") -> str:
         return ""
     if chat_id in SESSIONS:
         return "أنا معكم بالمكالمة أصلاً 🙄" if origin == "invite" else ""
-    if origin == "invite" and music_playing(chat_id):
-        return "فيه أغاني شغالة 🎶 أدخل بعد ما تخلص."
+    if origin == "invite" and music_playing(chat_id) and not guard_on(chat_id):
+        return "فيه أغاني شغالة 🎶 أدخل بعد ما تخلص."   # مع المراقبة: تدخل وتسكت لين تخلص الأغاني
     if not voice.stt_ready():
         return "ما أقدر أسمع بالمكالمة الحين (ناقص مفتاح تحويل الصوت) 😑" if origin == "invite" else ""
-    if time.monotonic() - _LEFT_AT.get(chat_id, float("-inf")) < REJOIN_GAP:
+    asked_back = origin == "invite" and chat_id in _LEFT_BY_COMMAND     # طلّعوها بأمر ورجعوا نادوها: تصعد على طول
+    if not asked_back and time.monotonic() - _LEFT_AT.get(chat_id, float("-inf")) < REJOIN_GAP:
         return "توني طالعة، اصبروا دقيقة 🥱" if origin == "invite" else ""
     try:
         if not await _op(_has_call(chat_id)):
@@ -342,7 +349,8 @@ async def join(chat_id: int, origin: str = "invite") -> str:
         log.warning("🎙 نايا ما قدرت تجهز المكالمة في %s: %s", chat_id, exc)
         return "ما قدرت أدخل المكالمة الحين 😑" if origin == "invite" else ""
     if origin == "invite":
-        _SUPPRESSED.pop(chat_id, None)
+        _SUPPRESSED.pop(chat_id, None)      # رجعوا نادوها: المراقبة ترجع معها (لو مفعّلة)
+    _LEFT_BY_COMMAND.discard(chat_id)
     # الإعلان أول — وبعده تبدأ تسمع
     if not await service.send(chat_id, announce_text(origin, chat_id)):
         return ""
@@ -411,6 +419,7 @@ async def leave(chat_id: int, note: str = "", *, by_command: bool = False) -> No
     if session is None:
         return
     _LEFT_AT[chat_id] = time.monotonic()
+    (_LEFT_BY_COMMAND.add if by_command else _LEFT_BY_COMMAND.discard)(chat_id)
     if by_command and guard_on(chat_id):
         _SUPPRESSED[chat_id] = time.monotonic() + SUPPRESS_SECONDS      # ما ترجع للمراقبة بهالمكالمة
     current = asyncio.current_task()

@@ -56,13 +56,16 @@ class CallTextTests(unittest.TestCase):
             self.assertEqual(voice_call.addressed_text(text), "", text)
 
     def test_join_leave_restart_phrases(self):
-        for text in ("نايا تعالي المكالمة", "يا نايا ادخلي الكول", "تعالي المكالمة يانايا", "نايا خشي المكالمه"):
+        for text in ("نايا تعالي المكالمة", "يا نايا ادخلي الكول", "تعالي المكالمة يانايا", "نايا خشي المكالمه",
+                     "نايا اصعدي المكالمة", "نايا اصعدي الكول", "نايا اصعدي راقبي", "نايا اصعدي", "نايا راقبي المكالمة",
+                     "اصعدي يا نايا"):
             self.assertEqual(voice_call.command_of(CHAT, text), "join", text)
         for text in ("نايا اطلعي من المكالمة", "اخرجي من الكول يا نايا", "نايا غادري المكالمة"):
             self.assertEqual(voice_call.command_of(CHAT, text), "leave", text)
         for text in ("نايا ريستارت", "رستارت يانايا", "نايا اعادة تشغيل"):
             self.assertEqual(voice_call.command_of(CHAT, text), "restart", text)
-        for text in ("نايا وش رايك بالمكالمة امس", "نايا كيفك", "نايا اطلعي", "نايا", "نايا غادري"):
+        for text in ("نايا وش رايك بالمكالمة امس", "نايا كيفك", "نايا اطلعي", "نايا", "نايا غادري",
+                     "نايا راقبي كلامك", "نايا اصعدي فوق السطح"):
             self.assertEqual(voice_call.command_of(CHAT, text), "", text)
 
     def test_short_leave_only_when_in_call_and_never_bare_ghadri(self):
@@ -156,6 +159,7 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
         voice_call.SESSIONS.clear()
         voice_call._LEFT_AT.clear()
         voice_call._SUPPRESSED.clear()
+        voice_call._LEFT_BY_COMMAND.clear()
         voice_call._RESTARTED_AT.clear()
         voice._STT_TIMES.clear()
         context._BUFFERS.clear()
@@ -342,12 +346,14 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             await self._run_speech([(6, OTHER, "يا حمار")], AsyncMock(return_value=True))
         punish.assert_not_awaited()
 
-    async def test_spoken_leave_needs_manager_when_guarding(self):
+    async def test_spoken_leave_needs_main_owner_when_guarding(self):
         self.guard.add(CHAT)
-        with patch("zina.roles.power", new=AsyncMock(return_value=0)):
+        with patch("zina.roles.power", new=AsyncMock(return_value=500)):          # مالك: ما يكفي
             await self._run_speech([(5, MEMBER, "نايا اطلعي من المكالمة")], AsyncMock())
         self.assertIn(CHAT, voice_call.SESSIONS)
         with patch("zina.roles.power", new=AsyncMock(return_value=300)):
+            self.assertFalse(await voice_call.may_leave(CHAT, MEMBER))
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)):          # مالك أساسي وفوق
             self.assertTrue(await voice_call.may_leave(CHAT, MEMBER))
         self.guard.clear()
         self.assertTrue(await voice_call.may_leave(CHAT, MEMBER))       # بدون مراقبة: أي أحد مثل قبل
@@ -429,6 +435,40 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
         voice_call.on_call_ended(CHAT)
         await voice_call.check_guard(CHAT)
         self.assertIn(CHAT, voice_call.SESSIONS)                       # مكالمة جديدة: ترجع تراقب
+
+    async def test_asked_back_after_leave_command_goes_up_and_guards_again(self):
+        self.guard.add(CHAT)
+        await voice_call.check_guard(CHAT)
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)):
+            self.assertTrue(await voice_call.handle_command(_msg("نايا اطلعي من المكالمة")))
+        self.assertNotIn(CHAT, voice_call.SESSIONS)
+        await voice_call.check_guard(CHAT)
+        self.assertNotIn(CHAT, voice_call.SESSIONS)                    # ما ترجع لحالها
+        self.assertTrue(await voice_call.handle_command(_msg("نايا اصعدي راقبي")))   # بدون انتظار الدقيقة
+        self.assertIn(CHAT, voice_call.SESSIONS)
+        self.assertNotIn(CHAT, voice_call._SUPPRESSED)
+        self.assertIn("مراقبة السب", self._texts()[-1])
+        reply = AsyncMock(return_value=True)                           # تسولف وهي تراقب
+        with patch.object(voice, "transcribe", new=AsyncMock(return_value="كيفنتي يانايا")), \
+                patch.object(voice_call, "user_for_ssrc", new=AsyncMock(return_value=_user(MEMBER))), \
+                patch.object(talk, "reply", new=reply):
+            voice_call.SESSIONS[CHAT].queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: reply.await_count == 1))
+        voice_call.on_call_ended(CHAT)
+        await asyncio.sleep(0.05)
+        voice_call._LEFT_AT[CHAT] = 10**9                              # طلوع عادي (مو بأمر): الدقيقة باقية
+        self.assertIn("دقيقة", await voice_call.join(CHAT))
+
+    async def test_invite_during_music_allowed_only_when_guarding(self):
+        with patch.object(voice_call, "music_playing", return_value=True):
+            self.assertIn("أغاني", await voice_call.join(CHAT))
+            self.guard.add(CHAT)
+            self.assertEqual(await voice_call.join(CHAT), "")
+            await asyncio.sleep(0.05)
+            self.assertIn(CHAT, voice_call.SESSIONS)
+
+    def test_guard_retry_after_failure_is_five_minutes(self):
+        self.assertEqual(voice_call.GUARD_RETRY_AFTER_FAIL, 300)
 
     async def test_guard_join_failure_does_not_spam(self):
         self.guard.add(CHAT)
