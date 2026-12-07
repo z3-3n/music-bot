@@ -1,0 +1,263 @@
+"""نايا والصوت (المرحلة 6): ترسل بصمة بصوتها لما أحد يطلب، وتفهم البصمات اللي توصلها.
+
+متى تتكلم بصوتها؟ بس لما أحد يطلب:
+- «نايا قولي بصوتك ...» / «نايا فويس» / «نايا ابعثي بصمة» ← ترد ببصمة بدل الكتابة.
+- غير كذا ترد كتابة مثل العادة (حتى لو كلمها أحد ببصمة).
+
+البصمات اللي توصلها:
+- بصمة «رد» على رسالة من رسايلها (أو بصمة وصفها يبدأ باسمها) ← تحولها نص (Groq Whisper)
+  وترد عليها كتابة. ولو قال بالبصمة «بصوتك/فويس» ترد ببصمة.
+- ما تسمع أي بصمة ثانية بالقروب (ما تحولها نص أصلاً).
+- لو البصمات مقفولة بالقروب (قفل البصمات) تتجاهلها.
+
+كل شي هنا بالخلفية: رسالة البصمة نفسها تكمل لزينا (الأقفال وغيرها) عادي.
+SOCIAL_VOICE=0 يوقف الصوت كله.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+from collections import deque
+import os
+import re
+import time
+
+from zina.social import config, service, settings, tts
+
+log = logging.getLogger("zina.social.voice")
+
+MAX_NOTE_SECONDS = 60          # أطول بصمة تسمعها
+# تحويل صوت ← نص (Groq Whisper): الحد المجاني لكل مفتاح ولكل نموذج 20 بالدقيقة و2000 باليوم.
+# مراقبة المكالمات صارت لنايا بس (المساعد ما يسمع)، فالحصة كلها لها.
+STT_PER_MINUTE_PER_SLOT = 18
+STT_PER_DAY_PER_SLOT = 1900
+VOICE_HINT = ("\n\n(ردك بيتحول لبصمة صوتية: خليه قصير وطبيعي ككلام منطوق، جملة أو جملتين، "
+              "بدون إيموجي ولا رموز.)")
+
+CALL_HINT = ("\n(أنتي داخل مكالمة صوتية: الكلام اللي فوق انقال بصوته بالمكالمة وتحول نص — ممكن فيه غلط بسيط "
+             "بالكتابة، افهمي المقصود. ردي كأنك تسولفين معه بالمكالمة.)")
+
+_STT_USAGE = {"day": "", "count": 0}
+_STT_TIMES: deque = deque()
+_BACKGROUND: set[asyncio.Task] = set()
+
+
+def enabled() -> bool:
+    return (os.getenv("SOCIAL_VOICE") or "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+# ═══════════════════════════ الطلبات ═══════════════════════════
+_WANTS_VOICE = re.compile(
+    r"(بصوتك|بالصوت|فويس|فويز|ڤويس|بصم[ةه]|رسال[ةه]\s*صوتي[ةه]|سجلي\s*لي|سجّلي|\bvoice\b)", re.IGNORECASE)
+
+
+def wants_voice(text: str | None) -> bool:
+    """طلب صريح إنها ترد بصوتها."""
+    return bool(text) and bool(_WANTS_VOICE.search(text))
+
+
+# ═══════════════════════════ تحويل صوت ← نص ═══════════════════════════
+def stt_slots() -> int:
+    from zina import ai_pool
+
+    return max(1, len(ai_pool.POOL.providers)) * max(1, len(ai_pool.POOL.stt_models))
+
+
+def stt_daily_limit() -> int:
+    default = STT_PER_DAY_PER_SLOT * stt_slots()
+    try:
+        return max(0, int(os.getenv("SOCIAL_STT_DAILY_LIMIT") or default))
+    except ValueError:
+        return default
+
+
+def stt_minute_ok(now: float | None = None) -> bool:
+    """حد الدقيقة (لكل نايا). لو وصلناه نترك المقطع بدل ما ننتظر (عشان ما تتأخر)."""
+    now = time.monotonic() if now is None else now
+    while _STT_TIMES and now - _STT_TIMES[0] > 60:
+        _STT_TIMES.popleft()
+    if len(_STT_TIMES) >= STT_PER_MINUTE_PER_SLOT * stt_slots():
+        return False
+    _STT_TIMES.append(now)
+    return True
+
+
+def stt_used_today() -> int:
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    if _STT_USAGE["day"] != today:
+        _STT_USAGE.update(day=today, count=0)
+    return _STT_USAGE["count"]
+
+
+def stt_ready() -> bool:
+    from zina import ai_pool
+
+    return bool(ai_pool.POOL.providers)
+
+
+async def transcribe(wav: bytes, filename: str = "speech.wav") -> str:
+    """صوت ← نص بنفس مفاتيح Groq حقت زينا (Whisper). يرجّع "" لو خلص الحد أو فشل."""
+    from zina import ai_pool
+
+    if not stt_ready() or stt_used_today() >= stt_daily_limit():
+        return ""
+    _STT_USAGE["count"] += 1
+    try:
+        return await ai_pool.POOL.transcribe(wav, filename=filename, language="ar",
+                                             response_format="json", temperature=0)
+    except ai_pool.AIUnavailable as exc:
+        log.info("🎙 تحويل صوت نايا ما زبط: %s", exc)
+    except Exception:  # noqa: BLE001
+        log.exception("🎙 تحويل صوت نايا فشل")
+    return ""
+
+
+# ═══════════════════════════ ترسل بصمة ═══════════════════════════
+async def speech_for(text: str) -> tuple[bytes, float] | None:
+    """نص ← (WAV، مدته). None لو الصوت مو متاح."""
+    if not enabled():
+        return None
+    try:
+        wav = await tts.synthesize(text)
+    except tts.TTSUnavailable as exc:
+        log.info("🎙 صوت نايا مو متاح: %s", exc)
+        return None
+    except Exception:  # noqa: BLE001
+        log.exception("🎙 صوت نايا فشل")
+        return None
+    return wav, tts.wav_seconds(wav)
+
+
+async def send_voice_reply(chat_id: int, text: str, reply_to: int | None = None) -> int | None:
+    """ترسل الرد بصمة من حساب نايا. None لو ما زبط (والمنادي يرسله كتابة بداله)."""
+    if not tts.ffmpeg_ready():
+        log.warning("🎙 ffmpeg مو موجود — ما تقدر نايا ترسل بصمات")
+        return None
+    speech = await speech_for(text)
+    if speech is None:
+        return None
+    wav, seconds = speech
+    try:
+        ogg = await tts.to_ogg(wav)
+    except Exception as exc:  # noqa: BLE001
+        log.info("🎙 تحويل البصمة فشل: %s", exc)
+        return None
+    return await service.send_voice(chat_id, ogg, duration=max(1, round(seconds)), reply_to=reply_to,
+                                    transcript=text)
+
+
+# ═══════════════════════════ البصمات اللي توصلها ═══════════════════════════
+class TextProxy:
+    """نفس الرسالة بس «نصها» = اللي انقال بالبصمة (عشان مسار الرد العادي يشتغل عليها)."""
+
+    def __init__(self, message, text: str):
+        self._message = message
+        self.text = text
+        self.caption = None
+        self.voice = None
+
+    def __getattr__(self, item):
+        return getattr(self._message, item)
+
+
+def _to_naya(message) -> bool:
+    reply = getattr(message, "reply_to_message", None)
+    target = getattr(reply, "from_user", None) if reply else None
+    if target is not None and service.ME_ID and target.id == service.ME_ID:
+        return True
+    from zina.social import addressing
+
+    return addressing.starts_with_name(getattr(message, "caption", None) or "")
+
+
+def is_voice_for_naya(message) -> bool:
+    """فحص سريع (بدون شبكة): بصمة موجهة لنايا بقروب هي مفعّلة فيه؟"""
+    chat = getattr(message, "chat", None)
+    user = getattr(message, "from_user", None)
+    voice = getattr(message, "voice", None)
+    if (voice is None or chat is None or user is None or user.is_bot or not enabled()
+            or chat.type not in {"group", "supergroup"} or not service.READY or user.id == service.ME_ID
+            or not settings.is_enabled_cached(chat.id)):
+        return False
+    if (getattr(voice, "duration", 0) or 0) > MAX_NOTE_SECONDS:
+        return False
+    return _to_naya(message)
+
+
+async def _voice_locked(chat_id: int) -> bool:
+    try:
+        from zina.db import one
+
+        row = await one("SELECT enabled FROM content_locks WHERE chat_id=? AND content_type='voice'", (chat_id,))
+        return bool(row and row[0])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _download(message) -> bytes:
+    buffer = await message.bot.download(message.voice.file_id, destination=io.BytesIO())
+    return buffer.getvalue() if hasattr(buffer, "getvalue") else bytes(buffer or b"")
+
+
+async def handle_voice_note(message) -> bool:
+    """تسمع البصمة وترد (كتابة، أو بصمة لو انطلب). يرجّع True لو بدأت الرد."""
+    from zina.social import context, talk
+
+    if not stt_ready() or await _voice_locked(message.chat.id):
+        return False
+    try:
+        audio = await _download(message)
+    except Exception as exc:  # noqa: BLE001
+        log.info("🎙 تنزيل البصمة فشل: %s", exc)
+        return False
+    if not audio:
+        return False
+    filename = "voice.ogg"
+    if tts.ffmpeg_ready():
+        try:
+            audio, filename = await tts.to_wav16k(audio), "voice.wav"
+        except Exception:  # noqa: BLE001
+            log.debug("voice to wav", exc_info=True)
+    text = " ".join((await transcribe(audio, filename=filename)).split())
+    if not text:
+        return False
+    proxy = TextProxy(message, text)
+    if settings.memory_on_cached(message.chat.id):
+        context.add_message(proxy, naya_id=service.ME_ID)       # عشان تعرف وش انقال بالسالفة
+    return await talk.reply(proxy, voice="note" if wants_voice(text) else "")
+
+
+def spawn_voice_note(message) -> None:
+    async def runner():
+        try:
+            await handle_voice_note(message)
+        except Exception:  # noqa: BLE001
+            log.exception("🎙 رد نايا على البصمة فشل")
+
+    task = asyncio.create_task(runner())
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+
+
+def status_line() -> str:
+    if not enabled():
+        return "موقف (SOCIAL_VOICE=0)"
+    parts = [f"صوتها: {tts.status_line()}"]
+    if stt_ready():
+        parts.append(f"سماع البصمات: اليوم {stt_used_today()}/{stt_daily_limit()}")
+    if not tts.ffmpeg_ready():
+        parts.append("⚠️ ffmpeg مو موجود")
+    from zina.social import voice_call
+
+    parts.append(voice_call.status_text())
+    return " | ".join(parts)
+
+
+def name_variants() -> list[str]:
+    """اسمها مثل ما يكتبه Whisper (نايا/نايه/ناية)."""
+    base = config.name()
+    out = [base]
+    if base.endswith("ا"):
+        out += [base[:-1] + "ه", base[:-1] + "ة"]
+    return out

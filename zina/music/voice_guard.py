@@ -1,6 +1,10 @@
 """مراقبة السب داخل المكالمات الصوتية.
 
 يشتغل بس بالقروبات اللي كتب فيها المشرف «تفعيل سب المكالمات» (call_swear_monitor):
+⚠️ من مراجعة المرحلة 6: السماع صار على حساب نايا بس (zina/social/voice_call.py) — حساب المساعد
+ما عاد يدخل المكالمات ولا يسمع (start() ما يشغّل السماع). هذا الملف باقي فيه: الإعداد (ENABLED_CHATS)
+والعقوبة (punish) وأمر التفعيل/التعطيل (on_toggle) — ونايا تستخدمهم.
+الطريقة القديمة (للتوثيق):
 1. حساب المساعد يدخل أي مكالمة صوتية مفتوحة بالقروب (بدون صوت) ويسمع.
 2. صوت كل متكلم ينقسم لمقاطع (لما يسكت أو كل 12 ثانية).
 3. المقطع يتحوّل لنص عن طريق Groq (Whisper) بمفاتيح Groq (zina/ai_pool.py).
@@ -220,33 +224,48 @@ async def user_for_ssrc(chat_id: int, ssrc: int) -> int | None:
     return users.get(ssrc)
 
 
-async def _input_call(chat_id: int):
+async def _input_call(chat_id: int, client=None):
     """يرجّع InputGroupCall إذا فيه مكالمة صوتية مفتوحة بالقروب، وإلا None."""
     from pyrogram.raw import functions, types
 
-    peer = await E.ASSISTANT.resolve_peer(chat_id)
+    client = client or E.ASSISTANT
+    peer = await client.resolve_peer(chat_id)
     if isinstance(peer, types.InputPeerChannel):
-        full = await E.ASSISTANT.invoke(functions.channels.GetFullChannel(
+        full = await client.invoke(functions.channels.GetFullChannel(
             channel=types.InputChannel(channel_id=peer.channel_id, access_hash=peer.access_hash)))
     else:
-        full = await E.ASSISTANT.invoke(functions.messages.GetFullChat(chat_id=peer.chat_id))
+        full = await client.invoke(functions.messages.GetFullChat(chat_id=peer.chat_id))
     return getattr(full.full_chat, "call", None)
 
 
-async def mute_in_call(chat_id: int, user_id: int) -> bool:
+def _naya_client():
+    """حساب نايا لو شغال (هي اللي بالمكالمة وتكتم)، وإلا None."""
     try:
-        from pyrogram.raw import functions
+        from zina.social import service
 
-        call = await _input_call(chat_id)
-        if not call:
-            return False
-        peer = await E.ASSISTANT.resolve_peer(user_id)
-        await E.ASSISTANT.invoke(functions.phone.EditGroupCallParticipant(
-            call=call, participant=peer, muted=True))
-        return True
-    except Exception as exc:  # noqa: BLE001
-        log.info("🎙 ما قدرت أكتم %s بالمكالمة (المساعد يحتاج إدارة المكالمات): %s", user_id, exc)
-        return False
+        return service.CLIENT if service.READY and service.CLIENT is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def mute_in_call(chat_id: int, user_id: int) -> bool:
+    """يكتمه بالمكالمة — بحساب نايا (اللي داخل المكالمة)، ولو ما زبط بحساب المساعد."""
+    from pyrogram.raw import functions
+
+    for client, who in ((_naya_client(), "نايا"), (E.ASSISTANT, "المساعد")):
+        if client is None:
+            continue
+        try:
+            call = await _input_call(chat_id, client)
+            if not call:
+                return False
+            peer = await client.resolve_peer(user_id)
+            await client.invoke(functions.phone.EditGroupCallParticipant(
+                call=call, participant=peer, muted=True))
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.info("🎙 ما قدرت أكتم %s بالمكالمة (%s يحتاج إدارة المكالمات): %s", user_id, who, exc)
+    return False
 
 
 async def punish(chat_id: int, user_id: int, where: str = "voice", deleted: bool = False) -> None:
@@ -254,7 +273,7 @@ async def punish(chat_id: int, user_id: int, where: str = "voice", deleted: bool
     from zina.protection import apply_protection_punishment
     from zina.roles import can_manage_group, has_bot_role
 
-    if user_id <= 0 or user_id == E.ASSISTANT_ID:
+    if user_id <= 0 or user_id == E.ASSISTANT_ID or user_id == _naya_id():
         return
     key = (chat_id, user_id)
     now = time.monotonic()
@@ -287,6 +306,15 @@ async def punish(chat_id: int, user_id: int, where: str = "voice", deleted: bool
 
 
 # ═══════════════════════════ الدخول والخروج من المكالمات ═══════════════════════════
+def _naya_id() -> int:
+    try:
+        from zina.social import service
+
+        return service.ME_ID or -1
+    except Exception:  # noqa: BLE001
+        return -1
+
+
 def keep_in_call(chat_id: int) -> bool:
     """الأغاني خلصت؟ لو المراقبة شغالة بهالقروب، المساعد يبقى بالمكالمة."""
     return ACTIVE and chat_id in LISTENING and chat_id in ENABLED_CHATS
@@ -409,9 +437,21 @@ def _spawn(coro) -> None:
     task.add_done_callback(lambda t: t in _TASKS and _TASKS.remove(t))
 
 
+def _naya_calls():
+    try:
+        from zina.social import voice_call
+
+        return voice_call
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def on_video_chat_started(chat_id: int) -> None:
     if ACTIVE:
         _spawn(_delayed_check(chat_id))
+    calls = _naya_calls()
+    if calls is not None and chat_id in ENABLED_CHATS:
+        calls.on_call_started(chat_id)            # نايا تدخل تراقب (لو فيه أحد يتكلم)
 
 
 async def _delayed_check(chat_id: int) -> None:
@@ -423,6 +463,9 @@ async def _delayed_check(chat_id: int) -> None:
 def on_video_chat_ended(chat_id: int) -> None:
     forget(chat_id)
     ANNOUNCED.discard(chat_id)
+    calls = _naya_calls()
+    if calls is not None:
+        calls.on_call_ended(chat_id)
 
 
 def on_toggle(chat_id: int, enabled: bool) -> str:
@@ -433,33 +476,41 @@ def on_toggle(chat_id: int, enabled: bool) -> str:
         call_chat_guard.invalidate(chat_id)
     except Exception:  # noqa: BLE001
         pass
+    calls = _naya_calls()
     if not enabled:
         ENABLED_CHATS.discard(chat_id)
         if ACTIVE:
             _spawn(stop_listening(chat_id))
-        st = E.STATES.get(chat_id)
-        if not (st and st.current):
-            E.schedule_auto_leave(chat_id)  # ما عاد له شغل بالقروب
-        return "المساعد بيوقف السمع، ويطلع من المكالمة إذا ما فيه أغاني شغالة."
+        warning = calls.on_guard_toggle(chat_id, False) if calls is not None else ""
+        return "نايا بتوقف مراقبة المكالمة، وتطلع منها لو كانت داخلة عشان المراقبة بس." + (
+            f"\n{warning}" if warning else "")
     ENABLED_CHATS.add(chat_id)
     note = (
-        "🎙 حساب المساعد بيدخل أي مكالمة صوتية تنفتح بهذا القروب ويسمع الكلام، ويحوّله لنص عن طريق "
-        "Groq. اللي يسب ينكتم بالمكالمة وياخذ عقوبة الحماية (كتم ساعة أو طرد حسب إعدادكم). "
-        "المشرفين وأصحاب الرتب مستثنين.\n"
-        "• ارفعوا حساب المساعد مشرف بصلاحية «إدارة المكالمات» عشان يقدر يكتم بالمكالمة."
+        "🎙 نايا (حسابها هي، مو حساب المساعد) بتدخل أي مكالمة صوتية تنفتح بهذا القروب وفيها أحد يتكلم، "
+        "وتعلن إنها تسمع، وتحوّل الكلام لنص عن طريق Groq. اللي يسب ينكتم بالمكالمة وياخذ عقوبة الحماية "
+        "(كتم ساعة أو طرد حسب إعدادكم). المشرفين وأصحاب الرتب مستثنين.\n"
+        "• نايا لازم تكون مشرفة بصلاحية «إدارة المكالمات» عشان تكتم بالمكالمة (زينا يحاول يعطيها إياها)."
     )
-    if not E.ENABLED:
-        note += f"\n⚠️ ما راح تشتغل الحين: {E.DISABLED_REASON}"
-    elif not E.stt_ready():
-        note += "\n⚠️ ما راح تشتغل الحين: ناقص GROQ_API_KEY في ملف .env"
-    elif ACTIVE:
-        _spawn(check_chat(chat_id))
+    if calls is None:
+        note += "\n⚠️ ما راح تشتغل الحين: مكالمات نايا مو متاحة."
+    else:
+        warning = calls.on_guard_toggle(chat_id, True)
+        if warning:
+            note += "\n" + warning
     return note
 
 
 async def start() -> bool:
-    """ينادى من start_music بعد ما يشتغل حساب المساعد."""
+    """ينادى من start_music بعد ما يشتغل حساب المساعد.
+
+    مراجعة المرحلة 6: المساعد ما عاد يسمع المكالمات — المراقبة صارت على حساب نايا بس.
+    نقرا القروبات المفعّلة وبس (نايا تستخدمها). الطريقة القديمة تحت ترجع لو CALL_GUARD_ON_ASSISTANT=1.
+    """
     global ACTIVE, _QUEUE
+    await refresh_enabled()
+    if (os.getenv("CALL_GUARD_ON_ASSISTANT") or "").strip() != "1":
+        log.info("🎙 مراقبة سب المكالمات على حساب نايا — المساعد ما يسمع المكالمات")
+        return False
     if not E.stt_ready():
         log.warning("🎙 مراقبة سب المكالمات متوقفة: ناقص GROQ_API_KEY")
         return False

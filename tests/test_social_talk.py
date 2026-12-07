@@ -197,13 +197,13 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(service, "READY", True), patch.object(service, "ME_ID", NAYA),
             patch.object(service, "typing", new=AsyncMock()),
             patch.object(talk, "_sleep", new=AsyncMock()),           # بدون انتظار حقيقي
-            patch.object(talk, "NO_QUOTE_CHANCE", 0.0),               # دايم يقتبس (إلا باختبار الاقتباس)
             patch.dict(os.environ, {"SOCIAL_HUMAN_DELAY": "1"}),
         ]
         for p in self.patches:
             p.start()
         await zina_db.init_db()
-        for store in (talk._LAST_USER, talk._HOURLY, talk._LAST_FALLBACK, style._FLIRT_LOG, context._BUFFERS):
+        for store in (talk._LAST_USER, talk._HOURLY, talk._LAST_FALLBACK, style._FLIRT_LOG, context._BUFFERS,
+                      talk._QUEUE):
             store.clear()
         talk._BUSY.clear()
         settings.ENABLED.clear()
@@ -266,15 +266,56 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
         talk._sleep.assert_not_awaited()
         self.send.assert_awaited_once_with(CHAT, "تمام", reply_to=9)
 
-    async def test_quote_only_when_others_spoke_after(self):
-        context.add(CHAT, MEMBER, "علي", "نايا هلا", message_id=9)
-        message = _msg("نايا هلا")
-        with patch.object(talk, "NO_QUOTE_CHANCE", 1.0):
-            self.assertIsNone(talk._quote_target(CHAT, message))                # ما أحد تكلم بعده
-            context.add(CHAT, MEMBER, "علي", "وينك", message_id=10)
-            self.assertIsNone(talk._quote_target(CHAT, message))                # نفس الشخص بس
-            context.add(CHAT, 5, "سارة", "هلا", message_id=11)
-            self.assertEqual(talk._quote_target(CHAT, message), 9)              # غيره تكلم: نقتبس
+    async def test_always_quotes_the_person(self):
+        context.add(CHAT, MEMBER, "علي", "نايا هلا", message_id=9)          # ما أحد تكلم بعده
+        with patch.object(ai, "chat", new=AsyncMock(return_value="هلا بك")):
+            await talk.reply(_msg("نايا هلا"))
+        self.assertEqual(self.send.await_args.kwargs["reply_to"], 9)
+
+    async def test_three_at_once_reply_in_order_and_faster(self):
+        import asyncio
+
+        waits = []
+
+        async def record_sleep(seconds):
+            waits.append(round(seconds, 2))
+            await asyncio.sleep(0)
+
+        async def slow_first(messages):
+            text = messages[-1]["content"]
+            if "الأول" in text:
+                await asyncio.sleep(0.4)                 # رد الأول يتأخر بالذكاء — بس لازم ينرسل أول
+            return "رد " + ("1" if "الأول" in text else "2" if "الثاني" in text else "3")
+
+        with patch.object(ai, "chat", new=slow_first), patch.object(talk, "_sleep", new=record_sleep), \
+                patch.object(talk.random, "uniform", side_effect=lambda a, b: b):
+            await asyncio.gather(
+                talk.reply(_msg("نايا الأول", user_id=1, message_id=1)),
+                talk.reply(_msg("نايا الثاني", user_id=2, message_id=2)),
+                talk.reply(_msg("نايا الثالث", user_id=3, message_id=3)),
+            )
+        sent = [(c.args[1], c.kwargs["reply_to"]) for c in self.send.await_args_list]
+        self.assertEqual(sent, [("رد 1", 1), ("رد 2", 2), ("رد 3", 3)])        # بالترتيب وكل واحد مقتبس
+        alone = talk.read_delay("نايا الأول", SimpleNamespace(uniform=lambda a, b: b))
+        self.assertLess(min(waits), alone * 0.5)                                 # أسرع لما يكونون أكثر من واحد
+        self.assertEqual(talk._QUEUE, {})
+
+    def test_rush_factor(self):
+        talk._QUEUE.clear()
+        self.assertEqual(talk.rush_factor(CHAT), 1.0)
+        talk._QUEUE[CHAT] = [1, 2]
+        self.assertEqual(talk.rush_factor(CHAT), 0.5)
+        talk._QUEUE[CHAT] = [1, 2, 3]
+        self.assertAlmostEqual(talk.rush_factor(CHAT), 1 / 3)
+        talk._QUEUE[CHAT] = list(range(10))
+        self.assertEqual(talk.rush_factor(CHAT), 0.3)
+        talk._QUEUE.clear()
+
+    async def test_failed_earlier_reply_does_not_block_queue(self):
+        with patch.object(ai, "chat", new=AsyncMock(side_effect=[AIUnavailable("x"), "تمام"])):
+            await talk.reply(_msg("نايا 1", user_id=1, message_id=1))
+            self.assertTrue(await talk.reply(_msg("نايا 2", user_id=2, message_id=2)))
+        self.assertEqual(talk._QUEUE, {})
 
     async def test_disabled_while_typing_is_not_sent(self):
         async def disable_mid_typing(_seconds):

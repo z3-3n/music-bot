@@ -195,6 +195,26 @@ class AICompanionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await companion(self.message("ردي علي", 10, reply_to_message=to_zeena)))
         self.assertFalse(await companion(self.message("حديث عادي", 10)))
 
+    async def test_followup_only_when_replying_to_a_stored_zeena_ai_answer(self):
+        """زينا ما يسولف بالذكاء: «ايش عادك سويت؟» أو «كيف حالك؟» ما تروح للذكاء حتى لو سأل «سؤال+» قبل.
+        المتابعة بالذكاء بس لما يرد على جواب «سؤال+» نفسه."""
+        from zina.extra import AIFollowupFilter, _save_ai_turn
+
+        await _save_ai_turn(-100500, 10, "ما عاصمة اليمن؟", "صنعاء.")
+        followup = AIFollowupFilter()
+        for text in ("ايش عادك سويت؟", "كيف حالك", "وين رحت؟", "هل تعرف شي؟", "يعني ايش"):
+            self.assertFalse(await followup(self.message(text, 10)), text)
+        to_answer = SimpleNamespace(from_user=SimpleNamespace(id=9000, is_bot=True), text="صنعاء.")
+        self.assertTrue(await followup(self.message("ليش صارت عاصمة؟", 10, reply_to_message=to_answer)))
+        # رد على رسالة ثانية من زينا (رد ثابت) ← لا
+        fixed = SimpleNamespace(from_user=SimpleNamespace(id=9000, is_bot=True), text="هلا والله")
+        self.assertFalse(await followup(self.message("كيف حالك؟", 10, reply_to_message=fixed)))
+        # عضو ثاني يرد على جواب غيره ← لا (الذاكرة لكل عضو)
+        self.assertFalse(await followup(self.message("ليش؟", 11, reply_to_message=to_answer)))
+        # جواب قديم (أكثر من أسبوع) ← لا
+        await db_module.execute("UPDATE ai_messages SET created_at=created_at-700000")
+        self.assertFalse(await followup(self.message("ليش؟", 10, reply_to_message=to_answer)))
+
     async def test_zina_companion_uses_fixed_replies_without_ai(self):
         from zina import fixed_replies
         from zina.extra import ai_companion_reply

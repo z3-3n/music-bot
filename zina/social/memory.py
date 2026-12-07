@@ -69,6 +69,14 @@ async def prune(now: float | None = None) -> None:
     await db.execute("DELETE FROM social_mood WHERE at < ?", (cutoff,))
 
 
+async def people_count(chat_id: int, now: float | None = None) -> int:
+    """كم عضو تتذكر سوالفها معه بهذا القروب (آخر أسبوع)."""
+    cutoff = int((time.time() if now is None else now) - KEEP_SECONDS)
+    row = await db.one("SELECT COUNT(DISTINCT user_id) FROM social_dialogue WHERE chat_id=? AND at>=?",
+                       (chat_id, cutoff))
+    return int(row[0]) if row else 0
+
+
 async def forget_chat(chat_id: int) -> None:
     await db.execute("DELETE FROM social_dialogue WHERE chat_id=?", (chat_id,))
     await db.execute("DELETE FROM social_mood WHERE chat_id=?", (chat_id,))

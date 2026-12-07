@@ -64,7 +64,106 @@ CREATE TABLE IF NOT EXISTS social_mood(
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_social_mood_chat ON social_mood(chat_id, at);
+-- السوالف اللي فتحتها نايا لحالها (عشان ما تكرر، وتعرف وش ينجح بكل قروب) — 30 يوم
+CREATE TABLE IF NOT EXISTS social_initiatives(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL,
+  topic TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '',
+  message_id INTEGER,
+  answered INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_social_initiatives_chat ON social_initiatives(chat_id, at);
+-- ذاكرة القروب الطويلة: ملخص دوري قصير (سوالف، نكت، جو القروب) — بدون نص رسائل الأعضاء
+CREATE TABLE IF NOT EXISTS social_group_memory(
+  chat_id INTEGER PRIMARY KEY,
+  summary TEXT NOT NULL DEFAULT '',
+  lines INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+-- فعاليات القروب (مع أو ضد، فريق ضد فريق، خمن المشهور، من معنا، ملك الضحك) — النتيجة بس
+CREATE TABLE IF NOT EXISTS social_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  started_by INTEGER NOT NULL DEFAULT 0,   -- 0 = نايا بدأتها لحالها
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  participants INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_social_events_chat ON social_events(chat_id, started_at);
+-- نقاط الفعاليات لكل عضو (تتحول لنجوم في «نجوم القروب» بالمرحلة 5)
+CREATE TABLE IF NOT EXISTS social_event_points(
+  event_id INTEGER NOT NULL,
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  points INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_social_event_points_chat ON social_event_points(chat_id, at);
+-- «نجوم القروب»: لكل عضو باليوم (أرقام بس): رسائل، ردود على أعضاء، نجوم التفاعل — 100 يوم
+CREATE TABLE IF NOT EXISTS social_member_days(
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  day INTEGER NOT NULL,                    -- رقم اليوم بتوقيت القروب
+  msgs INTEGER NOT NULL DEFAULT 0,
+  replies INTEGER NOT NULL DEFAULT 0,
+  stars INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(chat_id, user_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_social_member_days_day ON social_member_days(chat_id, day);
+-- أوسمة نجوم الأسبوع/الشهر (دائمة)
+CREATE TABLE IF NOT EXISTS social_badges(
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  badge TEXT NOT NULL,
+  period TEXT NOT NULL,
+  rank INTEGER NOT NULL,
+  stars INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL,
+  UNIQUE(chat_id, period, rank)
+);
+CREATE INDEX IF NOT EXISTS idx_social_badges_user ON social_badges(chat_id, user_id);
+-- الفترات اللي انعلنت (نجوم الأسبوع/الشهر، والتقارير) عشان ما تتكرر بعد إعادة التشغيل
+CREATE TABLE IF NOT EXISTS social_awards(
+  chat_id INTEGER NOT NULL,
+  period TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL,
+  PRIMARY KEY(chat_id, period)
+);
+-- اللي طلبوا تقرير القروب بالخاص (بطلبهم بس)
+CREATE TABLE IF NOT EXISTS social_report_subs(
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(chat_id, user_id)
+);
+-- إعدادات صغيرة لكل قروب (مثل: «نايا غادري» مفتوح للأعضاء)
+CREATE TABLE IF NOT EXISTS social_chat_flags(
+  chat_id INTEGER NOT NULL,
+  flag TEXT NOT NULL,
+  value INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(chat_id, flag)
+);
 """
+
+# أعمدة جديدة لجداول موجودة (إضافة بس — ما نغير ولا نحذف شي)
+COLUMNS = (
+    ("social_groups", "initiatives", "INTEGER NOT NULL DEFAULT 1"),   # ما عاد يُستخدم (تشغيل القروب دايم مع نايا)
+    ("social_groups", "memory", "INTEGER NOT NULL DEFAULT 1"),
+)
+
+
+async def _add_columns(conn) -> None:
+    for table, column, kind in COLUMNS:
+        cur = await conn.execute(f"PRAGMA table_info({table})")
+        if column not in {row[1] for row in await cur.fetchall()}:
+            await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 _READY: set[str] = set()
 _INIT_LOCK = asyncio.Lock()
@@ -79,6 +178,7 @@ async def connect():
                 async with aiosqlite.connect(path, timeout=5) as conn:
                     await conn.execute("PRAGMA journal_mode=WAL")
                     await conn.executescript(SCHEMA)
+                    await _add_columns(conn)
                     await conn.commit()
                 _READY.add(path)
     async with aiosqlite.connect(path, timeout=5) as conn:

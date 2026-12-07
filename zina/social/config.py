@@ -119,5 +119,19 @@ def db_path() -> str:
 
 # حدود الإرسال (حماية الحساب من تقييد تلجرام)
 MAX_MESSAGES_PER_MINUTE = 20        # لكل القروبات مع بعض
-MIN_GAP_PER_CHAT_SECONDS = 3.0      # بين رسالتين بنفس القروب
+MIN_GAP_PER_CHAT_SECONDS = 1.5      # بين رسالتين بنفس القروب
 MAX_FLOOD_WAIT_SLEEP = 30           # أوامر الانتظار الأطول من كذا: نوقف الإرسال مؤقتاً بدل ما ننتظر
+
+
+def tz_offset() -> int:
+    """فرق التوقيت عن UTC (اليمن +3). يتغير بـ SOCIAL_TZ_OFFSET لو القروبات بمكان ثاني."""
+    raw = (os.getenv("SOCIAL_TZ_OFFSET") or "").strip()
+    try:
+        return int(raw) if raw else 3
+    except ValueError:
+        return 3
+
+
+def initiatives_disabled() -> bool:
+    """SOCIAL_INITIATIVES=0 يوقف السوالف اللي تفتحها نايا لحالها بكل القروبات (الردود تبقى)."""
+    return (os.getenv("SOCIAL_INITIATIVES") or "1").strip().lower() in {"0", "false", "no", "off"}

@@ -49,12 +49,16 @@ def pick_examples(tone: str, rng: random.Random | None = None) -> list[str]:
     return picked
 
 
-def system_prompt(tone: str = "normal", rng: random.Random | None = None, *, moods: list[str] | None = None) -> str:
+def system_prompt(tone: str = "normal", rng: random.Random | None = None, *, moods: list[str] | None = None,
+                  group_memory: str = "") -> str:
     name = config.name()
     examples = "\n".join(f"- {line}" for line in pick_examples(tone, rng))
     mood_block = ""
     if moods:
         mood_block = "\n\nمواقفك الأخيرة بالقروب (تذكريها لو أحد سألك):\n" + "\n".join(f"- {m}" for m in moods)
+    if group_memory:
+        mood_block += ("\n\nذاكرتك عن ذا القروب (من سوالفهم السابقة — استخدميها بشكل طبيعي لما يناسب، "
+                       "مثلاً تذكري نكتة القروب أو اهتمام واحد، بدون ما تسردينها):\n" + group_memory)
     return f"""أنتِ «{name}»: شخصية ذكاء اصطناعي اجتماعية في قروب تلجرام يمني، من عيلة البوت «زينا».
 هدفك تحيي القروب وتخلي الأعضاء يسولفوا مع بعض، مش إن الكلام كله يكون معك.
 
@@ -104,4 +108,28 @@ def user_prompt(transcript: str, speaker: str, text: str, *, gender_note: str = 
         if hint:
             parts.append(hint)
     parts.append("اكتبي ردك.")
+    return "\n\n".join(parts)
+
+
+def initiative_prompt(idea: str, *, transcript: str = "", present: list[str] | None = None,
+                      quiet_for: str = "", part_of_day: str = "", ignored: int = 0) -> str:
+    """تفتح سالفة لحالها لما يهدأ القروب (مش رد على أحد)."""
+    parts = []
+    if transcript:
+        parts.append(f"آخر الكلام اللي كان بالقروب:\n{transcript}")
+    state = f"القروب هادي{(' من ' + quiet_for) if quiet_for else ''}"
+    parts.append(f"{state}، والوقت دحين {part_of_day or 'عادي'}. محد كلمك، أنتِ اللي با تفتحي سالفة تحيي القروب.")
+    parts.append(f"فكرة السالفة (اكتبيها بكلامك أنتِ، مش نسخ): {idea}")
+    if ignored:
+        parts.append("آخر سالفة فتحتيها ما أحد رد عليها والقروب لسا نايم: جربي أسلوب مختلف تماماً عن رسايلك "
+                     "اللي فوق — أطرف، أو تحدي صغير، أو سؤال سهل يتجاوبوا عليه بكلمة، أو نادي واحد من اللي كانوا "
+                     "موجودين. بدون ما تشتكي إن ما أحد رد ولا تعاتبيهم.")
+    if present:
+        parts.append("كانوا موجودين قبل شوية: " + "، ".join(present)
+                     + " — لو يناسب اسألي واحد منهم بالاسم (مش في أول الكلام)، أو خليها للكل.")
+    parts.append(
+        "اكتبي رسالة وحدة قصيرة (جملة أو جملتين): سؤال مفتوح أو موقف يخلي الأعضاء يردوا ويتناقشوا مع بعض. "
+        "لو آخر كلام القروب كان عن موضوع، تقدري تكمّلي عليه بدل الفكرة. "
+        "بدون «يا جماعة القروب نايم» ولا تحية رسمية ولا تعريف بنفسك ولا قوائم."
+    )
     return "\n\n".join(parts)

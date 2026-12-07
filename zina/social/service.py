@@ -219,14 +219,15 @@ async def leave(chat_id: int) -> None:
 
 
 # ═══════════════════════════ الإرسال ═══════════════════════════
-async def typing(chat_id: int) -> None:
-    """«نايا تكتب...» — شكلي بس، وأي خطأ يتجاهل."""
+async def typing(chat_id: int, action: str = "typing") -> None:
+    """«نايا تكتب...» (أو «تسجل صوت...» لما action="record") — شكلي بس، وأي خطأ يتجاهل."""
     if not READY:
         return
     try:
         from pyrogram import enums
 
-        await CLIENT.send_chat_action(chat_id, enums.ChatAction.TYPING)
+        kind = enums.ChatAction.RECORD_AUDIO if action == "record" else enums.ChatAction.TYPING
+        await CLIENT.send_chat_action(chat_id, kind)
     except Exception:  # noqa: BLE001
         log.debug("naya typing", exc_info=True)
 
@@ -274,5 +275,52 @@ async def send(chat_id: int, text: str, reply_to: int | None = None) -> int | No
             from zina.social import context
 
             context.add_naya(chat_id, text, message_id or 0)
+            return message_id
+    return None
+
+
+async def send_voice(chat_id: int, ogg: bytes, *, duration: int = 0, reply_to: int | None = None,
+                     transcript: str = "") -> int | None:
+    """ترسل نايا بصمة (OGG/Opus) بنفس حدود الإرسال حقت send. transcript = نص البصمة (للسياق بس)."""
+    global PAUSED_UNTIL
+    import io
+
+    from pyrogram.errors import FloodWait
+
+    if not READY or not ogg:
+        return None
+    lock = _CHAT_LOCKS.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        if now < PAUSED_UNTIL or not _global_budget_ok(now):
+            log.info("🌸 بصمة نايا انلغت (حد الإرسال)")
+            return None
+        gap = config.MIN_GAP_PER_CHAT_SECONDS - (now - _LAST_IN_CHAT.get(chat_id, float("-inf")))
+        if gap > 0:
+            await asyncio.sleep(gap)
+        for attempt in (1, 2):
+            data = io.BytesIO(ogg)
+            data.name = "naya.ogg"
+            try:
+                message = await CLIENT.send_voice(chat_id, data, duration=duration, reply_to_message_id=reply_to)
+            except FloodWait as exc:
+                wait = int(getattr(exc, "value", 0) or 0)
+                if attempt == 1 and wait <= config.MAX_FLOOD_WAIT_SLEEP:
+                    await asyncio.sleep(wait + 1)
+                    continue
+                PAUSED_UNTIL = time.monotonic() + wait
+                log.warning("🌸 تلجرام طلب من نايا تنتظر %s ثانية — وقفنا الإرسال مؤقتاً", wait)
+                return None
+            except Exception as exc:  # noqa: BLE001
+                log.info("🌸 نايا ما قدرت ترسل بصمة في %s: %s", chat_id, exc)
+                return None
+            sent_at = time.monotonic()
+            _SENT_TIMES.append(sent_at)
+            _LAST_IN_CHAT[chat_id] = sent_at
+            message_id = getattr(message, "id", None)
+            if transcript:
+                from zina.social import context
+
+                context.add_naya(chat_id, transcript, message_id or 0)
             return message_id
     return None

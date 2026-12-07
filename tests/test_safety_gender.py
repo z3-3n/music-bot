@@ -245,10 +245,13 @@ class VoiceGuardPunishTests(unittest.IsolatedAsyncioTestCase):
 
 class VoiceGuardIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_toggle_note_and_keep_in_call(self):
-        with patch.object(G, "ACTIVE", False), patch.object(E, "ENABLED", False), \
-             patch.object(E, "DISABLED_REASON", "ناقص SESSION_STRING"):
+        # مراجعة المرحلة 6: المراقبة صارت على حساب نايا — الملاحظة تحذّر من حالة نايا (مو المساعد)
+        from zina.social import service as naya_service
+
+        with patch.object(G, "ACTIVE", False), patch.object(naya_service, "READY", False), \
+             patch.object(naya_service, "REASON", "ناقص SOCIAL_SESSION_STRING"):
             note = G.on_toggle(-9, True)
-        self.assertIn("SESSION_STRING", note)
+        self.assertIn("SOCIAL_SESSION_STRING", note)
         self.assertIn(-9, G.ENABLED_CHATS)
         with patch.object(G, "ACTIVE", True), patch.object(G, "LISTENING", {-9}):
             self.assertTrue(G.keep_in_call(-9))
