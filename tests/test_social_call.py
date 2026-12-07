@@ -192,6 +192,7 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(voice_call, "music_playing", return_value=False),
             patch.object(voice_call, "guard_on", side_effect=lambda chat: chat in self.guard),
             patch.object(voice_call, "WATCH_EVERY", 0.01),
+            patch.object(voice_call, "MERGE_WAIT", 0.0),
         ]
         for p in self.patches:
             p.start()
@@ -290,8 +291,9 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(CHAT, voice_call.SESSIONS)          # المراقبة شغالة: تبقى وتسكت
             self.assertEqual(sum("بسكت" in t for t in self._texts()), 1)
 
-    async def _run_speech(self, items, reply):
-        """items: [(ssrc, user_id, text)] ← يشغّل الشغل ويرجع رسائل talk.reply."""
+    async def _run_speech(self, items, reply, *, one_by_one=False):
+        """items: [(ssrc, user_id, text)] ← يشغّل الشغل ويرجع رسائل talk.reply.
+        one_by_one: كل جملة بعد ما تخلص اللي قبلها (مثل سالفة طبيعية)."""
         texts = {ssrc_text: text for ssrc_text, text in enumerate(t for _, _, t in items)}
         order = iter(range(len(items)))
         users = {ssrc: uid for ssrc, uid, _ in items}
@@ -305,9 +307,13 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             await voice_call.join(CHAT)
             session = voice_call.SESSIONS[CHAT]
             session.talkers = 2
+            idle = (lambda: session.queue.empty() and session.busy_since is None and not session.pending)
             for ssrc, _uid, _t in items:
                 session.queue.put_nowait((ssrc, b"\x00\x00" * 100))
-            await self._until(lambda: session.queue.empty() and session.busy_since is None)
+                if one_by_one:
+                    await asyncio.sleep(0.03)
+                    await self._until(idle)
+            await self._until(idle)
             await asyncio.sleep(0.05)
         return [call.args[0] for call in reply.await_args_list]
 
@@ -318,12 +324,60 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             (5, MEMBER, "كيفنتي يانايا"),                 # لها
             (5, MEMBER, "وين كنتي امس"),                  # تكملة بدون اسم
             (6, OTHER, "انا رايح البقالة"),               # شخص ثاني ما كلمها
-        ], reply)
+        ], reply, one_by_one=True)
         self.assertEqual([m.text for m in got], ["كيفنتي يانايا", "وين كنتي امس"])
         self.assertTrue(all(m.from_user.id == MEMBER and m.message_id < 0 for m in got))
         self.assertEqual(reply.await_args.kwargs["voice"], "call")
         lines = [line.text for line in context.recent(CHAT)]
         self.assertEqual(lines, ["كيفنتي يانايا", "وين كنتي امس"])   # كلام مو لها ما يتخزن
+
+    async def test_lines_said_while_she_prepares_get_one_combined_reply(self):
+        """اللي صار بالتجربة: «نايا السلام عليكم» … «كيف حالش» … «الوه» ← رد واحد على الكل، مو ثلاث ردود متأخرة."""
+        reply = AsyncMock(return_value=True)
+        with patch.object(voice_call, "MERGE_WAIT", 0.2):             # كمّل كلامه بنفس اللحظة
+            got = await self._run_speech([
+                (5, MEMBER, "نايا السلام عليكم"),
+                (5, MEMBER, "كيف حالش"),
+                (5, MEMBER, "الوه"),
+            ], reply)
+        self.assertEqual([m.text for m in got], ["نايا السلام عليكم ، كيف حالش ، الوه"])
+
+    async def test_she_keeps_listening_while_a_reply_is_slow(self):
+        gate = asyncio.Event()
+        seen = []
+
+        async def slow_reply(message, voice=""):
+            seen.append(message.text)
+            if len(seen) == 1:
+                await gate.wait()                       # الرد الأول بطيء (ذكاء/صوت)
+            return True
+        texts = iter(["نايا السلام عليكم", "كيف حالش", "الوه"])
+        with patch.object(voice, "transcribe", new=AsyncMock(side_effect=lambda *a, **k: next(texts))), \
+                patch.object(voice_call, "user_for_ssrc", new=AsyncMock(return_value=_user(MEMBER))), \
+                patch.object(talk, "reply", new=slow_reply):
+            await voice_call.join(CHAT)
+            session = voice_call.SESSIONS[CHAT]
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: len(seen) == 1))
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: session.queue.empty() and MEMBER in session.pending))
+            self.assertEqual(session.pending[MEMBER].texts, ["كيف حالش", "الوه"])   # سمعتهم وهي تجهز
+            gate.set()
+            self.assertTrue(await self._until(lambda: len(seen) == 2))
+        self.assertEqual(seen, ["نايا السلام عليكم", "كيف حالش ، الوه"])
+
+    async def test_stale_speech_is_dropped(self):
+        await voice_call.join(CHAT)
+        session = voice_call.SESSIONS[CHAT]
+        reply = AsyncMock(return_value=True)
+        old = voice_call.time.monotonic() - voice_call.STALE_SECONDS - 5
+        session.pending[MEMBER] = voice_call.Turn(user=_user(MEMBER), texts=["نايا هلا"], first_at=old, last_at=old)
+        with patch.object(talk, "reply", new=reply):
+            session.wake.set()
+            await asyncio.sleep(0.1)
+        reply.assert_not_awaited()
+        self.assertFalse(session.pending)
 
     async def test_assistant_voice_is_ignored(self):
         reply = AsyncMock(return_value=True)

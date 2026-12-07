@@ -1,4 +1,5 @@
 """نايا — المرحلة 6: الصوت (بصمات بصوتها لما أحد يطلب، سماع البصمات، والمكالمة)."""
+import asyncio
 import base64
 import io
 import json
@@ -150,6 +151,22 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(tts.configured({}))
         self.assertTrue(tts.configured({"GROQ_API_KEY": "q"}))
 
+    def test_call_order_defaults_to_normal_order_and_can_be_changed(self):
+        self.assertEqual(tts.call_order({}), tts.order({}))
+        self.assertEqual(tts.call_order({"SOCIAL_CALL_TTS_ORDER": "groq,gemini"}), ["groq", "gemini"])
+        self.assertEqual(tts.call_order({"SOCIAL_CALL_TTS_ORDER": "x"}), tts.order({}))
+
+    async def test_slow_gemini_is_skipped_for_a_while(self):
+        def handler(request):
+            if "googleapis" in str(request.url):
+                raise httpx.ReadTimeout("slow")
+            return httpx.Response(200, content=_wav())
+        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_GEMINI_TTS_MODELS": "m1"}
+        with patch("httpx.AsyncClient", side_effect=_client_factory(handler)):
+            self.assertTrue(await tts.synthesize("هلا", env, fast=True))
+        self.assertEqual(tts.LAST_OK["provider"], "Groq (Orpheus)")
+        self.assertTrue(any(key.startswith("gemini#1/m1") for key in tts._COOLED))   # ما ننتظره المرة الجاية
+
     async def test_order_can_be_changed(self):
         self.assertEqual(tts.order({"SOCIAL_TTS_ORDER": "groq"}), ["groq"])
         self.assertEqual(tts.order({}), ["gemini", "groq"])
@@ -235,6 +252,19 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
         speak.assert_awaited_once()
         self.send.assert_not_awaited()
         service.typing.assert_not_awaited()                              # بالمكالمة ما فيه «يكتب»
+
+    async def test_call_reply_does_not_wait_for_text_replies(self):
+        """رد المكالمة ما ينتظر ردود الكتابة اللي قبله (كان يتأخر لين يجي كلام ثاني)."""
+        speak = AsyncMock(return_value=True)
+        talk._QUEUE[CHAT] = [10**9]                                    # رد كتابة عالق قبله
+        msg = voice_call.CallMessage(CHAT, SimpleNamespace(id=MEMBER, is_bot=False, first_name="علي"), "نايا السلام")
+        with patch("zina.social.ai.chat", new=AsyncMock(return_value="وعليكم السلام")) as chat, \
+                patch.object(voice_call, "speak", new=speak):
+            ok = await asyncio.wait_for(talk.reply(msg, voice="call"), 2)
+        self.assertTrue(ok)
+        self.assertEqual(talk._QUEUE[CHAT], [10**9])                   # ما دخل طابور الكتابة
+        self.assertIn("ai", talk.CALL_TIMING)
+        self.assertIn("ردي عليهم كلهم برد واحد", chat.await_args.args[0][-1]["content"])
 
     # ─── البصمات اللي توصلها ───
     def _voice_msg(self, to_naya=True, duration=5, caption=None):

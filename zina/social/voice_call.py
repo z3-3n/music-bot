@@ -43,7 +43,7 @@ log = logging.getLogger("zina.social.voice_call")
 SAMPLE_RATE = 24000                # AudioQuality.LOW = 24kHz mono
 BYTES_PER_SECOND = SAMPLE_RATE * 2
 LEVEL_THRESHOLD = 450
-SILENCE_GAP = 0.9
+SILENCE_GAP = 0.7
 MAX_SEGMENT = 10.0
 MIN_SPEECH = 0.5
 MAX_PENDING = 8
@@ -57,6 +57,8 @@ GUARD_RETRY_AFTER_FAIL = 5 * 60       # المراقبة ما قدرت تدخل:
 SUPPRESS_SECONDS = 3 * 3600        # الأساسي طلّعها: ما ترجع للمراقبة لين تخلص المكالمة (أو 3 ساعات)
 OP_TIMEOUT = 15.0                  # أي أمر للمكالمة ما ياخذ أكثر من كذا
 REPLY_TIMEOUT = 120.0              # رد واحد كامل (ذكاء + صوت + كلام)
+MERGE_WAIT = 0.4                   # ننتظر شوي قبل الرد لو كمّل كلامه
+STALE_SECONDS = 60.0               # كلام عدّى عليه أكثر من كذا وهي ما ردت: تتركه
 STUCK_SECONDS = 150.0              # الشغل علّق أكثر من كذا ← تعيد تشغيل نفسها
 RESTART_GAP = 20.0
 JOIN_GRACE = 15.0                  # بعد الدخول بكذا ثانية لازم تكون بقائمة المكالمة
@@ -104,6 +106,9 @@ class Session:
     music_noted: bool = False
     missing: int = 0                                     # كم فحص ورا بعض هي مو بقائمة المكالمة
     rejoining: bool = False
+    pending: dict = field(default_factory=dict)          # user_id ← Turn (كلام ينتظر الرد، بالترتيب)
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+    last_tts: float = 0.0
     heard: bool = False                                  # وصلها صوت من المكالمة؟ (للسجل)
     rejoins: list = field(default_factory=list)
     worker: asyncio.Task | None = None
@@ -874,8 +879,18 @@ async def _punish(chat_id: int, user_id: int) -> None:
         log.exception("🎙 عقوبة السب بالمكالمة فشلت")
 
 
+@dataclass
+class Turn:
+    """كلام شخص لنايا ينتظر الرد — لو قال أكثر من شي وهي تجهز ردها، ينجمع برد واحد."""
+    user: object
+    texts: list
+    first_at: float
+    last_at: float
+    stt: float = 0.0
+
+
 async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
-    from zina.social import context, talk
+    """مقطع صوت ← نص ← (سب؟ أمر؟ لها؟). الكلام اللي لها يروح لطابور الرد (ما ننتظر الرد هنا)."""
     from zina.social.tts import pcm_to_wav
 
     chat_id = session.chat_id
@@ -884,7 +899,9 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
     if user_id and user_id in _account_ids():
         session.ignored.add(ssrc)               # صوت المساعد (أغاني) أو نايا نفسها: ما نسمعه
         return
+    started = time.monotonic()
     text = " ".join((await voice.transcribe(pcm_to_wav(pcm, SAMPLE_RATE))).split())
+    stt_seconds = time.monotonic() - started
     if not text:
         log.info("🎙 مقطع بمكالمة %s ما تحول لنص (فاضي أو خلص الحد)", chat_id)
         return
@@ -896,11 +913,11 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
             _spawn(_punish(chat_id, user_id))
             return
     now = time.monotonic()
-    said = addressed_text(text) or (text if in_conversation(session, user_id, now) else "")
+    said = addressed_text(text) or (text if in_conversation(session, user_id, now) or user_id in session.pending
+                                    else "")
     if not said:
         log.debug("naya call: speech not for her in %s", chat_id)
         return                                  # كلام مو لها: ما يتخزن ولا يروح لأي ذكاء
-    log.info("🎙 كلام لنايا بمكالمة %s من %s — ترد", chat_id, user_id or "؟")
     command = command_of(chat_id, said) if addressed_text(said) else ""
     if command == "leave":
         if await may_leave(chat_id, user_id):
@@ -911,13 +928,57 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
         return
     if command == "join":
         return
+    log.info("🎙 كلام لنايا بمكالمة %s من %s (تحويل %.1fث)", chat_id, user_id or "؟", stt_seconds)
     session.convo[user_id] = now
-    message = CallMessage(chat_id, user, said)
+    turn = session.pending.get(user_id)
+    if turn is None:
+        session.pending[user_id] = Turn(user=user, texts=[said], first_at=now, last_at=now, stt=stt_seconds)
+    else:
+        turn.texts.append(said)                 # قال شي ثاني وهي تجهز الرد: ينجمع
+        turn.last_at = now
+    session.wake.set()
+
+
+async def _reply_turn(session: Session, user_id: int, turn: Turn) -> None:
+    from zina.social import context, talk
+
+    chat_id = session.chat_id
+    said = " ، ".join(turn.texts)
+    message = CallMessage(chat_id, turn.user, said)
     if user_id:                                 # سياق السالفة (رام بس — زي كتابة القروب)
-        context.add(chat_id, user_id, context.clean_name(user), said, message_id=message.message_id)
-    await asyncio.wait_for(talk.reply(message, voice="call"), REPLY_TIMEOUT)
+        context.add(chat_id, user_id, context.clean_name(turn.user), said, message_id=message.message_id)
+    talk.CALL_TIMING.clear()
+    session.last_tts = 0.0
+    session.busy_since = time.monotonic()
+    try:
+        await asyncio.wait_for(talk.reply(message, voice="call"), REPLY_TIMEOUT)
+    finally:
+        session.busy_since = None
     if user_id:
         session.convo[user_id] = time.monotonic()   # السالفة تكمل من بعد ما خلصت كلامها
+    log.info("🎙 رد نايا بمكالمة %s: بعد %.1fث من كلامه (تحويل %.1f · ذكاء %.1f · صوت %.1f)", chat_id,
+             time.monotonic() - turn.last_at, turn.stt, talk.CALL_TIMING.get("ai", 0.0), session.last_tts)
+
+
+async def _replier(session: Session) -> None:
+    """ترد بالترتيب: كل شخص رد واحد على كل اللي قاله من آخر رد."""
+    while SESSIONS.get(session.chat_id) is session:
+        await session.wake.wait()
+        session.wake.clear()
+        await asyncio.sleep(MERGE_WAIT)         # لو كمّل كلامه بنفس اللحظة نجمعه
+        while session.pending and SESSIONS.get(session.chat_id) is session:
+            user_id = next(iter(session.pending))
+            turn = session.pending.pop(user_id)
+            if time.monotonic() - turn.last_at > STALE_SECONDS:
+                continue                        # قديم مرة: ما نرد على شي فات وقته
+            try:
+                await _reply_turn(session, user_id, turn)
+            except asyncio.CancelledError:
+                raise
+            except asyncio.TimeoutError:
+                log.warning("🎙 رد نايا بمكالمة %s طوّل وانلغى", session.chat_id)
+            except Exception:  # noqa: BLE001
+                log.exception("🎙 نايا ما قدرت ترد بالمكالمة")
 
 
 async def _restart_and_say(chat_id: int) -> None:
@@ -926,21 +987,27 @@ async def _restart_and_say(chat_id: int) -> None:
 
 
 async def _worker(session: Session) -> None:
-    while SESSIONS.get(session.chat_id) is session:
-        ssrc, pcm = await session.queue.get()
-        if ssrc in session.ignored or session.speaking or not voice.stt_minute_ok():
-            continue
-        session.busy_since = time.monotonic()
-        try:
-            await _handle_segment(session, ssrc, pcm)
-        except asyncio.CancelledError:
-            raise
-        except asyncio.TimeoutError:
-            log.warning("🎙 رد نايا بمكالمة %s طوّل وانلغى", session.chat_id)
-        except Exception:  # noqa: BLE001
-            log.exception("🎙 نايا ما قدرت ترد بالمكالمة")
-        finally:
-            session.busy_since = None
+    """تسمع (تحول الكلام لنص) — والردود بمهمة ثانية عشان ما توقف السماع وهي تجهز الرد."""
+    replier = asyncio.create_task(_replier(session), name=f"naya-call-reply-{session.chat_id}")
+    if session.pending:
+        session.wake.set()
+    try:
+        while SESSIONS.get(session.chat_id) is session:
+            ssrc, pcm = await session.queue.get()
+            if replier.done():                  # الردود وقفت لأي سبب: نرجعها
+                replier = asyncio.create_task(_replier(session), name=f"naya-call-reply-{session.chat_id}")
+            if ssrc in session.ignored or session.speaking or not voice.stt_minute_ok():
+                continue
+            try:
+                await asyncio.wait_for(_handle_segment(session, ssrc, pcm), OP_TIMEOUT * 2)
+            except asyncio.CancelledError:
+                raise
+            except asyncio.TimeoutError:
+                log.warning("🎙 تحويل صوت بمكالمة %s طوّل وانلغى", session.chat_id)
+            except Exception:  # noqa: BLE001
+                log.exception("🎙 نايا ما قدرت تسمع مقطع بالمكالمة")
+    finally:
+        replier.cancel()
 
 
 # ═══════════════════════════ الكلام ═══════════════════════════
@@ -949,7 +1016,9 @@ async def speak(chat_id: int, text: str) -> bool:
     session = SESSIONS.get(chat_id)
     if session is None or CALLS is None or music_playing(chat_id):
         return False
-    speech = await voice.speech_for(text)
+    started = time.monotonic()
+    speech = await voice.speech_for(text, fast=True)
+    session.last_tts = time.monotonic() - started
     if speech is None or SESSIONS.get(chat_id) is not session or music_playing(chat_id):
         return False
     wav, seconds = speech

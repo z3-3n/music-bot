@@ -36,7 +36,8 @@ VOICE_HINT = ("\n\n(ردك بيتحول لبصمة صوتية: خليه قصير
               "بدون إيموجي ولا رموز.)")
 
 CALL_HINT = ("\n(أنتي داخل مكالمة صوتية: الكلام اللي فوق انقال بصوته بالمكالمة وتحول نص — ممكن فيه غلط بسيط "
-             "بالكتابة، افهمي المقصود. ردي كأنك تسولفين معه بالمكالمة.)")
+             "بالكتابة، افهمي المقصود. لو قال أكثر من شي ورا بعض (سلام وسؤال) ردي عليهم كلهم برد واحد. "
+             "ردي كأنك تسولفين معه بالمكالمة: جملة وحدة قصيرة (15 كلمة بالكثير) عشان الرد يوصل بسرعة.)")
 
 _STT_USAGE = {"day": "", "count": 0}
 _STT_TIMES: deque = deque()
@@ -114,12 +115,12 @@ async def transcribe(wav: bytes, filename: str = "speech.wav") -> str:
 
 
 # ═══════════════════════════ ترسل بصمة ═══════════════════════════
-async def speech_for(text: str) -> tuple[bytes, float] | None:
-    """نص ← (WAV، مدته). None لو الصوت مو متاح."""
+async def speech_for(text: str, *, fast: bool = False) -> tuple[bytes, float] | None:
+    """نص ← (WAV، مدته). None لو الصوت مو متاح. fast=True للمكالمة (مهلة قصيرة)."""
     if not enabled():
         return None
     try:
-        wav = await tts.synthesize(text)
+        wav = await (tts.synthesize(text, fast=True) if fast else tts.synthesize(text))
     except tts.TTSUnavailable as exc:
         log.info("🎙 صوت نايا مو متاح: %s", exc)
         return None
