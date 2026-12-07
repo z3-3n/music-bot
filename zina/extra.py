@@ -19,7 +19,6 @@ from zina.ai_memory import (
 from zina.ai_memory import MAX_HISTORY_MESSAGES as AI_HISTORY_LIMIT
 from zina.ai_memory import WEEK_SECONDS as AI_MEMORY_SECONDS
 from zina.ai_memory import build_messages as _ai_messages
-from zina.ai_memory import is_followup_question as _is_ai_followup
 from zina.db import _connect, all_rows, execute, one
 from zina.gender import gender_note
 from zina.group_controls import is_feature_enabled
@@ -320,19 +319,23 @@ class AIFollowupFilter(BaseFilter):
         text = m.text.strip()
         if text.startswith((".", "/", "!", "سؤال+", "سؤال ")):
             return False
-        exists = await one(
-            "SELECT 1 FROM ai_messages WHERE chat_id=? AND user_id=? AND created_at>=? LIMIT 1",
-            (m.chat.id, m.from_user.id, time.time() - AI_MEMORY_SECONDS),
-        )
-        if not exists:
-            return False
+        # متابعة «سؤال+» بس لما يرد العضو على جواب ذكاء من زينا نفسه.
+        # (قبل: أي رسالة فيها «؟» أو تبدأ بـ«ايش/كيف...» خلال أسبوع كانت تروح للذكاء — وزينا ما يسولف بالذكاء.)
         is_reply_to_zeena = bool(
             m.reply_to_message
             and m.reply_to_message.from_user
             and m.reply_to_message.from_user.is_bot
             and m.reply_to_message.from_user.id == m.bot.id
         )
-        return is_reply_to_zeena or _is_ai_followup(text)
+        replied = ((m.reply_to_message.text or "").strip() if is_reply_to_zeena else "")
+        if not replied:
+            return False
+        exists = await one(
+            "SELECT 1 FROM ai_messages WHERE chat_id=? AND user_id=? AND role='assistant' AND created_at>=? "
+            "AND substr(content,1,3900)=? LIMIT 1",
+            (m.chat.id, m.from_user.id, time.time() - AI_MEMORY_SECONDS, replied[:3900]),
+        )
+        return bool(exists)
 
 
 @router.message(AIFollowupFilter())
