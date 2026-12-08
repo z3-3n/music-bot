@@ -198,10 +198,10 @@ async def group_control_command(message: Message):
             extra = "\n\n" + on_toggle(message.chat.id, enabled)
         except Exception:
             logger.exception("voice guard toggle hook failed")
+    # الأمر ينفّذ ويأكد بس — بدون زرّين تفعيل/تعطيل تحت الرد (أزرار الرسائل القديمة تظل تشتغل)
     await message.reply(
         f"{'✅ تم التفعيل' if enabled else '⛔ تم التعطيل'}: "
         f"<b>{FEATURE_LABELS[feature]}</b> لهذه المجموعة.{extra}",
-        reply_markup=_toggle_keyboard(message.chat.id, feature, enabled, message.from_user.id),
     )
 
 

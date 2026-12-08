@@ -167,6 +167,56 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tts.LAST_OK["provider"], "Groq (Orpheus)")
         self.assertTrue(any(key.startswith("gemini#1/m1") for key in tts._COOLED))   # ما ننتظره المرة الجاية
 
+    async def test_call_does_not_wait_for_slow_gemini(self):
+        """بالمكالمة: Gemini تأخر ← Groq يبدأ معه وناخذ اللي يخلص أول (ما ننتظر مهلة Gemini كاملة)."""
+        started = []
+
+        async def slow_gemini(client, text, env):
+            started.append("gemini")
+            await asyncio.sleep(5)
+            return _wav()
+
+        async def quick_groq(client, text, env):
+            started.append("groq")
+            return _wav(0.7)
+
+        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
+        with patch.object(tts, "_gemini", new=slow_gemini), patch.object(tts, "_groq", new=quick_groq), \
+                patch.object(tts, "CALL_HEDGE_AFTER", 0.05):
+            begin = asyncio.get_running_loop().time()
+            audio = await tts.synthesize("هلا", env, fast=True)
+            took = asyncio.get_running_loop().time() - begin
+        self.assertEqual(started, ["gemini", "groq"])
+        self.assertAlmostEqual(tts.wav_seconds(audio), 0.7, places=2)
+        self.assertLess(took, 1.0)
+
+    async def test_call_uses_gemini_when_it_is_quick_and_falls_through_failures(self):
+        calls = []
+
+        async def gemini(client, text, env):
+            calls.append("gemini")
+            return _wav()
+
+        async def groq(client, text, env):
+            calls.append("groq")
+            return _wav(0.7)
+
+        async def broken(client, text, env):
+            calls.append("broken")
+            return None
+
+        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
+        with patch.object(tts, "_gemini", new=gemini), patch.object(tts, "_groq", new=groq):
+            self.assertAlmostEqual(tts.wav_seconds(await tts.synthesize("هلا", env, fast=True)), 0.5, places=2)
+        self.assertEqual(calls, ["gemini"])                                  # Gemini أسرع: Groq ما اشتغل
+        calls.clear()
+        with patch.object(tts, "_gemini", new=broken), patch.object(tts, "_groq", new=groq):
+            self.assertAlmostEqual(tts.wav_seconds(await tts.synthesize("هلا", env, fast=True)), 0.7, places=2)
+        self.assertEqual(calls, ["broken", "groq"])
+        with patch.object(tts, "_gemini", new=broken), patch.object(tts, "_groq", new=broken):
+            with self.assertRaises(tts.TTSUnavailable):
+                await tts.synthesize("هلا", env, fast=True)
+
     def test_transcript_junk_is_dropped_real_speech_kept(self):
         for junk in ("اشتركوا في القناة", "ترجمة نانسي قنقر", "شكرا للمشاهدة", "[موسيقى]", "♪♪", "  ", voice.STT_PROMPT):
             self.assertEqual(voice.clean_transcript(junk), "", junk)

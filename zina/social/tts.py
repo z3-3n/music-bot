@@ -295,6 +295,7 @@ async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
 
 
 CALL_TIMEOUT = 8.0                         # بالمكالمة: أي مزود يتأخر أكثر من كذا ننتقل للي بعده
+CALL_HEDGE_AFTER = 3.0                     # بالمكالمة: الأول ما رد خلال كذا ← نبدأ الثاني معه وناخذ اللي يخلص أول
 
 
 def call_order(env=None) -> list[str]:
@@ -318,13 +319,41 @@ async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool =
         raise TTSUnavailable("خلص حد الصوت اليومي")
     providers = {"gemini": _gemini, "groq": _groq}
     async with httpx.AsyncClient(timeout=timeout) as client:
-        for name in (call_order(env) if fast else order(env)):
+        if fast:
+            audio = await _race(client, [providers[name] for name in call_order(env)], text, env)
+            if audio:
+                used_today()
+                _USAGE["count"] += 1
+                return audio
+            raise TTSUnavailable("كل مزودين الصوت مو متاحين الحين")
+        for name in order(env):
             audio = await providers[name](client, text, env)
             if audio and wav_seconds(audio) > 0.2:
                 used_today()
                 _USAGE["count"] += 1
                 return audio
     raise TTSUnavailable("كل مزودين الصوت مو متاحين الحين")
+
+
+async def _race(client: httpx.AsyncClient, makers: list, text: str, env) -> bytes | None:
+    """المكالمة: نبدأ بالأول، ولو ما خلص خلال CALL_HEDGE_AFTER (أو فشل) نبدأ اللي بعده معه.
+    أول صوت سليم يوصل ناخذه ونلغي الباقي — عشان الرد ما يتأخر لو مزود واحد بطيء."""
+    waiting = list(makers)
+    running: set[asyncio.Task] = set()
+    try:
+        while waiting or running:
+            if waiting:
+                running.add(asyncio.create_task(waiting.pop(0)(client, text, env)))
+            done, running = await asyncio.wait(running, timeout=CALL_HEDGE_AFTER if waiting else None,
+                                               return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                audio = None if task.cancelled() or task.exception() else task.result()
+                if audio and wav_seconds(audio) > 0.2:
+                    return audio
+        return None
+    finally:
+        for task in running:
+            task.cancel()
 
 
 # ═══════════════════════════ رسالة صوتية تلجرام ═══════════════════════════

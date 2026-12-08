@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import re
@@ -70,6 +71,15 @@ class SocialPool(Pool):
                     if index < len(models) and not self._cooled(provider, models[index], now):
                         out.append((provider, models[index]))
         return out
+
+    @staticmethod
+    def _payload(provider: Provider, model: str, kwargs: dict, reasoning: str | None) -> dict:
+        payload = Pool._payload(provider, model, kwargs, reasoning)
+        if not provider.name.startswith("gemini") and any(
+                isinstance(m.get("content"), list) for m in payload.get("messages") or []):
+            # صوت المكالمة يفهمه Gemini بس: الباقين ياخذون النص لحاله (أول جزء)
+            payload["messages"] = [{**m, "content": _text_part(m["content"])} for m in payload["messages"]]
+        return payload
 
     def describe(self) -> str:
         if not self.routes:
@@ -152,14 +162,62 @@ def status_line() -> str:
     return line
 
 
+# ═══════════════ صوت المكالمة مع النص ═══════════════
+# Whisper يغلط باللهجة، فنرسل لـGemini صوته نفسه مع النص ويفهم منه. لو Gemini ما قبل الصوت
+# (أو ما رد) كم مرة ورا بعض، نوقف إرسال الصوت ساعة ونكمل بالنص بس.
+AUDIO_HINT = ("\n(مرفق صوته نفسه بالمكالمة: اسمعيه وافهمي كلامه منه — النص فوق تحويل آلي ممكن يغلط "
+              "باللهجة. ردي على اللي قاله فعلاً بالصوت.)")
+AUDIO_FAILS_LIMIT = 3
+AUDIO_PAUSE_SECONDS = 3600.0
+_AUDIO_STATE = {"fails": 0, "off_until": float("-inf")}
+
+
+def _text_part(content) -> str:
+    if isinstance(content, list):
+        texts = [part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") == "text"]
+        return texts[0] if texts else ""
+    return content
+
+
+def audio_on(now: float | None = None) -> bool:
+    now = time.monotonic() if now is None else now
+    return now >= _AUDIO_STATE["off_until"] and any(p.name.startswith("gemini") for p, _m in pool().routes)
+
+
+def with_audio(messages: list[dict], audio: bytes) -> list[dict]:
+    """آخر رسالة (كلامه) تصير: النص + تلميح + صوته WAV. الأصل ما يتغير."""
+    if not messages or not audio:
+        return messages
+    last = messages[-1]
+    parts = [{"type": "text", "text": _text_part(last.get("content") or "")},
+             {"type": "text", "text": AUDIO_HINT},
+             {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode(), "format": "wav"}}]
+    return [*messages[:-1], {**last, "content": parts}]
+
+
+def _audio_result(provider: str) -> None:
+    if provider.startswith("gemini"):
+        _AUDIO_STATE["fails"] = 0
+        return
+    _AUDIO_STATE["fails"] += 1
+    if _AUDIO_STATE["fails"] >= AUDIO_FAILS_LIMIT:
+        _AUDIO_STATE.update(fails=0, off_until=time.monotonic() + AUDIO_PAUSE_SECONDS)
+        log.info("🎙 Gemini ما رد على صوت المكالمة %d مرات — نكمل بالنص بس ساعة", AUDIO_FAILS_LIMIT)
+
+
 async def chat(messages: list[dict], *, max_tokens: int = 220, temperature: float = 0.9,
-               timeout: float = 15.0) -> str:
-    """يرجّع رد نايا كنص. يرمي AIUnavailable لو كل المزودين فشلوا أو خلص الحد اليومي."""
+               timeout: float = 15.0, audio: bytes | None = None) -> str:
+    """يرجّع رد نايا كنص. يرمي AIUnavailable لو كل المزودين فشلوا أو خلص الحد اليومي.
+    audio: صوت كلامه بالمكالمة (WAV) — يوصل لـGemini مع النص عشان يفهم اللهجة."""
     current = pool()
     if not current.configured:
         raise AIUnavailable("ما فيه مفاتيح ذكاء لنايا")
     if budget_left() <= 0:
         raise AIUnavailable("خلص حد نايا اليومي")
+    if audio and audio_on():
+        messages = with_audio(messages, audio)
+    else:
+        audio = None
     for _attempt in range(2):
         _USAGE["count"] += 1
         result = await current.chat(messages=messages, max_tokens=max_tokens, temperature=temperature,
@@ -167,6 +225,8 @@ async def chat(messages: list[dict], *, max_tokens: int = 220, temperature: floa
         text = (result.choices[0].message.content or "").strip()
         if text:
             LAST_OK.update(provider=str(getattr(result, "provider", "")), model=str(getattr(result, "model", "")))
+            if audio:
+                _audio_result(str(getattr(result, "provider", "")))
             return text
         # رد فاضي (بعض النماذج تصرف التوكنات على التفكير): نبرّد هذا النموذج شوي ونجرب غيره
         for provider, models in current.routes:
