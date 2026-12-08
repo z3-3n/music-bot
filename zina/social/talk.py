@@ -197,7 +197,7 @@ async def build_messages(message, tone: str) -> list[dict]:
         gender_note=await _gender_hint(user, speaker),
         tone_hint=style.TONE_HINTS.get(tone, ""),
         present=context.speakers(lines, exclude_user=user.id),
-        length_hint=style.length_hint(text) if tone in {"normal", "joke", "warm"} else "",
+        length_hint=style.length_hint(text) if tone in {"normal", "joke", "warm"} and not style.wants_help(text) else "",
     )})
     return messages
 
@@ -248,19 +248,25 @@ async def reply(message, voice: str = "") -> bool:
                 await service.typing(chat_id)                       # «نايا تكتب...»
             typing_task = asyncio.create_task(_keep_typing(chat_id, action) if voice else _keep_typing(chat_id))
         started = time.monotonic()
+        helping = style.wants_help(message.text or "")              # سؤال/طلب مساعدة ← جواب كامل (مش سوالف قصيرة)
         try:
             messages = await build_messages(message, tone)
             if voice:
-                from zina.social.voice import VOICE_HINT
+                from zina.social import voice as voice_mod
 
-                messages[-1]["content"] += VOICE_HINT               # رد قصير يناسب الكلام
                 if voice == "call":
-                    from zina.social.voice import CALL_HINT
-
-                    messages[-1]["content"] += CALL_HINT
+                    typed = bool(getattr(message, "typed", False))      # انكتب بدردشة المكالمة (مش بصوته)
+                    messages[-1]["content"] += voice_mod.VOICE_HINT + (
+                        voice_mod.TYPED_CALL_HINT if typed else voice_mod.CALL_HINT)
+                    if helping:
+                        messages[-1]["content"] += voice_mod.HELP_CALL_HINT
+                else:                                               # بصمة: قصيرة، أو جواب كامل لو سؤال
+                    messages[-1]["content"] += voice_mod.HELP_VOICE_HINT if helping else voice_mod.VOICE_HINT
             if voice == "call":                                     # صوته نفسه مع النص ومهلة أقصر
                 raw = await ai.chat(messages, timeout=CALL_AI_TIMEOUT, audio=getattr(message, "audio", b"") or None,
-                                  hedge_after=ai.CALL_HEDGE_AFTER)
+                                  hedge_after=ai.CALL_HEDGE_AFTER, max_tokens=320 if helping else 220)
+            elif helping:
+                raw = await ai.chat(messages, max_tokens=style.HELP_MAX_TOKENS)
             else:
                 raw = await ai.chat(messages)
         except AIUnavailable as exc:
@@ -271,8 +277,12 @@ async def reply(message, voice: str = "") -> bool:
             return await _fallback(chat_id, _reply_id(message))
         raw_name = getattr(message.from_user, "first_name", "") or ""
         plain = speaker if speaker != context.NO_NAME else ""
+        limits = {}
+        if helping and voice != "call":
+            limits = ({"max_chars": 600, "max_lines": 6} if voice else
+                      {"max_chars": style.HELP_MAX_CHARS, "max_lines": style.HELP_MAX_LINES})
         text = style.clean_reply(raw, tone=tone, previous=context.naya_recent_texts(chat_id),
-                                 names=[raw_name, plain], plain=plain)
+                                 names=[raw_name, plain], plain=plain, **limits)
         if not text:
             return False
         if human:
@@ -285,7 +295,9 @@ async def reply(message, voice: str = "") -> bool:
             await _wait_turn(chat_id, ticket)                       # بالترتيب
         else:
             CALL_TIMING["ai"] = time.monotonic() - started
-        sent = await _send_voice(chat_id, text, _reply_id(message) or 0, voice) if voice else None
+        typed = voice == "call" and bool(getattr(message, "typed", False))
+        sent = (await _send_voice(chat_id, text, _reply_id(message) or 0, voice, typed=True) if typed else
+                await _send_voice(chat_id, text, _reply_id(message) or 0, voice) if voice else None)
         if not sent:
             sent = await service.send(chat_id, text, reply_to=_reply_id(message))   # دايم تقتبس رسالته
         if sent:
@@ -309,12 +321,14 @@ async def reply(message, voice: str = "") -> bool:
                 _QUEUE.pop(chat_id, None)
 
 
-async def _send_voice(chat_id: int, text: str, reply_to: int, voice: str):
+async def _send_voice(chat_id: int, text: str, reply_to: int, voice: str, typed: bool = False):
     """بصمة أو كلام بالمكالمة. None/False لو ما زبط (ونرسله كتابة)."""
     try:
         if voice == "call":
             from zina.social import voice_call
 
+            if typed:                                              # من دردشة المكالمة
+                return await voice_call.deliver(chat_id, text, typed=True)
             return await voice_call.deliver(chat_id, text)       # صوت أو كتابة (حسب «نايا ردي ...»)
         from zina.social import voice as voice_mod
 

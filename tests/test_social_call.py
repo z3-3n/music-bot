@@ -78,8 +78,12 @@ class CallTextTests(unittest.TestCase):
         session = voice_call.Session(chat_id=CHAT, joined_at=0, talkers=3)
         self.assertFalse(voice_call.in_conversation(session, MEMBER, 100.0))
         session.convo[MEMBER] = 100.0
+        voice_call.REPLY_MODES[CHAT] = voice_call.REPLY_CHAT              # كتابة/كول: 45 ثانية
         self.assertTrue(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_SECONDS - 1))
         self.assertFalse(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_SECONDS + 1))
+        voice_call.REPLY_MODES.pop(CHAT, None)                            # صوت (الأصل): تكمل أطول
+        self.assertTrue(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_VOICE_SECONDS - 1))
+        self.assertFalse(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_VOICE_SECONDS + 1))
         self.assertFalse(voice_call.in_conversation(session, OTHER, 101.0))
         session.talkers = 1                                   # هو الوحيد اللي يتكلم: تسولف معه على طول
         self.assertTrue(voice_call.in_conversation(session, OTHER, 500.0))

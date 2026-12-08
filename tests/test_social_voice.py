@@ -330,6 +330,36 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("بصمة صوتية", chat.await_args.args[0][-1]["content"])
         service.typing.assert_any_await(CHAT, "record")                 # «تسجل صوت...»
 
+    async def test_help_question_gets_a_full_answer(self):
+        """«مين هو المتنبي؟» ← جواب كامل (حد أطول من السوالف) ومش جملتين ويقطع."""
+        answer = ("المتنبي شاعر عربي كبير من القرن العاشر، اسمه أحمد بن الحسين وولد بالكوفة. "
+                  "اشتهر بالحكمة والفخر ومدح سيف الدولة الحمداني، وشعره لليوم ينحفظ ويتردد. "
+                  "ومات مقتول سنة 965 وهو راجع من فارس مع ابنه وغلمانه قرب دير العاقول. "
+                  "وأشهر بيت له: الخيل والليل والبيداء تعرفني، والسيف والرمح والقرطاس والقلم. "
+                  "ولو تشتي تقرا له ابدأ بقصائده في سيف الدولة لأنها أحلى شي كتبه.")
+        chat = AsyncMock(return_value=answer)
+        with patch("zina.social.ai.chat", new=chat):
+            ok = await talk.reply(_msg("نايا مين هو المتنبي؟"))
+        self.assertTrue(ok)
+        self.assertEqual(chat.await_args.kwargs.get("max_tokens"), style.HELP_MAX_TOKENS)
+        sent = self.send.await_args.args[1]
+        self.assertGreater(len(sent), 320)                               # ما انقص على حد السوالف
+        self.assertIn("الخيل والليل", sent)
+        self.assertIn("المساعدة", chat.await_args.args[0][0]["content"])  # قاعدة المساعدة بالبرومبت
+
+    async def test_small_talk_keeps_the_short_limit(self):
+        chat = AsyncMock(return_value="تمام")
+        with patch("zina.social.ai.chat", new=chat):
+            await talk.reply(_msg("نايا هههه"))
+        self.assertNotIn("max_tokens", chat.await_args.kwargs)
+
+    async def test_voice_note_question_gets_full_spoken_answer_hint(self):
+        chat = AsyncMock(return_value="هو شاعر كبير")
+        with patch("zina.social.ai.chat", new=chat), \
+                patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=77)):
+            await talk.reply(_msg("نايا مين هو المتنبي"), voice="note")
+        self.assertIn("سؤال يحتاج جواب", chat.await_args.args[0][-1]["content"])
+
     async def test_voice_failure_falls_back_to_text(self):
         with patch("zina.social.ai.chat", new=AsyncMock(return_value="تمام")), \
                 patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=None)):
@@ -386,7 +416,7 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
         settings.ENABLED.clear()
         self.assertFalse(voice.is_voice_for_naya(self._voice_msg()))
 
-    async def test_voice_note_is_transcribed_and_answered_in_text(self):
+    async def test_voice_note_is_transcribed_and_answered_with_voice(self):
         reply = AsyncMock(return_value=True)
         with patch.object(voice, "stt_ready", return_value=True), \
                 patch.object(voice, "_download", new=AsyncMock(return_value=b"OggS...")), \
@@ -397,7 +427,7 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
         proxy = reply.await_args.args[0]
         self.assertEqual(proxy.text, "نايا كيفك اليوم")
         self.assertEqual(proxy.message_id, 9)                            # تقتبس البصمة نفسها
-        self.assertEqual(reply.await_args.kwargs["voice"], "")           # كتابة
+        self.assertEqual(reply.await_args.kwargs["voice"], "note")       # كلمها ببصمة ← ترد ببصمة
 
     async def test_voice_note_asking_for_voice_gets_voice(self):
         reply = AsyncMock(return_value=True)

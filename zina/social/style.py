@@ -126,7 +126,7 @@ def strip_names(text: str, names: list[str] | None) -> str:
 
 
 def clean_reply(text: str, *, tone: str = "normal", previous: list[str] | None = None,
-                max_chars: int = 320, names: list[str] | None = None, plain: str = "") -> str:
+                max_chars: int = 320, names: list[str] | None = None, plain: str = "", max_lines: int = 3) -> str:
     """ينظف رد الذكاء. يرجّع "" لو الرد ما يصلح يترسل.
 
     names: اسم الشخص (العادي والمزخرف) عشان ما تبدأ فيه. plain: اسمه العادي يحل محل المزخرف لو انكتب.
@@ -143,7 +143,7 @@ def clean_reply(text: str, *, tone: str = "normal", previous: list[str] | None =
     text = to_dialect(text)
     text = _MARKDOWN.sub("", text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    text = "\n".join(lines[:3])
+    text = "\n".join(lines[:max_lines])
     if _HUMAN_CLAIM.search(text):
         return HUMAN_CLAIM_FIX
     text = _ENDEARMENTS.sub("", text).strip(" ،,")
@@ -161,6 +161,24 @@ def clean_reply(text: str, *, tone: str = "normal", previous: list[str] | None =
 
 
 _QUESTION = re.compile(r"[؟?]|^(?:ايش|إيش|ليش|كيف|فين|وين|متى|مين|من|هل|كم|وش)\b")
+# طلب مساعدة/معلومة (سؤال حقيقي مش سوالف): «مين هو المتنبي»، «اشرحي لي…»، «ترجمي…»، «ايش معنى…»
+_HELP = re.compile(
+    r"(?:^|\s)(?:مين\s+(?:هو|هي|هم|كان|كانت)|من\s+(?:هو|هي)|ايش\s+(?:معنى|هو|هي|يعني|الفرق)|إيش\s+(?:معنى|هو|هي)|"
+    r"وش\s+(?:معنى|هو|هي)|ما\s+(?:هو|هي|معنى)|متى\s+(?:كان|صار|ولد|مات|تأسس)|كيف\s+(?:اسوي|أسوي|اعمل|أعمل|اكتب|أكتب|اطبخ)|"
+    r"اشرح[يى]?|فهمين[يى]|عرفين[يى]|علمين[يى]|ساعدين[يى]|ترجم[يى]|احسب[يى]|اكتب[يى]\s+لي|"
+    r"نصيح[ةه]|تعرف[يى]\s+(?:عن|مين|ايش|شي)|معلومات\s+عن|قول[يى]\s+(?:لي\s+)?عن|احك[يى]\s+(?:لي\s+)?عن|"
+    r"سؤال|ابغى\s+اعرف|اشتي\s+اعرف|أشتي\s+أعرف)")
+HELP_MAX_CHARS = 900
+HELP_MAX_LINES = 8
+HELP_MAX_TOKENS = 700
+
+
+def wants_help(text: str | None) -> bool:
+    """سؤال يحتاج جواب كامل (معلومة/شرح/طلب)؟ ← نسمح برد أطول من السوالف العادية."""
+    body = " ".join((text or "").split())
+    if len(body) < 6:
+        return False
+    return bool(_HELP.search(body)) or (len(body) >= 25 and bool(_QUESTION.search(body)))
 
 
 def length_hint(text: str, rng=None) -> str:

@@ -311,13 +311,16 @@ class _Timed:
 
 
 def _shared_client(timeout: float) -> _Timed:
-    key = (id(asyncio.get_running_loop()), id(httpx.AsyncClient))
-    client = _CLIENTS.get(key)
+    # نقارن الكائنات نفسها (مش id) — الـid ممكن يتكرر بعد ما ينحذف الكائن القديم فيرجع اتصال حلقة ميتة
+    loop, factory = asyncio.get_running_loop(), httpx.AsyncClient
+    cached = _CLIENTS.get("current")
+    client = cached[2] if cached and cached[0] is loop and cached[1] is factory else None
     if client is None or client.is_closed:
         _CLIENTS.clear()
-        client = _CLIENTS[key] = httpx.AsyncClient(
+        client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout, connect=5.0),
             limits=httpx.Limits(max_keepalive_connections=6, keepalive_expiry=120))
+        _CLIENTS["current"] = (loop, factory, client)
     return _Timed(client, timeout)
 
 

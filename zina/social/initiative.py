@@ -7,6 +7,8 @@
 - طول اليوم، بدون أوقات محددة.
 - لو الأعضاء يسولفون ← ما تقاطعهم (القروب أصلاً صاحي). ولو أحد كتب وهي «تكتب...» تلغي.
 - تتشغل مع تفعيل نايا من زينا (ما لها زر مستقل). SOCIAL_INITIATIVES=0 بـ .env إيقاف طوارئ بس.
+- «تعطيل تنشيط القروب» يوقفها بقروب واحد (السوالف اللي تفتحها لحالها + الفعاليات التلقائية)، ونايا تكمل
+  ترد وتسولف مع الأعضاء عادي. «تفعيل تنشيط القروب» يرجعها. (الفعاليات اللي يبدأها المشرفين بأمر تظل شغالة.)
 - الشي الوحيد اللي يوقفها مؤقتاً: حد الذكاء اليومي (ربعه محجوز لردودها على الناس)، أو حسابها مو شغال.
 
 المواضيع: أفكار من data/topics.json (مش نصوص جاهزة) — الذكاء يكتب الافتتاحية بلهجتها حسب سياق القروب.
@@ -62,6 +64,31 @@ _RUNNING: set[int] = set()
 _EVENT_END: dict[int, float] = {}       # آخر فعالية خلصت بكل قروب (بعدها مدة سكوت جديدة 5–10 دقايق)
 _BACKGROUND: set[asyncio.Task] = set()
 _sleep = asyncio.sleep              # الاختبارات تبدّله
+
+# «تعطيل تنشيط القروب» لكل قروب (جدول social_chat_flags — إضافة بس، ما يغير شي موجود)
+ACTIVATION_OFF_FLAG = "activation_off"
+ACTIVATION_OFF: set[int] = set()
+_ACTIVATION_LOADED = {"done": False}
+
+
+async def load_activation() -> None:
+    rows = await db.all_rows("SELECT chat_id FROM social_chat_flags WHERE flag=? AND value=1", (ACTIVATION_OFF_FLAG,))
+    ACTIVATION_OFF.clear()
+    ACTIVATION_OFF.update(int(row[0]) for row in rows)
+    _ACTIVATION_LOADED["done"] = True
+
+
+def activation_on(chat_id: int) -> bool:
+    return chat_id not in ACTIVATION_OFF
+
+
+async def set_activation(chat_id: int, on: bool) -> None:
+    await db.execute("INSERT INTO social_chat_flags(chat_id, flag, value) VALUES(?,?,?) "
+                     "ON CONFLICT(chat_id, flag) DO UPDATE SET value=excluded.value",
+                     (chat_id, ACTIVATION_OFF_FLAG, int(not on)))
+    (ACTIVATION_OFF.discard if on else ACTIVATION_OFF.add)(chat_id)
+    st = state(chat_id)
+    st.target, st.unanswered, st.open_id = 0.0, 0, 0        # رجعت: تبدأ عد السكوت من جديد
 
 
 @lru_cache(maxsize=1)
@@ -133,6 +160,8 @@ def decide(chat_id: int, group: settings.GroupSettings, now: float, *, ai_left: 
         st.day, st.today = _day(now), 0
     if config.initiatives_disabled():
         return "off"
+    if not activation_on(chat_id):
+        return "paused"                             # «تعطيل تنشيط القروب» — تسولف لو كلموها بس
     if not service.READY:
         return "not_ready"
     if chat_id in _RUNNING:
@@ -297,6 +326,12 @@ async def tick(now: float | None = None) -> int:
     now = time.time() if now is None else now
     if config.initiatives_disabled() or not service.READY:
         return 0
+    if not _ACTIVATION_LOADED["done"]:
+        try:
+            await load_activation()
+        except Exception:  # noqa: BLE001
+            log.exception("🌸 قراءة «تنشيط القروب» فشلت")
+            return 0                                # ما نعرف مين موقفها: ما نبدأ شي هالمرة
     started = 0
     for group in await settings.enabled_groups():
         chat_id = group.chat_id
@@ -364,6 +399,13 @@ async def status_line(chat_id: int, group: settings.GroupSettings, now: float | 
     low, high = silence_range(group.activity_level)
     if config.initiatives_disabled():
         return "• تشغيل القروب: ❌ موقف من السيرفر (SOCIAL_INITIATIVES=0)"
+    if not _ACTIVATION_LOADED["done"]:
+        try:
+            await load_activation()
+        except Exception:  # noqa: BLE001
+            log.debug("activation flags", exc_info=True)
+    if not activation_on(chat_id):
+        return "• تنشيط القروب: ⛔ معطّل (تسولف لو كلموها بس)"
     return f"• تشغيل القروب: لو سكت {low // 60}–{high // 60} دقايق تفتح سالفة (اليوم فتحت {st.today})"
 
 
