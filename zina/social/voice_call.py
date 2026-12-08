@@ -43,8 +43,11 @@ log = logging.getLogger("zina.social.voice_call")
 SAMPLE_RATE = 24000                # AudioQuality.LOW = 24kHz mono
 BYTES_PER_SECOND = SAMPLE_RATE * 2
 LEVEL_THRESHOLD = 450
-SILENCE_GAP = 0.7
-MAX_SEGMENT = 10.0
+SILENCE_GAP = 1.0                  # سكتة أقصر من كذا = نفس الجملة (لا نقطع الكلام بالنص)
+MAX_SEGMENT = 15.0
+PRE_ROLL = 0.35                    # نحتفظ بشوي قبل أول صوت عالي (بداية الكلمة مثل «نـ» بـ«نايا» تكون واطية)
+TARGET_PEAK = 20000                # نرفع الصوت الواطي لين هذا (Whisper يفهم أحسن)
+MAX_GAIN = 6.0
 MIN_SPEECH = 0.5
 MAX_PENDING = 8
 FOLLOWUP_SECONDS = 45.0            # تكمل السالفة مع نفس الشخص بدون اسمها
@@ -93,6 +96,7 @@ class Session:
     origin: str = "invite"                      # invite = أحد ناداها | guard = مراقبة السب
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=MAX_PENDING))
     buffers: dict[int, Segment] = field(default_factory=dict)
+    preroll: dict[int, bytearray] = field(default_factory=dict)  # آخر جزء هادي قبل ما يبدأ الكلام
     ssrc_users: dict[int, int] = field(default_factory=dict)
     ignored: set[int] = field(default_factory=set)       # صوت المساعد/نايا نفسها
     ssrc_refreshed: float = float("-inf")
@@ -417,6 +421,7 @@ async def soft_restart(session: Session, *, rearm: bool = False) -> None:
     if session.worker is not None and session.worker is not current:
         session.worker.cancel()
     session.buffers.clear()
+    session.preroll.clear()
     session.queue = asyncio.Queue(maxsize=MAX_PENDING)
     session.speaking = False
     if session.ended is not None:
@@ -771,9 +776,15 @@ def feed_frame(session: Session, ssrc: int, frame: bytes, now: float) -> None:
     loud = frame_level(frame) >= LEVEL_THRESHOLD
     seg = session.buffers.get(ssrc)
     if seg is None:
+        before = session.preroll.setdefault(ssrc, bytearray())
         if not loud:
+            before += frame
+            keep = int(PRE_ROLL * BYTES_PER_SECOND) & ~1
+            if len(before) > keep:
+                del before[:len(before) - keep]
             return
-        seg = session.buffers[ssrc] = Segment(started=now, last_voice=now)
+        seg = session.buffers[ssrc] = Segment(started=now, last_voice=now, data=bytearray(before))
+        before.clear()
     seg.data += frame
     if loud:
         seg.last_voice = now
@@ -798,6 +809,20 @@ def flush_stale(session: Session, now: float) -> None:
             flush(session, ssrc)
 
 
+def boost(pcm: bytes) -> bytes:
+    """يرفع الصوت الواطي (مايك بعيد/ضعيف) عشان Whisper يسمعه زين. الصوت العالي يبقى مثل ما هو."""
+    usable = len(pcm) - (len(pcm) % 2)
+    samples = array("h")
+    samples.frombytes(pcm[:usable])
+    peak = max((abs(x) for x in samples), default=0)
+    if not peak or peak >= TARGET_PEAK:
+        return pcm
+    gain = min(MAX_GAIN, TARGET_PEAK / peak)
+    if gain < 1.2:
+        return pcm
+    return array("h", (max(-32768, min(32767, int(x * gain))) for x in samples)).tobytes()
+
+
 async def on_frames(_, update) -> None:
     session = SESSIONS.get(update.chat_id)
     if session is None:
@@ -805,7 +830,8 @@ async def on_frames(_, update) -> None:
     now = time.monotonic()
     if not session.heard:
         session.heard = True
-        log.info("🎙 نايا بدأ يوصلها صوت من مكالمة %s", update.chat_id)
+        size = len(update.frames[0].frame) if update.frames else 0
+        log.info("🎙 نايا بدأ يوصلها صوت من مكالمة %s (%d بايت بالإطار)", update.chat_id, size)
     for frame in update.frames:
         try:
             feed_frame(session, frame.ssrc, frame.frame, now)
@@ -900,6 +926,7 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
         session.ignored.add(ssrc)               # صوت المساعد (أغاني) أو نايا نفسها: ما نسمعه
         return
     started = time.monotonic()
+    pcm = await asyncio.to_thread(boost, pcm)
     text = " ".join((await voice.transcribe(pcm_to_wav(pcm, SAMPLE_RATE))).split())
     stt_seconds = time.monotonic() - started
     if not text:

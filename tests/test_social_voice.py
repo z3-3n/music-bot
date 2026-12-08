@@ -167,6 +167,42 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tts.LAST_OK["provider"], "Groq (Orpheus)")
         self.assertTrue(any(key.startswith("gemini#1/m1") for key in tts._COOLED))   # ما ننتظره المرة الجاية
 
+    def test_transcript_junk_is_dropped_real_speech_kept(self):
+        for junk in ("اشتركوا في القناة", "ترجمة نانسي قنقر", "شكرا للمشاهدة", "[موسيقى]", "♪♪", "  ", voice.STT_PROMPT):
+            self.assertEqual(voice.clean_transcript(junk), "", junk)
+        for real in ("نايا كيف حالش", "كيف حالش؟", "السلام عليكم يا نايا", "اشترك بالمسابقة يا نايا", "شكرا يا نايا"):
+            self.assertEqual(voice.clean_transcript(real), real)
+
+    async def test_transcribe_uses_accurate_model_and_dialect_hint(self):
+        from zina import ai_pool
+
+        with patch.object(voice, "stt_ready", return_value=True), \
+                patch.object(ai_pool.POOL, "transcribe", new=AsyncMock(return_value=" نايا  كيف حالش ")) as tr:
+            self.assertEqual(await voice.transcribe(b"wav"), "نايا كيف حالش")
+            self.assertEqual(tr.await_args.kwargs["prefer"], ["whisper-large-v3"])
+            self.assertIn("نايا", tr.await_args.kwargs["prompt"])
+            with patch.dict(os.environ, {"SOCIAL_STT_MODEL": "whisper-large-v3-turbo"}):
+                await voice.transcribe(b"wav")
+            self.assertEqual(tr.await_args.kwargs["prefer"], ["whisper-large-v3-turbo"])
+
+    async def test_pool_tries_preferred_stt_model_first(self):
+        from zina import ai_pool
+
+        pool = ai_pool.Pool(providers=[ai_pool.Provider("groq#1", "https://x", "k"),
+                                       ai_pool.Provider("groq#2", "https://x", "k2")],
+                            models=["m"], stt_models=["whisper-large-v3-turbo", "whisper-large-v3"])
+        tried = []
+
+        async def post(provider, path, timeout, data=None, files=None):
+            tried.append(data["model"])
+            return httpx.Response(200, json={"text": "هلا"})
+        with patch.object(pool, "_post", new=post):
+            self.assertEqual(await pool.transcribe(b"wav", prefer=["whisper-large-v3"]), "هلا")
+            self.assertEqual(tried, ["whisper-large-v3"])
+            tried.clear()
+            await pool.transcribe(b"wav")                       # زينا (بدون تفضيل) ما تغير
+            self.assertEqual(tried, ["whisper-large-v3-turbo"])
+
     async def test_order_can_be_changed(self):
         self.assertEqual(tts.order({"SOCIAL_TTS_ORDER": "groq"}), ["groq"])
         self.assertEqual(tts.order({}), ["gemini", "groq"])

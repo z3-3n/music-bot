@@ -101,6 +101,39 @@ class CallTextTests(unittest.TestCase):
         voice_call.feed_frame(session, 7, loud, t)
         self.assertNotIn(7, session.buffers)
 
+    def test_word_start_before_the_loud_part_is_kept(self):
+        """بداية الكلمة الواطية (مثل «نـ» بـ«نايا») ما تنقطع: نحتفظ بشوي قبل أول صوت عالي."""
+        session = voice_call.Session(chat_id=CHAT, joined_at=0)
+        soft = b"\x10\x00" * 480                               # واطي (تحت الحد) بس مو سكوت
+        loud = b"\x00\x10" * 480
+        for i in range(200):                                     # سكوت طويل قبل: نحتفظ بآخر جزء بس
+            voice_call.feed_frame(session, 5, soft, i * 0.02)
+        keep = int(voice_call.PRE_ROLL * voice_call.BYTES_PER_SECOND) & ~1
+        self.assertEqual(len(session.preroll[5]), keep)
+        voice_call.feed_frame(session, 5, loud, 5.0)
+        seg = session.buffers[5]
+        self.assertEqual(len(seg.data), keep + len(loud))
+        self.assertTrue(seg.data.startswith(soft[:64]))
+        self.assertFalse(session.preroll[5])
+
+    def test_short_pause_does_not_cut_the_sentence(self):
+        session = voice_call.Session(chat_id=CHAT, joined_at=0)
+        loud, quiet = b"\x00\x10" * 480, b"\x00\x00" * 480
+        for i in range(40):
+            voice_call.feed_frame(session, 5, loud, i * 0.02)
+        voice_call.feed_frame(session, 5, quiet, 0.8 + 0.7)      # سكتة 0.7ث وسط الجملة
+        self.assertEqual(session.queue.qsize(), 0)
+        self.assertIn(5, session.buffers)
+
+    def test_quiet_voice_is_boosted_loud_voice_kept(self):
+        quiet = voice_call.array("h", [1000, -2000, 500] * 50).tobytes()
+        out = voice_call.array("h")
+        out.frombytes(voice_call.boost(quiet))
+        self.assertEqual(max(abs(x) for x in out), int(2000 * voice_call.MAX_GAIN))
+        loud = voice_call.array("h", [25000, -100] * 50).tobytes()
+        self.assertEqual(voice_call.boost(loud), loud)
+        self.assertEqual(voice_call.boost(b""), b"")
+
     def test_stt_minute_cap_uses_groq_capacity(self):
         voice._STT_TIMES.clear()
         cap = voice.STT_PER_MINUTE_PER_SLOT * voice.stt_slots()
