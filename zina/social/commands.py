@@ -32,9 +32,15 @@ LEAVE_GROUP_COMMANDS = ("نايا غادري", "غادري نايا", "نايا 
 LEAVE_OPEN_COMMANDS = ("فتح نايا غادري",)
 LEAVE_CLOSE_COMMANDS = ("قفل نايا غادري",)
 RESTART_COMMANDS = ("نايا ريستارت", "ريستارت نايا", "نايا رستارت")
+# وين ترد على الكلام اللي لها بالمكالمة (تسمع بالصوت بكل الحالات)
+CALL_REPLY_VOICE_COMMANDS = ("نايا ردي صوت", "نايا ردي بالصوت", "نايا ردي بصوتك")
+CALL_REPLY_CHAT_COMMANDS = ("نايا ردي كتابة", "نايا ردي كتابه", "نايا ردي بالكتابة", "نايا ردي بالكتابه")
+CALL_REPLY_CALL_CHAT_COMMANDS = ("نايا ردي بدردشة المكالمة", "نايا ردي بدردشه المكالمه", "نايا ردي بدردشة الكول",
+                                 "نايا ردي كتابة بالمكالمة", "نايا ردي كتابه بالمكالمه")
+CALL_REPLY_COMMANDS = (*CALL_REPLY_VOICE_COMMANDS, *CALL_REPLY_CHAT_COMMANDS, *CALL_REPLY_CALL_CHAT_COMMANDS)
 SOCIAL_COMMANDS = (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *PANEL_COMMANDS, *STATUS_COMMANDS, *FORGET_COMMANDS,
                    *SHOW_MEMORY_COMMANDS, *LEAVE_GROUP_COMMANDS, *LEAVE_OPEN_COMMANDS, *LEAVE_CLOSE_COMMANDS,
-                   *RESTART_COMMANDS)
+                   *RESTART_COMMANDS, *CALL_REPLY_COMMANDS)
 
 
 def _clean(text: str | None) -> str:
@@ -113,6 +119,44 @@ async def restart_command(message: Message):
         await message.reply(f"⚠️ {config.name()} ما ردت — حسابها: {html.escape(service.REASON)}")
 
 
+def call_reply_mode_of(text: str | None) -> str | None:
+    """«نايا ردي كتابة» ← "chat" … None لو مو من هالأوامر."""
+    clean = _clean(text)
+    for commands, mode in ((CALL_REPLY_VOICE_COMMANDS, voice_call.REPLY_VOICE),
+                           (CALL_REPLY_CHAT_COMMANDS, voice_call.REPLY_CHAT),
+                           (CALL_REPLY_CALL_CHAT_COMMANDS, voice_call.REPLY_CALL_CHAT)):
+        if clean in {_clean(c) for c in commands}:
+            return mode
+    return None
+
+
+CALL_REPLY_DONE = {
+    voice_call.REPLY_VOICE: "🎙 تمام، بالمكالمة بأرد عليكم بصوتي.",
+    voice_call.REPLY_CHAT: "✍️ تمام، أسمعكم بالمكالمة وأرد كتابة هنا بالدردشة.",
+    voice_call.REPLY_CALL_CHAT: "💬 تمام، أسمعكم بالمكالمة وأرد كتابة بدردشة المكالمة "
+                                "(لو مقفولة أو الرد طويل، أكتبه هنا).",
+}
+
+
+@router.message(SocialCommand(CALL_REPLY_COMMANDS))
+async def call_reply_command(message: Message):
+    """«نايا ردي صوت/كتابة/بدردشة المكالمة»: وين ترد على الكلام اللي لها بالمكالمة. للأدمن وفوق (مثل الريستارت)."""
+    from zina.roles import ROLE_POWER, power
+
+    if not message.from_user or not settings.is_enabled_cached(message.chat.id):
+        return
+    if await power(message.bot, message.chat.id, message.from_user.id) < ROLE_POWER["ادمن"]:
+        await message.reply("تغيير طريقة ردي بالمكالمة للأدمن وفوق 😌")
+        return
+    mode = call_reply_mode_of(message.text)
+    if mode is None:
+        return
+    await voice_call.set_reply_mode(message.chat.id, mode)
+    text = CALL_REPLY_DONE[mode]
+    if not await service.send(message.chat.id, text, reply_to=message.message_id):
+        await message.reply(text)
+
+
 @router.message(SocialCommand(PANEL_COMMANDS))
 async def panel_command(message: Message):
     if await _allowed(message):
@@ -174,7 +218,19 @@ async def status_command(message: Message):
         f"حسابها: {html.escape(service.status_line())}\n"
         f"ذكاؤها: {html.escape(ai.status_line())}{extra}"
         f"\n{html.escape(_voice_status())}"
+        f"\n{html.escape(await _call_status(message.chat.id))}"
     )
+
+
+async def _call_status(chat_id: int) -> str:
+    """سطر المكالمة لهالقروب: وين ترد + مراقبة السب + هل هي داخل الحين."""
+    try:
+        mode = await voice_call.reply_mode(chat_id)
+        guard = "✅ مفعّلة" if voice_call.guard_on(chat_id) else "❌ موقفة"
+        inside = "داخل المكالمة الحين" if chat_id in voice_call.SESSIONS else "مو بالمكالمة الحين"
+        return f"📞 بالمكالمة: ترد {voice_call.REPLY_LABELS[mode]} · مراقبة السب {guard} · {inside}"
+    except Exception:  # noqa: BLE001
+        return "📞 المكالمة: غير معروف"
 
 
 def _voice_status() -> str:

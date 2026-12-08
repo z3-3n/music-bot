@@ -932,13 +932,18 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
     if not text:
         log.info("🎙 مقطع بمكالمة %s ما تحول لنص (فاضي أو خلص الحد)", chat_id)
         return
-    if user_id and guard_on(chat_id):
+    if guard_on(chat_id):
         from zina.profanity import find_insult
 
         if find_insult(text):
+            if not user_id:
+                log.info("🎙 سب بمكالمة %s بس ما عرفت مين قاله (ما لقيته بقائمة المكالمة)", chat_id)
+                return
             log.info("🎙 سب بمكالمة %s من %s", chat_id, user_id)
             _spawn(_punish(chat_id, user_id))
             return
+    if session.speaking:
+        return                                  # كلام وهي تتكلم: انفحص للسب بس، ما ترد عليه
     now = time.monotonic()
     said = addressed_text(text) or (text if in_conversation(session, user_id, now) or user_id in session.pending
                                     else "")
@@ -1023,8 +1028,10 @@ async def _worker(session: Session) -> None:
             ssrc, pcm = await session.queue.get()
             if replier.done():                  # الردود وقفت لأي سبب: نرجعها
                 replier = asyncio.create_task(_replier(session), name=f"naya-call-reply-{session.chat_id}")
-            if ssrc in session.ignored or session.speaking or not voice.stt_minute_ok():
+            if ssrc in session.ignored or not voice.stt_minute_ok():
                 continue
+            if session.speaking and not guard_on(session.chat_id):
+                continue                        # وهي تتكلم ما نسمع — إلا لو المراقبة شغالة (السب ينمسك دايم)
             try:
                 await asyncio.wait_for(_handle_segment(session, ssrc, pcm), OP_TIMEOUT * 2)
             except asyncio.CancelledError:
@@ -1035,6 +1042,82 @@ async def _worker(session: Session) -> None:
                 log.exception("🎙 نايا ما قدرت تسمع مقطع بالمكالمة")
     finally:
         replier.cancel()
+
+
+# ═══════════════════════════ طريقة الرد بالمكالمة ═══════════════════════════
+# «نايا ردي صوت» (الأصل) / «نايا ردي كتابة» (بدردشة القروب) / «نايا ردي بدردشة المكالمة».
+# تسمع بنفس الطريقة بكل الحالات — اللي يتغير بس وين يوصل ردها. ينحفظ لكل قروب بجدول social_chat_flags.
+REPLY_FLAG = "call_reply"
+REPLY_VOICE, REPLY_CHAT, REPLY_CALL_CHAT = "voice", "chat", "callchat"
+_REPLY_CODES = {REPLY_VOICE: 0, REPLY_CHAT: 1, REPLY_CALL_CHAT: 2}
+_REPLY_NAMES = {code: mode for mode, code in _REPLY_CODES.items()}
+REPLY_LABELS = {REPLY_VOICE: "بصوتها داخل المكالمة", REPLY_CHAT: "كتابة بدردشة القروب",
+                REPLY_CALL_CHAT: "كتابة بدردشة المكالمة"}
+REPLY_MODES: dict[int, str] = {}
+_REPLY_LOADED = {"done": False}
+CALL_CHAT_MAX = 128                # رسايل دردشة المكالمة قصيرة؛ الأطول يروح لدردشة القروب كامل
+CHAT_PREFIX = "🎙 "                # بدردشة القروب: يبين إنه رد على كلام المكالمة
+
+
+async def _load_reply_modes() -> None:
+    if _REPLY_LOADED["done"]:
+        return
+    from zina.social import db
+
+    rows = await db.all_rows("SELECT chat_id, value FROM social_chat_flags WHERE flag=?", (REPLY_FLAG,))
+    for chat_id, value in rows:
+        REPLY_MODES.setdefault(int(chat_id), _REPLY_NAMES.get(int(value), REPLY_VOICE))
+    _REPLY_LOADED["done"] = True
+
+
+async def reply_mode(chat_id: int) -> str:
+    try:
+        await _load_reply_modes()
+    except Exception:  # noqa: BLE001
+        log.debug("naya reply modes", exc_info=True)
+    return REPLY_MODES.get(chat_id, REPLY_VOICE)
+
+
+async def set_reply_mode(chat_id: int, mode: str) -> None:
+    from zina.social import db
+
+    await db.execute("INSERT INTO social_chat_flags(chat_id, flag, value) VALUES(?,?,?) "
+                     "ON CONFLICT(chat_id, flag) DO UPDATE SET value=excluded.value",
+                     (chat_id, REPLY_FLAG, _REPLY_CODES[mode]))
+    REPLY_MODES[chat_id] = mode
+
+
+async def send_call_chat(chat_id: int, text: str) -> bool:
+    """تكتب الرد بدردشة المكالمة (الرسايل اللي تطلع فوق المكالمة). False لو ما زبط (مقفولة/طويل/خطأ)."""
+    if len(text) > CALL_CHAT_MAX or not service.READY or service.CLIENT is None:
+        return False
+    try:
+        import random
+
+        from pyrogram.raw import functions, types
+
+        call = await _op(_input_call(chat_id), 10)
+        if not call:
+            return False
+        await _op(service.CLIENT.invoke(functions.phone.SendGroupCallMessage(
+            call=call, random_id=random.getrandbits(63), message=types.TextWithEntities(text=text, entities=[]))), 10)
+    except Exception as exc:  # noqa: BLE001
+        log.info("🎙 نايا ما قدرت تكتب بدردشة المكالمة في %s (نرسله بدردشة القروب): %s", chat_id, exc)
+        return False
+    from zina.social import context
+
+    context.add_naya(chat_id, text)
+    return True
+
+
+async def deliver(chat_id: int, text: str):
+    """رد كلام المكالمة حسب الطريقة المختارة. رقم/True لو وصل، None لو لا (وتنكتب بدردشة القروب بداله)."""
+    mode = await reply_mode(chat_id)
+    if mode == REPLY_CALL_CHAT and await send_call_chat(chat_id, text):
+        return 1
+    if mode in (REPLY_CHAT, REPLY_CALL_CHAT):
+        return await service.send(chat_id, CHAT_PREFIX + text)
+    return 1 if await speak(chat_id, text) else None
 
 
 # ═══════════════════════════ الكلام ═══════════════════════════

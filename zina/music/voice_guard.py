@@ -281,6 +281,7 @@ async def punish(chat_id: int, user_id: int, where: str = "voice", deleted: bool
         return
     bot = E.BOT
     if await has_bot_role(chat_id, user_id) or await can_manage_group(bot, chat_id, user_id):
+        log.info("🎙 %s سب (%s) بس ما يتعاقب: مشرف أو عنده رتبة بالبوت", user_id, where)
         return
     LAST_PUNISH[key] = now
     muted = await mute_in_call(chat_id, user_id)

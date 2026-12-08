@@ -310,7 +310,7 @@ async def _send_voice(chat_id: int, text: str, reply_to: int, voice: str):
         if voice == "call":
             from zina.social import voice_call
 
-            return 1 if await voice_call.speak(chat_id, text) else None
+            return await voice_call.deliver(chat_id, text)       # صوت أو كتابة (حسب «نايا ردي ...»)
         from zina.social import voice as voice_mod
 
         return await voice_mod.send_voice_reply(chat_id, text, reply_to=reply_to or None)
