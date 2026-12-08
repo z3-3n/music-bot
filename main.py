@@ -36,6 +36,7 @@ from zina.community import giveaway_worker
 from zina.community import router as community_router
 from zina.competition_hub import competition_worker, init_competition_db
 from zina.competition_hub import router as competition_hub_router
+from zina.contest_join import router as contest_join_router
 from zina.roulette_refs import router as roulette_refs_router
 from zina.config import BOT_TOKEN
 from zina.contests import init_contests_db, restore_contest_timers
@@ -145,6 +146,7 @@ def build_dispatcher() -> Dispatcher:
     # اسم قائمة المفضلة الجديدة لازم يوصل قبل ردود القروب والذكاء
     dp.include_router(music_fav_name_router)
     dp.include_router(competition_hub_router)
+    dp.include_router(contest_join_router)
     dp.include_router(roulette_refs_router)
     # Private whisper input must be evaluated before the contest text wizard.
     dp.include_router(whispers_router)
