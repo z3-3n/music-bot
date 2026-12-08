@@ -44,6 +44,8 @@ from zina.db import init_db
 from zina.developer_alerts import router as developer_alerts_router
 from zina.developers import router as developers_router
 from zina.extra import router as extra_router
+from zina.football import football_worker, init_football_db
+from zina.football import router as football_router
 from zina.gender import router as gender_router
 from zina.games import router as games_router
 from zina.group_controls import router as group_controls_router
@@ -148,6 +150,8 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(whispers_router)
     dp.include_router(banned_words_router)
     dp.include_router(auto_clean_router)
+    # ⚽ نتائج الكرة: أوامرها محددة (تفعيل/تعطيل نتائج الكرة، دوريات الكرة، مباريات اليوم...)
+    dp.include_router(football_router)
     dp.include_router(group_controls_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
@@ -182,6 +186,7 @@ async def main():
     await init_contests_db()
     await init_competition_db()
     await init_auto_clean_db()
+    await init_football_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(OutgoingPhotoBlurMiddleware())
     await restore_contest_timers(bot)
@@ -189,6 +194,7 @@ async def main():
     asyncio.create_task(giveaway_worker(bot))
     asyncio.create_task(competition_worker(bot))
     asyncio.create_task(auto_clean_worker(bot))
+    asyncio.create_task(football_worker(bot), name="football-scores")
     asyncio.create_task(ai_memory_cleanup_worker())
     command_sync_task = asyncio.create_task(
         _set_bot_commands(bot), name="telegram-command-sync"
