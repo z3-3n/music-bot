@@ -530,6 +530,82 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
             ("sticker", "", "animated-sticker", "", "[]"),
         )
 
+    # ── حذف المحتوى عند المرسل + قفل/فتح/حذف همستي ──
+    def group_command(self, text, *, user_id=11, chat_id=99):
+        bot = SimpleNamespace(
+            delete_message=AsyncMock(), edit_message_text=AsyncMock(), send_message=AsyncMock(),
+            get_me=AsyncMock(return_value=SimpleNamespace(username="zeena_bot")),
+        )
+        return SimpleNamespace(
+            text=text, chat=SimpleNamespace(id=chat_id, type="supergroup"),
+            from_user=SimpleNamespace(id=user_id, is_bot=False),
+            reply=AsyncMock(), answer=AsyncMock(), bot=bot,
+        )
+
+    async def test_trail_survives_restart_and_is_wiped_on_send(self):
+        whisper_id = await self.make_whisper(state="draft_ready", content="سر")
+        await whispers._persist_trail(whisper_id, 610, 611)
+        whispers._SENDER_TRAIL.clear()                       # كأن البوت رجع اشتغل
+        bot = SimpleNamespace(delete_message=AsyncMock())
+        await whispers._wipe_sender_trail(bot, 11, whisper_id, 612)
+        self.assertEqual([c.args for c in bot.delete_message.await_args_list], [(11, 610), (11, 611), (11, 612)])
+        self.assertIsNone(await db.one("SELECT 1 FROM whisper_trail WHERE whisper_id=?", (whisper_id,)))
+
+    async def test_manage_sent_whisper_does_not_show_content_again(self):
+        whisper_id = await self.make_whisper(state="sent", content="محتوى سري")
+        query, bot = self.callback_fixture(whisper_id, user_id=11, chat_id=11, action="manage")
+        await whispers.whisper_callback(query)
+        text = bot.send_message.await_args.args[1]
+        self.assertNotIn("محتوى سري", text)
+        self.assertIn("حُذف محتواها", text)
+
+    async def test_lock_blocks_reading_until_unlocked(self):
+        whisper_id = await self.make_whisper(state="sent", content="سر")
+        await db.execute("UPDATE whispers SET group_notification_message_id=77 WHERE id=?", (whisper_id,))
+        lock = self.group_command("قفل همستي")
+        await whispers.my_whisper_command(lock)
+        self.assertEqual(lock.reply.await_args.args[0], "🔒 تم قفل همستك")
+        self.assertIn("🔒", lock.bot.edit_message_text.await_args.kwargs["text"])
+        status, _w, _c = await whispers._reveal_whisper_content(SimpleNamespace(), whisper_id, 22)
+        self.assertEqual(status, "locked")
+        start = SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=22),
+                                text=f"/start whisper_read_{whisper_id}", answer=AsyncMock(), bot=SimpleNamespace())
+        await whispers.whisper_read_private_start(start)
+        self.assertEqual(start.answer.await_args.args[0], whispers.LOCKED_TEXT)
+        unlock = self.group_command(".فتح همستي")
+        await whispers.my_whisper_command(unlock)
+        self.assertEqual(unlock.reply.await_args.args[0], "🔓 تم فتح همستك")
+        self.assertEqual((await db.one("SELECT locked FROM whispers WHERE id=?", (whisper_id,)))[0], 0)
+
+    async def test_lock_targets_only_the_senders_last_whisper_in_this_group(self):
+        first = await self.make_whisper(state="sent")
+        last = await self.make_whisper(state="sent")
+        other = await self.make_whisper(state="sent", sender=33)
+        await whispers.my_whisper_command(self.group_command("قفل همستي"))
+        rows = dict(await db.all_rows("SELECT id,locked FROM whispers"))
+        self.assertEqual((rows[first], rows[last], rows[other]), (0, 1, 0))
+        empty = self.group_command("قفل همستي", chat_id=12345)
+        await whispers.my_whisper_command(empty)
+        self.assertIn("ما عندك همسة", empty.reply.await_args.args[0])
+
+    async def test_delete_my_whisper_removes_it_from_group_and_recipient(self):
+        whisper_id = await self.make_whisper(state="sent")
+        await db.execute("UPDATE whispers SET notification_message_id=41,group_notification_message_id=42 WHERE id=?",
+                         (whisper_id,))
+        message = self.group_command("حذف همستي")
+        await whispers.my_whisper_command(message)
+        deleted = [c.args for c in message.bot.delete_message.await_args_list]
+        self.assertIn((22, 41), deleted)
+        self.assertIn((99, 42), deleted)
+        self.assertIsNone(await db.one("SELECT 1 FROM whispers WHERE id=?", (whisper_id,)))
+        self.assertEqual(message.reply.await_args.args[0], "🗑 تم حذف همستك")
+
+    def test_my_whisper_commands_are_exact(self):
+        self.assertEqual(whispers._my_whisper_command(".قفل همستي"), "قفل همستي")
+        self.assertEqual(whispers._my_whisper_command("حذف  همستي"), "حذف همستي")
+        self.assertEqual(whispers._my_whisper_command("قفل همستي يا ناس"), "")
+        self.assertEqual(whispers._my_whisper_command("قفل الهمس"), "")
+
     @staticmethod
     def input_message(*, text):
         return SimpleNamespace(
