@@ -210,8 +210,11 @@ class Pool:
         raise AIUnavailable(f"فشل الذكاء ({last})")
 
     async def transcribe(self, audio: bytes, filename: str = "speech.wav", timeout: float = 20.0,
-                         **params) -> str:
+                         prefer: list[str] | tuple[str, ...] | None = None, **params) -> str:
         attempts = self.candidates(stt=True)
+        if prefer:  # نموذج مفضل يتجرب أول (والباقي احتياط بنفس الترتيب)
+            rank = {model: i for i, model in enumerate(prefer)}
+            attempts.sort(key=lambda attempt: rank.get(attempt[1], len(rank)))
         if not attempts:
             raise AIUnavailable("مفاتيح تحويل الصوت كلها مبرّدة")
         data = {k: str(v) for k, v in params.items() if v is not None}

@@ -36,7 +36,8 @@ VOICE_HINT = ("\n\n(ردك بيتحول لبصمة صوتية: خليه قصير
               "بدون إيموجي ولا رموز.)")
 
 CALL_HINT = ("\n(أنتي داخل مكالمة صوتية: الكلام اللي فوق انقال بصوته بالمكالمة وتحول نص — ممكن فيه غلط بسيط "
-             "بالكتابة، افهمي المقصود. ردي كأنك تسولفين معه بالمكالمة.)")
+             "بالكتابة، افهمي المقصود. لو قال أكثر من شي ورا بعض (سلام وسؤال) ردي عليهم كلهم برد واحد. "
+             "ردي كأنك تسولفين معه بالمكالمة: جملة وحدة قصيرة (15 كلمة بالكثير) عشان الرد يوصل بسرعة.)")
 
 _STT_USAGE = {"day": "", "count": 0}
 _STT_TIMES: deque = deque()
@@ -96,6 +97,36 @@ def stt_ready() -> bool:
     return bool(ai_pool.POOL.providers)
 
 
+# Whisper large-v3 أدق بكثير من turbo باللهجات (نفس الحد المجاني). يتغير بـSOCIAL_STT_MODEL.
+DEFAULT_STT_MODEL = "whisper-large-v3"
+# تلميح لـWhisper: إن الكلام يمني مع «نايا» — يكتب اسمها صح ويفهم كلمات اللهجة بدل ما يحولها فصحى/كلام ثاني.
+STT_PROMPT = "سوالف بالمكالمة باللهجة اليمنية الصنعانية مع نايا. السلام عليكم يا نايا، كيف حالش؟ ايش تشتي؟ ايوه، لا، والله، ماشي."
+# جمل يطلعها Whisper من الضجة/السكوت (من ترجمات اليوتيوب) — مو كلام حقيقي.
+_JUNK = re.compile(r"(?:اشتركوا|الاشتراك) (?:في|ب)\s?القناة|لا تنسوا الاشتراك|نانسي قنقر|"
+                   r"شكرا (?:لكم )?(?:على ال|لل)مشاهدة|subtit|amara\.org|^\W*\[[^\]]*\]\W*$|^[\W♪]*$",
+                   re.IGNORECASE)
+
+
+def stt_models() -> list[str]:
+    return [m.strip() for m in (os.getenv("SOCIAL_STT_MODEL") or DEFAULT_STT_MODEL).split(",") if m.strip()]
+
+
+def _bare(text: str) -> str:
+    return re.sub(r"[^\w]", "", text or "")
+
+
+def clean_transcript(text: str) -> str:
+    """يشيل اللي Whisper يتخيله: جمل اليوتيوب، أو يرجّع نفس التلميح لما ما يسمع شي واضح."""
+    text = " ".join((text or "").split())
+    bare = _bare(text)
+    if not bare or _JUNK.search(text):
+        return ""
+    hint = _bare(STT_PROMPT)
+    if len(bare) >= len(hint) // 2 and bare in hint:
+        return ""                                   # كرر نص التلميح نفسه (ما سمع كلام واضح)
+    return text
+
+
 async def transcribe(wav: bytes, filename: str = "speech.wav") -> str:
     """صوت ← نص بنفس مفاتيح Groq حقت زينا (Whisper). يرجّع "" لو خلص الحد أو فشل."""
     from zina import ai_pool
@@ -104,8 +135,9 @@ async def transcribe(wav: bytes, filename: str = "speech.wav") -> str:
         return ""
     _STT_USAGE["count"] += 1
     try:
-        return await ai_pool.POOL.transcribe(wav, filename=filename, language="ar",
-                                             response_format="json", temperature=0)
+        return clean_transcript(await ai_pool.POOL.transcribe(
+            wav, filename=filename, language="ar", response_format="json", temperature=0,
+            prompt=STT_PROMPT, prefer=stt_models()))
     except ai_pool.AIUnavailable as exc:
         log.info("🎙 تحويل صوت نايا ما زبط: %s", exc)
     except Exception:  # noqa: BLE001
@@ -114,12 +146,12 @@ async def transcribe(wav: bytes, filename: str = "speech.wav") -> str:
 
 
 # ═══════════════════════════ ترسل بصمة ═══════════════════════════
-async def speech_for(text: str) -> tuple[bytes, float] | None:
-    """نص ← (WAV، مدته). None لو الصوت مو متاح."""
+async def speech_for(text: str, *, fast: bool = False) -> tuple[bytes, float] | None:
+    """نص ← (WAV، مدته). None لو الصوت مو متاح. fast=True للمكالمة (مهلة قصيرة)."""
     if not enabled():
         return None
     try:
-        wav = await tts.synthesize(text)
+        wav = await (tts.synthesize(text, fast=True) if fast else tts.synthesize(text))
     except tts.TTSUnavailable as exc:
         log.info("🎙 صوت نايا مو متاح: %s", exc)
         return None

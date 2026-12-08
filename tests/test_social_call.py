@@ -101,6 +101,39 @@ class CallTextTests(unittest.TestCase):
         voice_call.feed_frame(session, 7, loud, t)
         self.assertNotIn(7, session.buffers)
 
+    def test_word_start_before_the_loud_part_is_kept(self):
+        """بداية الكلمة الواطية (مثل «نـ» بـ«نايا») ما تنقطع: نحتفظ بشوي قبل أول صوت عالي."""
+        session = voice_call.Session(chat_id=CHAT, joined_at=0)
+        soft = b"\x10\x00" * 480                               # واطي (تحت الحد) بس مو سكوت
+        loud = b"\x00\x10" * 480
+        for i in range(200):                                     # سكوت طويل قبل: نحتفظ بآخر جزء بس
+            voice_call.feed_frame(session, 5, soft, i * 0.02)
+        keep = int(voice_call.PRE_ROLL * voice_call.BYTES_PER_SECOND) & ~1
+        self.assertEqual(len(session.preroll[5]), keep)
+        voice_call.feed_frame(session, 5, loud, 5.0)
+        seg = session.buffers[5]
+        self.assertEqual(len(seg.data), keep + len(loud))
+        self.assertTrue(seg.data.startswith(soft[:64]))
+        self.assertFalse(session.preroll[5])
+
+    def test_short_pause_does_not_cut_the_sentence(self):
+        session = voice_call.Session(chat_id=CHAT, joined_at=0)
+        loud, quiet = b"\x00\x10" * 480, b"\x00\x00" * 480
+        for i in range(40):
+            voice_call.feed_frame(session, 5, loud, i * 0.02)
+        voice_call.feed_frame(session, 5, quiet, 0.8 + 0.7)      # سكتة 0.7ث وسط الجملة
+        self.assertEqual(session.queue.qsize(), 0)
+        self.assertIn(5, session.buffers)
+
+    def test_quiet_voice_is_boosted_loud_voice_kept(self):
+        quiet = voice_call.array("h", [1000, -2000, 500] * 50).tobytes()
+        out = voice_call.array("h")
+        out.frombytes(voice_call.boost(quiet))
+        self.assertEqual(max(abs(x) for x in out), int(2000 * voice_call.MAX_GAIN))
+        loud = voice_call.array("h", [25000, -100] * 50).tobytes()
+        self.assertEqual(voice_call.boost(loud), loud)
+        self.assertEqual(voice_call.boost(b""), b"")
+
     def test_stt_minute_cap_uses_groq_capacity(self):
         voice._STT_TIMES.clear()
         cap = voice.STT_PER_MINUTE_PER_SLOT * voice.stt_slots()
@@ -192,6 +225,7 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(voice_call, "music_playing", return_value=False),
             patch.object(voice_call, "guard_on", side_effect=lambda chat: chat in self.guard),
             patch.object(voice_call, "WATCH_EVERY", 0.01),
+            patch.object(voice_call, "MERGE_WAIT", 0.0),
         ]
         for p in self.patches:
             p.start()
@@ -290,8 +324,9 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(CHAT, voice_call.SESSIONS)          # المراقبة شغالة: تبقى وتسكت
             self.assertEqual(sum("بسكت" in t for t in self._texts()), 1)
 
-    async def _run_speech(self, items, reply):
-        """items: [(ssrc, user_id, text)] ← يشغّل الشغل ويرجع رسائل talk.reply."""
+    async def _run_speech(self, items, reply, *, one_by_one=False):
+        """items: [(ssrc, user_id, text)] ← يشغّل الشغل ويرجع رسائل talk.reply.
+        one_by_one: كل جملة بعد ما تخلص اللي قبلها (مثل سالفة طبيعية)."""
         texts = {ssrc_text: text for ssrc_text, text in enumerate(t for _, _, t in items)}
         order = iter(range(len(items)))
         users = {ssrc: uid for ssrc, uid, _ in items}
@@ -305,9 +340,13 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             await voice_call.join(CHAT)
             session = voice_call.SESSIONS[CHAT]
             session.talkers = 2
+            idle = (lambda: session.queue.empty() and session.busy_since is None and not session.pending)
             for ssrc, _uid, _t in items:
                 session.queue.put_nowait((ssrc, b"\x00\x00" * 100))
-            await self._until(lambda: session.queue.empty() and session.busy_since is None)
+                if one_by_one:
+                    await asyncio.sleep(0.03)
+                    await self._until(idle)
+            await self._until(idle)
             await asyncio.sleep(0.05)
         return [call.args[0] for call in reply.await_args_list]
 
@@ -318,12 +357,60 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             (5, MEMBER, "كيفنتي يانايا"),                 # لها
             (5, MEMBER, "وين كنتي امس"),                  # تكملة بدون اسم
             (6, OTHER, "انا رايح البقالة"),               # شخص ثاني ما كلمها
-        ], reply)
+        ], reply, one_by_one=True)
         self.assertEqual([m.text for m in got], ["كيفنتي يانايا", "وين كنتي امس"])
         self.assertTrue(all(m.from_user.id == MEMBER and m.message_id < 0 for m in got))
         self.assertEqual(reply.await_args.kwargs["voice"], "call")
         lines = [line.text for line in context.recent(CHAT)]
         self.assertEqual(lines, ["كيفنتي يانايا", "وين كنتي امس"])   # كلام مو لها ما يتخزن
+
+    async def test_lines_said_while_she_prepares_get_one_combined_reply(self):
+        """اللي صار بالتجربة: «نايا السلام عليكم» … «كيف حالش» … «الوه» ← رد واحد على الكل، مو ثلاث ردود متأخرة."""
+        reply = AsyncMock(return_value=True)
+        with patch.object(voice_call, "MERGE_WAIT", 0.2):             # كمّل كلامه بنفس اللحظة
+            got = await self._run_speech([
+                (5, MEMBER, "نايا السلام عليكم"),
+                (5, MEMBER, "كيف حالش"),
+                (5, MEMBER, "الوه"),
+            ], reply)
+        self.assertEqual([m.text for m in got], ["نايا السلام عليكم ، كيف حالش ، الوه"])
+
+    async def test_she_keeps_listening_while_a_reply_is_slow(self):
+        gate = asyncio.Event()
+        seen = []
+
+        async def slow_reply(message, voice=""):
+            seen.append(message.text)
+            if len(seen) == 1:
+                await gate.wait()                       # الرد الأول بطيء (ذكاء/صوت)
+            return True
+        texts = iter(["نايا السلام عليكم", "كيف حالش", "الوه"])
+        with patch.object(voice, "transcribe", new=AsyncMock(side_effect=lambda *a, **k: next(texts))), \
+                patch.object(voice_call, "user_for_ssrc", new=AsyncMock(return_value=_user(MEMBER))), \
+                patch.object(talk, "reply", new=slow_reply):
+            await voice_call.join(CHAT)
+            session = voice_call.SESSIONS[CHAT]
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: len(seen) == 1))
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: session.queue.empty() and MEMBER in session.pending))
+            self.assertEqual(session.pending[MEMBER].texts, ["كيف حالش", "الوه"])   # سمعتهم وهي تجهز
+            gate.set()
+            self.assertTrue(await self._until(lambda: len(seen) == 2))
+        self.assertEqual(seen, ["نايا السلام عليكم", "كيف حالش ، الوه"])
+
+    async def test_stale_speech_is_dropped(self):
+        await voice_call.join(CHAT)
+        session = voice_call.SESSIONS[CHAT]
+        reply = AsyncMock(return_value=True)
+        old = voice_call.time.monotonic() - voice_call.STALE_SECONDS - 5
+        session.pending[MEMBER] = voice_call.Turn(user=_user(MEMBER), texts=["نايا هلا"], first_at=old, last_at=old)
+        with patch.object(talk, "reply", new=reply):
+            session.wake.set()
+            await asyncio.sleep(0.1)
+        reply.assert_not_awaited()
+        self.assertFalse(session.pending)
 
     async def test_assistant_voice_is_ignored(self):
         reply = AsyncMock(return_value=True)
@@ -340,6 +427,70 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
         self.assertEqual(got, [])
         self.assertEqual(sorted(c.args for c in punish.await_args_list), [(CHAT, MEMBER), (CHAT, OTHER)])
+
+    async def test_swear_while_she_speaks_is_still_caught(self):
+        """قبل: وهي تتكلم كانت تترك كل المقاطع — فاللي يسب وقت كلامها يفلت."""
+        self.guard.add(CHAT)
+        reply = AsyncMock(return_value=True)
+        texts = iter(["يا حمار", "نايا كيفك"])
+        with patch("zina.music.voice_guard.punish", new=AsyncMock()) as punish, \
+                patch("zina.profanity.find_insult", side_effect=lambda text: "x" if "حمار" in text else None), \
+                patch.object(voice, "transcribe", new=AsyncMock(side_effect=lambda *a, **k: next(texts))), \
+                patch.object(voice_call, "user_for_ssrc", new=AsyncMock(return_value=_user(OTHER))), \
+                patch.object(talk, "reply", new=reply):
+            await voice_call.join(CHAT)
+            session = voice_call.SESSIONS[CHAT]
+            session.speaking = True
+            session.queue.put_nowait((6, b"\x00\x00" * 100))
+            session.queue.put_nowait((6, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: session.queue.empty()))
+            await asyncio.sleep(0.05)
+        punish.assert_awaited_once_with(CHAT, OTHER)
+        reply.assert_not_awaited()                    # كلام وهي تتكلم: ما ترد عليه
+        self.assertFalse(session.pending)
+
+    async def test_while_speaking_without_guard_segments_are_skipped(self):
+        transcribe = AsyncMock(return_value="نايا كيفك")
+        with patch.object(voice, "transcribe", new=transcribe):
+            await voice_call.join(CHAT)
+            session = voice_call.SESSIONS[CHAT]
+            session.speaking = True
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: session.queue.empty()))
+            await asyncio.sleep(0.03)
+        transcribe.assert_not_awaited()               # مثل قبل: ما يصرف من حد السماع
+
+    async def test_swear_from_unknown_speaker_is_logged_not_punished(self):
+        self.guard.add(CHAT)
+        with patch("zina.music.voice_guard.punish", new=AsyncMock()) as punish, \
+                patch("zina.profanity.find_insult", return_value="x"), \
+                patch.object(voice, "transcribe", new=AsyncMock(return_value="يا حمار")), \
+                patch.object(voice_call, "user_for_ssrc", new=AsyncMock(return_value=_user(0))), \
+                self.assertLogs("zina.social.voice_call", level="INFO") as logs:
+            await voice_call.join(CHAT)
+            session = voice_call.SESSIONS[CHAT]
+            session.queue.put_nowait((8, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: session.queue.empty()))
+            await asyncio.sleep(0.05)
+        punish.assert_not_awaited()
+        self.assertTrue(any("ما عرفت مين" in line for line in logs.output))
+
+    async def test_spoken_restart_needs_main_owner(self):
+        with patch.object(voice_call, "_restart_and_say", new=AsyncMock()) as restart:
+            with patch("zina.roles.power", new=AsyncMock(return_value=200)):
+                await self._run_speech([(5, MEMBER, "نايا ريستارت")], AsyncMock())
+            await asyncio.sleep(0.03)
+            restart.assert_not_awaited()
+        for session in list(voice_call.SESSIONS.values()):
+            for task in (session.worker, session.watcher):
+                if task is not None:
+                    task.cancel()
+        voice_call.SESSIONS.clear()
+        with patch.object(voice_call, "_restart_and_say", new=AsyncMock()) as restart:
+            with patch("zina.roles.power", new=AsyncMock(return_value=600)):
+                await self._run_speech([(5, MEMBER, "نايا ريستارت")], AsyncMock())
+            await asyncio.sleep(0.03)
+            restart.assert_awaited_once_with(CHAT)
 
     async def test_swear_ignored_when_guard_off(self):
         with patch("zina.music.voice_guard.punish", new=AsyncMock()) as punish:
@@ -615,6 +766,20 @@ class GuardMovedTests(unittest.IsolatedAsyncioTestCase):
             await G.punish(CHAT, NAYA)
         mute.assert_not_awaited()
 
+    async def test_admin_swear_is_not_punished_but_logged(self):
+        """المشرفين وأصحاب الرتب ما يتعاقبون (مثل قبل) — بس الحين ينكتب بالسجل عشان ما يبان إن المراقبة خربانة."""
+        from zina.music import voice_guard as G
+
+        G.LAST_PUNISH.clear()
+        with patch.object(service, "ME_ID", NAYA), patch.object(G, "mute_in_call", new=AsyncMock()) as mute, \
+                patch("zina.roles.has_bot_role", new=AsyncMock(return_value=False)), \
+                patch("zina.roles.can_manage_group", new=AsyncMock(return_value=True)), \
+                self.assertLogs("zina.music.guard", level="INFO") as logs:
+            await G.punish(CHAT, MEMBER)
+        mute.assert_not_awaited()
+        self.assertTrue(any("ما يتعاقب" in line for line in logs.output))
+        G.LAST_PUNISH.clear()
+
     async def test_video_chat_hooks_reach_naya(self):
         from zina.music import voice_guard as G
 
@@ -723,19 +888,185 @@ class LeaveGroupTests(unittest.IsolatedAsyncioTestCase):
                          or "leave_chat(" in p.read_text(encoding="utf-8"))
         self.assertEqual(callers, ["control.py", "service.py"])
 
-    async def test_restart_command_for_admins(self):
+    async def test_restart_command_for_main_owner_and_above(self):
         sent = AsyncMock(return_value=1)
         with patch.object(service, "send", new=sent), \
                 patch.object(voice_call, "restart_chat", new=AsyncMock(return_value="رجعت 🔄")) as restart:
-            with patch("zina.roles.power", new=AsyncMock(return_value=0)):
-                member = _msg("نايا ريستارت")
-                await commands.restart_command(member)
+            for role_power in (0, 200, 500):                   # عضو / ادمن / مالك: ما يكفي
+                with patch("zina.roles.power", new=AsyncMock(return_value=role_power)):
+                    member = _msg("نايا ريستارت")
+                    await commands.restart_command(member)
+                self.assertIn("للمالك الأساسي", member.reply.await_args.args[0])
             restart.assert_not_awaited()
-            self.assertIn("للأدمن", member.reply.await_args.args[0])
-            with patch("zina.roles.power", new=AsyncMock(return_value=200)):
+            with patch("zina.roles.power", new=AsyncMock(return_value=600)):
                 await commands.restart_command(_msg("نايا ريستارت"))
         restart.assert_awaited_once_with(CHAT)
         self.assertEqual(sent.await_args.args[1], "رجعت 🔄")
+
+
+
+# ═══════════════════════════ «نايا ردي صوت/كتابة/كول» ═══════════════════════════
+class CallReplyModeTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.env = patch.dict(os.environ, {"SOCIAL_DB_PATH": os.path.join(self.tmp, "s.sqlite3")})
+        self.env.start()
+        await db.init()
+        voice_call.REPLY_MODES.clear()
+        voice_call._REPLY_LOADED["done"] = False
+        settings.ENABLED.clear()
+        settings.ENABLED.add(CHAT)
+        self.sent = []
+
+        async def fake_send(chat_id, text, reply_to=None):
+            self.sent.append(text)
+            return 55
+        self.client = MagicMock()
+        self.client.invoke = AsyncMock()
+        self.patches = [patch.object(service, "send", new=fake_send), patch.object(service, "READY", True),
+                        patch.object(service, "CLIENT", self.client),
+                        patch.object(voice_call, "_input_call", new=AsyncMock(return_value="CALL"))]
+        for p in self.patches:
+            p.start()
+
+    async def asyncTearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        voice_call.REPLY_MODES.clear()
+        voice_call._REPLY_LOADED["done"] = False
+        settings.ENABLED.clear()
+        self.env.stop()
+
+    def test_command_words(self):
+        self.assertEqual(commands.call_reply_mode_of("نايا ردي صوت"), voice_call.REPLY_VOICE)
+        self.assertEqual(commands.call_reply_mode_of(".نايا ردي كتابه"), voice_call.REPLY_CHAT)
+        self.assertEqual(commands.call_reply_mode_of("نايا ردي كول"), voice_call.REPLY_CALL_CHAT)
+        self.assertIsNone(commands.call_reply_mode_of("نايا ردي بدردشة المكالمة"))     # الاسم القديم ما عاد أمر
+        self.assertIsNone(commands.call_reply_mode_of("نايا ردي علي"))
+
+    async def test_default_is_voice(self):
+        self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_VOICE)
+
+    async def test_admin_switches_mode_and_it_survives_restart(self):
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)):
+            await commands.call_reply_command(_msg("نايا ردي كتابة"))
+        self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_CHAT)
+        self.assertIn("كتابة", self.sent[-1])
+        voice_call.REPLY_MODES.clear()
+        voice_call._REPLY_LOADED["done"] = False              # كأن السيرفر رجع اشتغل
+        self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_CHAT)
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)):
+            await commands.call_reply_command(_msg("نايا ردي كول"))
+            self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_CALL_CHAT)
+            await commands.call_reply_command(_msg("نايا ردي صوت"))
+        self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_VOICE)
+
+    async def test_below_main_owner_cannot_switch_and_command_is_still_hidden(self):
+        for role_power in (100, 200, 500):                       # مميز / ادمن / مالك
+            message = _msg("نايا ردي كتابة")
+            message.delete = AsyncMock()
+            with patch("zina.roles.power", new=AsyncMock(return_value=role_power)):
+                await commands.call_reply_command(message)
+            message.delete.assert_awaited_once()
+            self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_VOICE)
+            self.assertIn("للمالك الأساسي", self.sent[-1])
+
+    async def test_command_is_deleted_before_it_runs(self):
+        order = []
+        message = _msg("نايا ردي كول")
+        message.delete = AsyncMock(side_effect=lambda: order.append("delete"))
+        real_set = voice_call.set_reply_mode
+
+        async def tracked_set(chat_id, mode):
+            order.append("run")
+            await real_set(chat_id, mode)
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)), \
+                patch.object(voice_call, "set_reply_mode", new=tracked_set), \
+                patch.object(service, "send", new=AsyncMock(return_value=5)) as send:
+            await commands.call_reply_command(message)
+        self.assertEqual(order, ["delete", "run"])
+        self.assertIsNone(send.await_args.kwargs["reply_to"])           # الأمر انحذف: بدون اقتباس
+        self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_CALL_CHAT)
+
+    async def test_naya_deletes_when_zeena_cannot(self):
+        message = _msg("نايا ردي صوت")
+        message.delete = AsyncMock(side_effect=RuntimeError("no rights"))
+        self.client.delete_messages = AsyncMock()
+        with patch("zina.roles.power", new=AsyncMock(return_value=800)):
+            await commands.call_reply_command(message)
+        self.client.delete_messages.assert_awaited_once_with(CHAT, 9)
+
+    async def test_not_deleted_means_normal_quote(self):
+        message = _msg("نايا ردي كتابة")
+        message.delete = AsyncMock(side_effect=RuntimeError("no rights"))
+        self.client.delete_messages = AsyncMock(side_effect=RuntimeError("no rights"))
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)), \
+                patch.object(service, "send", new=AsyncMock(return_value=5)) as send:
+            await commands.call_reply_command(message)
+        self.assertEqual(send.await_args.kwargs["reply_to"], 9)
+
+    async def test_voice_mode_speaks(self):
+        with patch.object(voice_call, "speak", new=AsyncMock(return_value=True)) as speak:
+            self.assertTrue(await voice_call.deliver(CHAT, "هلا والله"))
+        speak.assert_awaited_once_with(CHAT, "هلا والله")
+        self.assertEqual(self.sent, [])
+
+    async def test_chat_mode_writes_in_group_chat_without_voice(self):
+        await voice_call.set_reply_mode(CHAT, voice_call.REPLY_CHAT)
+        with patch.object(voice_call, "speak", new=AsyncMock()) as speak:
+            self.assertEqual(await voice_call.deliver(CHAT, "هلا والله"), 55)
+        speak.assert_not_awaited()
+        self.assertEqual(self.sent, ["🎙 هلا والله"])
+
+    async def test_call_chat_mode_writes_in_call_chat(self):
+        from pyrogram.raw import functions
+
+        await voice_call.set_reply_mode(CHAT, voice_call.REPLY_CALL_CHAT)
+        with patch.object(voice_call, "speak", new=AsyncMock()) as speak:
+            self.assertTrue(await voice_call.deliver(CHAT, "هلا والله"))
+        speak.assert_not_awaited()
+        self.assertEqual(self.sent, [])
+        request = self.client.invoke.await_args.args[0]
+        self.assertIsInstance(request, functions.phone.SendGroupCallMessage)
+        self.assertEqual(request.call, "CALL")
+        self.assertEqual(request.message.text, "هلا والله")
+        self.assertIn("هلا والله", [line.text for line in context.recent(CHAT)])
+
+    async def test_call_chat_falls_back_to_group_chat(self):
+        await voice_call.set_reply_mode(CHAT, voice_call.REPLY_CALL_CHAT)
+        self.client.invoke.side_effect = RuntimeError("messages disabled")
+        await voice_call.deliver(CHAT, "هلا")
+        self.assertEqual(self.sent, ["🎙 هلا"])
+        self.client.invoke.reset_mock(side_effect=True)
+        long_text = "كلام " * 40                                    # أطول من حد دردشة المكالمة
+        await voice_call.deliver(CHAT, long_text)
+        self.client.invoke.assert_not_awaited()
+        self.assertEqual(self.sent[-1], "🎙 " + long_text)
+
+    async def test_talk_reply_uses_chosen_mode(self):
+        await voice_call.set_reply_mode(CHAT, voice_call.REPLY_CHAT)
+        msg = voice_call.CallMessage(CHAT, _user(MEMBER), "نايا كيفك")
+        with patch("zina.social.ai.chat", new=AsyncMock(return_value="بخير")), \
+                patch.object(voice_call, "speak", new=AsyncMock()) as speak, \
+                patch.object(service, "typing", new=AsyncMock()):
+            self.assertTrue(await talk.reply(msg, voice="call"))
+        speak.assert_not_awaited()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0].startswith("🎙 "))
+
+    async def test_status_shows_mode_and_guard(self):
+        await voice_call.set_reply_mode(CHAT, voice_call.REPLY_CALL_CHAT)
+        with patch.object(voice_call, "guard_on", return_value=True):
+            line = await commands._call_status(CHAT)
+        self.assertIn("دردشة المكالمة", line)
+        self.assertIn("مراقبة السب ✅", line)
+
+    async def test_commands_are_registered_and_known(self):
+        from zina.command_locks import KNOWN_COMMANDS
+
+        for command in commands.CALL_REPLY_COMMANDS:
+            self.assertIn(command, KNOWN_COMMANDS)
+            self.assertIn(command, commands.SOCIAL_COMMANDS)
 
 
 if __name__ == "__main__":

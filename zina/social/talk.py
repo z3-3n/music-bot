@@ -44,6 +44,7 @@ _HOURLY: dict[int, list[float]] = {}
 _LAST_FALLBACK: dict[int, float] = {}
 _BACKGROUND: set[asyncio.Task] = set()
 _CALL_HOURLY: dict[int, list[float]] = {}   # ردود المكالمة (حد مستقل)
+CALL_TIMING: dict[str, float] = {}          # كم أخذ الذكاء بآخر رد بالمكالمة (للسجل)
 _QUEUE: dict[int, list[int]] = {}          # الردود اللي تنتظر بكل قروب (بالترتيب)
 _TICKETS = itertools.count(1)
 _sleep = asyncio.sleep          # الاختبارات تبدّله
@@ -214,7 +215,8 @@ async def reply(message, voice: str = "") -> bool:
     """
     chat_id, user_id = message.chat.id, message.from_user.id
     ticket = next(_TICKETS)                    # الدور يتحدد لحظة وصول الرسالة، قبل أي انتظار
-    _QUEUE.setdefault(chat_id, []).append(ticket)
+    if voice != "call":                        # المكالمة ما تنتظر دور ردود الكتابة (لها طابورها)
+        _QUEUE.setdefault(chat_id, []).append(ticket)
     key = (chat_id, user_id)
     typing_task: asyncio.Task | None = None
     human = human_delay_enabled() and voice != "call"          # بالمكالمة ترد على طول
@@ -274,7 +276,10 @@ async def reply(message, voice: str = "") -> bool:
                 await _sleep(left)                                  # «تكمل كتابة»
         if not settings.is_enabled_cached(chat_id):                 # انطفت وهي تكتب
             return False
-        await _wait_turn(chat_id, ticket)                           # بالترتيب
+        if voice != "call":
+            await _wait_turn(chat_id, ticket)                       # بالترتيب
+        else:
+            CALL_TIMING["ai"] = time.monotonic() - started
         sent = await _send_voice(chat_id, text, _reply_id(message) or 0, voice) if voice else None
         if not sent:
             sent = await service.send(chat_id, text, reply_to=_reply_id(message))   # دايم تقتبس رسالته
@@ -305,7 +310,7 @@ async def _send_voice(chat_id: int, text: str, reply_to: int, voice: str):
         if voice == "call":
             from zina.social import voice_call
 
-            return 1 if await voice_call.speak(chat_id, text) else None
+            return await voice_call.deliver(chat_id, text)       # صوت أو كتابة (حسب «نايا ردي ...»)
         from zina.social import voice as voice_mod
 
         return await voice_mod.send_voice_reply(chat_id, text, reply_to=reply_to or None)

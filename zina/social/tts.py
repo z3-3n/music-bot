@@ -239,6 +239,8 @@ async def _gemini(client: httpx.AsyncClient, text: str, env) -> bytes | None:
                                          headers={"x-goog-api-key": key})
             except httpx.HTTPError as exc:
                 log.info("🎙 Gemini TTS (%s): %s", slot, exc.__class__.__name__)
+                if isinstance(exc, httpx.TimeoutException):
+                    _cool(slot, 120)                    # بطيء الحين: ننتقل للي بعده بدل ما ننتظره كل مرة
                 continue
             if resp.status_code == 200:
                 try:
@@ -292,9 +294,23 @@ async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
     return None
 
 
-async def synthesize(text: str, env=None, *, timeout: float = 40.0) -> bytes:
-    """يرجّع WAV. يرمي TTSUnavailable لو ما قدر (حد/خطأ/ما فيه مفاتيح)."""
+CALL_TIMEOUT = 8.0                         # بالمكالمة: أي مزود يتأخر أكثر من كذا ننتقل للي بعده
+
+
+def call_order(env=None) -> list[str]:
+    """ترتيب مزودين الصوت بالمكالمة: نفس الترتيب العادي، إلا لو SOCIAL_CALL_TTS_ORDER محدد."""
     env = os.environ if env is None else env
+    custom = [name.lower() for name in _split(env.get("SOCIAL_CALL_TTS_ORDER", ""))
+              if name.lower() in {"gemini", "groq"}]
+    return custom or order(env)
+
+
+async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool = False) -> bytes:
+    """يرجّع WAV. يرمي TTSUnavailable لو ما قدر (حد/خطأ/ما فيه مفاتيح).
+    fast=True (المكالمة): مهلة قصيرة لكل مزود وترتيب المكالمة."""
+    env = os.environ if env is None else env
+    if fast:
+        timeout = min(timeout, CALL_TIMEOUT)
     text = speakable(text)
     if not text:
         raise TTSUnavailable("نص فاضي")
@@ -302,7 +318,7 @@ async def synthesize(text: str, env=None, *, timeout: float = 40.0) -> bytes:
         raise TTSUnavailable("خلص حد الصوت اليومي")
     providers = {"gemini": _gemini, "groq": _groq}
     async with httpx.AsyncClient(timeout=timeout) as client:
-        for name in order(env):
+        for name in (call_order(env) if fast else order(env)):
             audio = await providers[name](client, text, env)
             if audio and wav_seconds(audio) > 0.2:
                 used_today()
