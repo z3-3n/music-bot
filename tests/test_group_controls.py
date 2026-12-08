@@ -31,22 +31,9 @@ class GroupControlCommandTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await group_controls.group_control_command(message)
                 save.assert_awaited_with(-10055, feature, enabled, 55)
-                buttons = [
-                    button
-                    for row in message.reply.await_args.kwargs["reply_markup"].inline_keyboard
-                    for button in row
-                ]
-                values = {button.callback_data for button in buttons}
-                action_row = message.reply.await_args.kwargs["reply_markup"].inline_keyboard[0]
-                self.assertEqual(action_row[0].callback_data, f"gctl:-10055:{feature}:55:1")
-                self.assertEqual(action_row[1].callback_data, f"gctl:-10055:{feature}:55:0")
-                self.assertTrue("مفعّل" in action_row[0].text or "تفعيل" in action_row[0].text)
-                self.assertTrue("معطّل" in action_row[1].text or "تعطيل" in action_row[1].text)
-                self.assertEqual(
-                    values,
-                    {f"gctl:-10055:{feature}:55:0", f"gctl:-10055:{feature}:55:1"},
-                )
-                self.assertTrue(sum("✅" in button.text for button in buttons) == 1)
+                # ينفّذ ويأكد بس: بدون زرّين تفعيل/تعطيل تحت الرد
+                self.assertNotIn("reply_markup", message.reply.await_args.kwargs)
+                self.assertIn("تم التفعيل" if enabled else "تم التعطيل", message.reply.await_args.args[0])
                 message.reply.reset_mock()
             self.assertEqual(save.await_count, len(group_controls.TEXT_CONTROLS))
             self.assertEqual(
@@ -120,3 +107,17 @@ class GroupControlCommandTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PersonalReplyToggleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_toggle_my_reply_just_runs_without_buttons(self):
+        from zina import member_replies
+
+        for text, expected in (("تفعيل ردي", (1, 1)), ("تعطيل ردي", (0, 1)), ("تعطيل ردي بالصورة", (1, 0))):
+            message = SimpleNamespace(text=text, chat=SimpleNamespace(id=-10055, type="supergroup"),
+                                      from_user=SimpleNamespace(id=55), reply=AsyncMock())
+            with patch.object(member_replies, "_personal_settings", new=AsyncMock(return_value=(True, True))), \
+                    patch.object(member_replies, "execute", new=AsyncMock()) as execute:
+                await member_replies.toggle_personal_reply(message)
+            self.assertEqual(execute.await_args.args[1][2:], expected)
+            message.reply.assert_awaited_once_with("✅ تم تحديث إعداد ردك.")

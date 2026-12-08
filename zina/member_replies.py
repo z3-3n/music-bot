@@ -317,10 +317,7 @@ async def toggle_personal_reply(message: Message):
         "with_photo=excluded.with_photo,updated_at=CURRENT_TIMESTAMP",
         (message.chat.id, message.from_user.id, int(enabled), int(with_photo)),
     )
-    await message.reply(
-        "✅ تم تحديث إعداد ردك.",
-        reply_markup=_personal_reply_keyboard(message.chat.id, message.from_user.id, enabled, with_photo),
-    )
+    await message.reply("✅ تم تحديث إعداد ردك.")       # بدون أزرار (الأزرار بـ«إعدادات ردي»)
 
 
 @router.callback_query(F.data.startswith("mr:"))
