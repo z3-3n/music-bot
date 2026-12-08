@@ -475,6 +475,23 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
         punish.assert_not_awaited()
         self.assertTrue(any("ما عرفت مين" in line for line in logs.output))
 
+    async def test_spoken_restart_needs_main_owner(self):
+        with patch.object(voice_call, "_restart_and_say", new=AsyncMock()) as restart:
+            with patch("zina.roles.power", new=AsyncMock(return_value=200)):
+                await self._run_speech([(5, MEMBER, "نايا ريستارت")], AsyncMock())
+            await asyncio.sleep(0.03)
+            restart.assert_not_awaited()
+        for session in list(voice_call.SESSIONS.values()):
+            for task in (session.worker, session.watcher):
+                if task is not None:
+                    task.cancel()
+        voice_call.SESSIONS.clear()
+        with patch.object(voice_call, "_restart_and_say", new=AsyncMock()) as restart:
+            with patch("zina.roles.power", new=AsyncMock(return_value=600)):
+                await self._run_speech([(5, MEMBER, "نايا ريستارت")], AsyncMock())
+            await asyncio.sleep(0.03)
+            restart.assert_awaited_once_with(CHAT)
+
     async def test_swear_ignored_when_guard_off(self):
         with patch("zina.music.voice_guard.punish", new=AsyncMock()) as punish:
             await self._run_speech([(6, OTHER, "يا حمار")], AsyncMock(return_value=True))
@@ -871,23 +888,24 @@ class LeaveGroupTests(unittest.IsolatedAsyncioTestCase):
                          or "leave_chat(" in p.read_text(encoding="utf-8"))
         self.assertEqual(callers, ["control.py", "service.py"])
 
-    async def test_restart_command_for_admins(self):
+    async def test_restart_command_for_main_owner_and_above(self):
         sent = AsyncMock(return_value=1)
         with patch.object(service, "send", new=sent), \
                 patch.object(voice_call, "restart_chat", new=AsyncMock(return_value="رجعت 🔄")) as restart:
-            with patch("zina.roles.power", new=AsyncMock(return_value=0)):
-                member = _msg("نايا ريستارت")
-                await commands.restart_command(member)
+            for role_power in (0, 200, 500):                   # عضو / ادمن / مالك: ما يكفي
+                with patch("zina.roles.power", new=AsyncMock(return_value=role_power)):
+                    member = _msg("نايا ريستارت")
+                    await commands.restart_command(member)
+                self.assertIn("للمالك الأساسي", member.reply.await_args.args[0])
             restart.assert_not_awaited()
-            self.assertIn("للأدمن", member.reply.await_args.args[0])
-            with patch("zina.roles.power", new=AsyncMock(return_value=200)):
+            with patch("zina.roles.power", new=AsyncMock(return_value=600)):
                 await commands.restart_command(_msg("نايا ريستارت"))
         restart.assert_awaited_once_with(CHAT)
         self.assertEqual(sent.await_args.args[1], "رجعت 🔄")
 
 
 
-# ═══════════════════════════ «نايا ردي صوت/كتابة/بدردشة المكالمة» ═══════════════════════════
+# ═══════════════════════════ «نايا ردي صوت/كتابة/كول» ═══════════════════════════
 class CallReplyModeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -922,33 +940,70 @@ class CallReplyModeTests(unittest.IsolatedAsyncioTestCase):
     def test_command_words(self):
         self.assertEqual(commands.call_reply_mode_of("نايا ردي صوت"), voice_call.REPLY_VOICE)
         self.assertEqual(commands.call_reply_mode_of(".نايا ردي كتابه"), voice_call.REPLY_CHAT)
-        self.assertEqual(commands.call_reply_mode_of("نايا ردي بدردشة المكالمة"), voice_call.REPLY_CALL_CHAT)
-        self.assertEqual(commands.call_reply_mode_of("نايا ردي كتابة بالمكالمة"), voice_call.REPLY_CALL_CHAT)
+        self.assertEqual(commands.call_reply_mode_of("نايا ردي كول"), voice_call.REPLY_CALL_CHAT)
+        self.assertIsNone(commands.call_reply_mode_of("نايا ردي بدردشة المكالمة"))     # الاسم القديم ما عاد أمر
         self.assertIsNone(commands.call_reply_mode_of("نايا ردي علي"))
 
     async def test_default_is_voice(self):
         self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_VOICE)
 
     async def test_admin_switches_mode_and_it_survives_restart(self):
-        with patch("zina.roles.power", new=AsyncMock(return_value=200)):
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)):
             await commands.call_reply_command(_msg("نايا ردي كتابة"))
         self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_CHAT)
         self.assertIn("كتابة", self.sent[-1])
         voice_call.REPLY_MODES.clear()
         voice_call._REPLY_LOADED["done"] = False              # كأن السيرفر رجع اشتغل
         self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_CHAT)
-        with patch("zina.roles.power", new=AsyncMock(return_value=200)):
-            await commands.call_reply_command(_msg("نايا ردي بدردشة المكالمة"))
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)):
+            await commands.call_reply_command(_msg("نايا ردي كول"))
             self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_CALL_CHAT)
             await commands.call_reply_command(_msg("نايا ردي صوت"))
         self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_VOICE)
 
-    async def test_member_cannot_switch(self):
-        message = _msg("نايا ردي كتابة")
-        with patch("zina.roles.power", new=AsyncMock(return_value=100)):
+    async def test_below_main_owner_cannot_switch_and_command_is_still_hidden(self):
+        for role_power in (100, 200, 500):                       # مميز / ادمن / مالك
+            message = _msg("نايا ردي كتابة")
+            message.delete = AsyncMock()
+            with patch("zina.roles.power", new=AsyncMock(return_value=role_power)):
+                await commands.call_reply_command(message)
+            message.delete.assert_awaited_once()
+            self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_VOICE)
+            self.assertIn("للمالك الأساسي", self.sent[-1])
+
+    async def test_command_is_deleted_before_it_runs(self):
+        order = []
+        message = _msg("نايا ردي كول")
+        message.delete = AsyncMock(side_effect=lambda: order.append("delete"))
+        real_set = voice_call.set_reply_mode
+
+        async def tracked_set(chat_id, mode):
+            order.append("run")
+            await real_set(chat_id, mode)
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)), \
+                patch.object(voice_call, "set_reply_mode", new=tracked_set), \
+                patch.object(service, "send", new=AsyncMock(return_value=5)) as send:
             await commands.call_reply_command(message)
-        self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_VOICE)
-        self.assertIn("للأدمن", message.reply.await_args.args[0])
+        self.assertEqual(order, ["delete", "run"])
+        self.assertIsNone(send.await_args.kwargs["reply_to"])           # الأمر انحذف: بدون اقتباس
+        self.assertEqual(await voice_call.reply_mode(CHAT), voice_call.REPLY_CALL_CHAT)
+
+    async def test_naya_deletes_when_zeena_cannot(self):
+        message = _msg("نايا ردي صوت")
+        message.delete = AsyncMock(side_effect=RuntimeError("no rights"))
+        self.client.delete_messages = AsyncMock()
+        with patch("zina.roles.power", new=AsyncMock(return_value=800)):
+            await commands.call_reply_command(message)
+        self.client.delete_messages.assert_awaited_once_with(CHAT, 9)
+
+    async def test_not_deleted_means_normal_quote(self):
+        message = _msg("نايا ردي كتابة")
+        message.delete = AsyncMock(side_effect=RuntimeError("no rights"))
+        self.client.delete_messages = AsyncMock(side_effect=RuntimeError("no rights"))
+        with patch("zina.roles.power", new=AsyncMock(return_value=600)), \
+                patch.object(service, "send", new=AsyncMock(return_value=5)) as send:
+            await commands.call_reply_command(message)
+        self.assertEqual(send.await_args.kwargs["reply_to"], 9)
 
     async def test_voice_mode_speaks(self):
         with patch.object(voice_call, "speak", new=AsyncMock(return_value=True)) as speak:

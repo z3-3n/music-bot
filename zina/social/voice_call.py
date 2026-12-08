@@ -217,6 +217,16 @@ async def may_leave(chat_id: int, user_id: int) -> bool:
         return False
 
 
+async def may_restart(chat_id: int, user_id: int) -> bool:
+    """«نايا ريستارت»: للمالك الأساسي وفوق."""
+    try:
+        from zina.roles import ROLE_POWER, power
+
+        return bool(user_id) and await power(service.BOT, chat_id, user_id) >= ROLE_POWER["مالك اساسي"]
+    except Exception:  # noqa: BLE001
+        return False
+
+
 LEAVE_DENIED = "مراقبة السب شغالة، ما أطلع من المكالمة إلا بأمر المالك الأساسي وفوق 😌"
 
 
@@ -956,7 +966,10 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
             await leave(chat_id, note="طيب طلعت 👋 ناديني إذا بغيتوني.", by_command=True)
         return
     if command == "restart":
-        _spawn(_restart_and_say(chat_id))
+        if await may_restart(chat_id, user_id):     # «نايا ريستارت» بالصوت: نفس صلاحية الأمر المكتوب
+            _spawn(_restart_and_say(chat_id))
+        else:
+            log.info("🎙 «ريستارت» بالصوت في %s من %s — مو مالك أساسي، تجاهلناه", chat_id, user_id or "؟")
         return
     if command == "join":
         return
@@ -1045,7 +1058,7 @@ async def _worker(session: Session) -> None:
 
 
 # ═══════════════════════════ طريقة الرد بالمكالمة ═══════════════════════════
-# «نايا ردي صوت» (الأصل) / «نايا ردي كتابة» (بدردشة القروب) / «نايا ردي بدردشة المكالمة».
+# «نايا ردي صوت» (الأصل) / «نايا ردي كتابة» (بدردشة القروب) / «نايا ردي كول» (بدردشة المكالمة).
 # تسمع بنفس الطريقة بكل الحالات — اللي يتغير بس وين يوصل ردها. ينحفظ لكل قروب بجدول social_chat_flags.
 REPLY_FLAG = "call_reply"
 REPLY_VOICE, REPLY_CHAT, REPLY_CALL_CHAT = "voice", "chat", "callchat"

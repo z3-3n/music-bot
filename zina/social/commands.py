@@ -35,8 +35,7 @@ RESTART_COMMANDS = ("نايا ريستارت", "ريستارت نايا", "نا�
 # وين ترد على الكلام اللي لها بالمكالمة (تسمع بالصوت بكل الحالات)
 CALL_REPLY_VOICE_COMMANDS = ("نايا ردي صوت", "نايا ردي بالصوت", "نايا ردي بصوتك")
 CALL_REPLY_CHAT_COMMANDS = ("نايا ردي كتابة", "نايا ردي كتابه", "نايا ردي بالكتابة", "نايا ردي بالكتابه")
-CALL_REPLY_CALL_CHAT_COMMANDS = ("نايا ردي بدردشة المكالمة", "نايا ردي بدردشه المكالمه", "نايا ردي بدردشة الكول",
-                                 "نايا ردي كتابة بالمكالمة", "نايا ردي كتابه بالمكالمه")
+CALL_REPLY_CALL_CHAT_COMMANDS = ("نايا ردي كول", "نايا ردي بالكول")
 CALL_REPLY_COMMANDS = (*CALL_REPLY_VOICE_COMMANDS, *CALL_REPLY_CHAT_COMMANDS, *CALL_REPLY_CALL_CHAT_COMMANDS)
 SOCIAL_COMMANDS = (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *PANEL_COMMANDS, *STATUS_COMMANDS, *FORGET_COMMANDS,
                    *SHOW_MEMORY_COMMANDS, *LEAVE_GROUP_COMMANDS, *LEAVE_OPEN_COMMANDS, *LEAVE_CLOSE_COMMANDS,
@@ -111,8 +110,8 @@ async def restart_command(message: Message):
 
     if not message.from_user or not settings.is_enabled_cached(message.chat.id):
         return
-    if await power(message.bot, message.chat.id, message.from_user.id) < ROLE_POWER["ادمن"]:
-        await message.reply(f"«{config.name()} ريستارت» للأدمن وفوق 😌")
+    if await power(message.bot, message.chat.id, message.from_user.id) < ROLE_POWER["مالك اساسي"]:
+        await message.reply(f"«{config.name()} ريستارت» للمالك الأساسي وفوق 😌")
         return
     text = await voice_call.restart_chat(message.chat.id)
     if not await service.send(message.chat.id, text, reply_to=message.message_id):
@@ -138,23 +137,51 @@ CALL_REPLY_DONE = {
 }
 
 
+async def _delete_command(message: Message) -> bool:
+    """يحذف رسالة الأمر قبل التنفيذ (عشان الأعضاء ما يشوفون الأمر). زينا يحذف، ولو ما قدر نايا تحذف."""
+    try:
+        await message.delete()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.debug("zeena could not delete command: %s", exc)
+    try:
+        if service.READY and service.CLIENT is not None:
+            await service.CLIENT.delete_messages(message.chat.id, message.message_id)
+            return True
+    except Exception as exc:  # noqa: BLE001
+        log.debug("naya could not delete command: %s", exc)
+    log.info("🌸 ما قدرنا نحذف أمر «%s ردي» في %s (ناقص صلاحية حذف الرسائل)", config.name(), message.chat.id)
+    return False
+
+
+async def _say(message: Message, text: str, deleted: bool) -> None:
+    """رد على الأمر: بدون اقتباس لو الأمر انحذف."""
+    reply_to = None if deleted else message.message_id
+    if await service.send(message.chat.id, text, reply_to=reply_to):
+        return
+    try:
+        await (message.answer(text) if deleted else message.reply(text))
+    except Exception:  # noqa: BLE001
+        log.debug("call reply command answer failed", exc_info=True)
+
+
 @router.message(SocialCommand(CALL_REPLY_COMMANDS))
 async def call_reply_command(message: Message):
-    """«نايا ردي صوت/كتابة/بدردشة المكالمة»: وين ترد على الكلام اللي لها بالمكالمة. للأدمن وفوق (مثل الريستارت)."""
+    """«نايا ردي صوت/كتابة/كول»: وين ترد على الكلام اللي لها بالمكالمة. للمالك الأساسي وفوق.
+    رسالة الأمر تنحذف أول (قبل التنفيذ)."""
     from zina.roles import ROLE_POWER, power
 
     if not message.from_user or not settings.is_enabled_cached(message.chat.id):
         return
-    if await power(message.bot, message.chat.id, message.from_user.id) < ROLE_POWER["ادمن"]:
-        await message.reply("تغيير طريقة ردي بالمكالمة للأدمن وفوق 😌")
-        return
     mode = call_reply_mode_of(message.text)
     if mode is None:
         return
+    deleted = await _delete_command(message)
+    if await power(message.bot, message.chat.id, message.from_user.id) < ROLE_POWER["مالك اساسي"]:
+        await _say(message, "تغيير طريقة ردي بالمكالمة للمالك الأساسي وفوق 😌", deleted)
+        return
     await voice_call.set_reply_mode(message.chat.id, mode)
-    text = CALL_REPLY_DONE[mode]
-    if not await service.send(message.chat.id, text, reply_to=message.message_id):
-        await message.reply(text)
+    await _say(message, CALL_REPLY_DONE[mode], deleted)
 
 
 @router.message(SocialCommand(PANEL_COMMANDS))
