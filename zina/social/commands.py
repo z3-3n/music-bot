@@ -268,13 +268,15 @@ def _voice_status() -> str:
 
 
 # ═══════════ «صوت+ الكلام»: تقول نفس الكلام بصوتها حرفياً (بدون ذكاء وبدون تغيير) ═══════════
-_SAY = re.compile(r"^\.?\s*(?:(?:يا\s*)?نايا\s*[،,:]?\s*)?صوت\s*\+\s*(.*)$", re.DOTALL)
+# «صوت+ ...» (بدون اسمها لازم +) — أو «نايا صوت ...» (مع اسمها، + اختياري). «نايا صوتك حلو» مو أمر.
+_SAY = re.compile(r"^\.?\s*(?:(?:يا\s*)?نايا\s*[،,:]?\s*صوت(?:\s*\+|(?=[\s،,:]|$))|صوت\s*\+)[\s،,:]*(.*)$",
+                  re.DOTALL)
 SAY_GAP_SECONDS = 15.0                 # نفس العضو: مرة كل 15 ثانية
 _SAY_LAST: dict[tuple[int, int], float] = {}
 
 
 def say_text(text: str | None) -> str | None:
-    """«صوت+ هلا والله» ← «هلا والله». None لو مو هالأمر."""
+    """«صوت+ هلا والله» / «نايا صوت هلا والله» ← «هلا والله». None لو مو هالأمر."""
     match = _SAY.match((text or "").strip())
     return " ".join(match.group(1).split()) if match else None
 
@@ -306,7 +308,7 @@ async def say_command(message: Message):
         text = " ".join((getattr(reply, "text", None) or getattr(reply, "caption", None) or "").split())
     spoken = tts.speakable(text)
     if not spoken:
-        await service.send(chat_id, "اكتب الكلام بعد «صوت+» 🙄 مثل: صوت+ هلا والله بالجميع", reply_to=message.message_id)
+        await service.send(chat_id, "اكتب الكلام بعد «نايا صوت» أو «صوت+» 🙄 مثل: نايا صوت هلا والله بالجميع", reply_to=message.message_id)
         return
     if len(spoken) > say_limit():
         await service.send(chat_id, f"طويل مرة 🥱 بالكثير {say_limit()} حرف.", reply_to=message.message_id)
