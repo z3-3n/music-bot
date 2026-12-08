@@ -99,8 +99,7 @@ async def leave_lock_command(message: Message):
     opened = _clean(message.text) in {_clean(c) for c in LEAVE_OPEN_COMMANDS}
     await control.set_leave_open(message.chat.id, opened)
     name = config.name()
-    await message.reply(f"🔓 تم فتح «{name} غادري» للأعضاء — أي عضو يقدر يطلّعها من القروب." if opened else
-                        f"🔒 تم قفل «{name} غادري» — للأساسي وفوق وصاحب القروب بس.")
+    await message.reply(f"🔓 تم فتح {name} غادري" if opened else f"🔒 تم قفل {name} غادري")
 
 
 @router.message(SocialCommand(RESTART_COMMANDS))

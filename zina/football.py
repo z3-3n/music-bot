@@ -521,10 +521,6 @@ def _is_football(text: str | None) -> bool:
             or _arguments(command, (*ADD_PREFIXES, *REMOVE_PREFIXES)) is not None)
 
 
-def _league_names(leagues: tuple[str, ...]) -> str:
-    return "، ".join(LEAGUES[slug][0] for slug in leagues) or "ولا دوري"
-
-
 async def _allowed(message: Message) -> bool:
     if await power(message.bot, message.chat.id, message.from_user.id) >= CONTROL_POWER:
         return True
@@ -554,15 +550,11 @@ async def football_command(message: Message):
         return
     if command in ENABLE_COMMANDS:
         await save_settings(chat_id, True, leagues, message.from_user.id)
-        await message.reply(
-            "✅ تم تفعيل نتائج الكرة لهذه المجموعة.\n"
-            "بيوصلكم أول بأول: بداية كل مباراة، كل هدف، نهاية الشوط الأول، والنتيجة النهائية.\n"
-            f"الدوريات: {_league_names(leagues)}\n"
-            "لتغييرها: <code>دوريات الكرة</code>")
+        await message.reply("✅ تم تفعيل نتائج الكرة")
         return
     if command in DISABLE_COMMANDS:
         await save_settings(chat_id, False, leagues, message.from_user.id)
-        await message.reply("⛔ تم تعطيل نتائج الكرة لهذه المجموعة.")
+        await message.reply("⛔ تم تعطيل نتائج الكرة")
         return
     adding = _arguments(command, ADD_PREFIXES)
     name = adding if adding is not None else _arguments(command, REMOVE_PREFIXES)

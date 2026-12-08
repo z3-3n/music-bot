@@ -65,10 +65,9 @@ async def enable(bot, chat_id: int, actor: int) -> str:
     await settings.set_enabled(chat_id, True, actor)
     name = config.name()
     if not service.READY:
-        return (f"✅ تم تفعيل {name} لهذا القروب.\n"
-                f"بس حسابها مو شغال حالياً ({html.escape(service.REASON)}) — أول ما يشتغل بتدخل.")
+        return f"✅ تم تفعيل {name}\n⚠️ حسابها مو شغال حالياً ({html.escape(service.REASON)})"
     _spawn(_join_and_introduce(bot, chat_id))
-    return f"✅ تم تفعيل {name} لهذا القروب — بتدخل وتعرّف بنفسها الحين."
+    return f"✅ تم تفعيل {name}"
 
 
 # ═══════════ «نايا غادري»: تطلع من القروب ═══════════
@@ -123,4 +122,4 @@ async def disable(chat_id: int, actor: int) -> str:
     initiative.forget(chat_id)
     group_memory.drop_pending(chat_id)
     _spawn(_say_goodbye_and_leave(chat_id))
-    return f"❌ تم تعطيل {config.name()} لهذا القروب."
+    return f"⛔ تم تعطيل {config.name()}"

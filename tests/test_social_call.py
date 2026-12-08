@@ -829,11 +829,12 @@ class GuardMovedTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(voice_call, "on_guard_toggle", return_value="⚠️ تحذير") as hook:
             note = G.on_toggle(-9, True)
-            self.assertIn("نايا", note)
-            self.assertIn("تحذير", note)
+            self.assertEqual(note, "⚠️ تحذير")                 # تحذير قصير بس، بدون شرح طريقة العمل
             self.assertIn(-9, G.ENABLED_CHATS)
             hook.assert_called_with(-9, True)
-            G.on_toggle(-9, False)
+            hook.return_value = ""
+            self.assertEqual(G.on_toggle(-9, True), "")         # كل شي تمام: ولا كلمة زيادة
+            self.assertEqual(G.on_toggle(-9, False), "")
             hook.assert_called_with(-9, False)
         self.assertNotIn(-9, G.ENABLED_CHATS)
 

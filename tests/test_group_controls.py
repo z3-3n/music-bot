@@ -33,7 +33,11 @@ class GroupControlCommandTests(unittest.IsolatedAsyncioTestCase):
                 save.assert_awaited_with(-10055, feature, enabled, 55)
                 # ينفّذ ويأكد بس: بدون زرّين تفعيل/تعطيل تحت الرد
                 self.assertNotIn("reply_markup", message.reply.await_args.kwargs)
-                self.assertIn("تم التفعيل" if enabled else "تم التعطيل", message.reply.await_args.args[0])
+                # تأكيد قصير يكرر الأمر نفسه («✅ تم تفعيل سب المكالمات») بدون شرح طريقة العمل
+                reply = message.reply.await_args.args[0]
+                self.assertTrue(reply.startswith(("✅ تم " if enabled else "⛔ تم ") + command), reply)
+                self.assertNotIn("Groq", reply)
+                self.assertNotIn("بتدخل أي مكالمة", reply)
                 message.reply.reset_mock()
             self.assertEqual(save.await_count, len(group_controls.TEXT_CONTROLS))
             self.assertEqual(
