@@ -190,6 +190,25 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(tts.wav_seconds(audio), 0.7, places=2)
         self.assertLess(took, 1.0)
 
+    async def test_voice_providers_reuse_one_open_connection(self):
+        """اتصال واحد مفتوح لمزودين الصوت بدل اتصال جديد (TLS) مع كل رد — وكل طلب بمهلته."""
+        clients, timeouts = [], []
+
+        async def groq(client, text, env):
+            clients.append(client._client)
+            timeouts.append(client._timeout)
+            return _wav(0.5)
+
+        env = {"GROQ_API_KEY": "q", "SOCIAL_TTS_ORDER": "groq"}
+        tts._CLIENTS.clear()
+        with patch.object(tts, "_groq", new=groq), patch.object(tts, "order", return_value=["groq"]):
+            await tts.synthesize("هلا", env, fast=True)
+            await tts.synthesize("هلا مرة ثانية", env)
+        self.assertIs(clients[0], clients[1])
+        self.assertEqual(timeouts, [tts.CALL_TIMEOUT, 40.0])
+        await clients[0].aclose()
+        tts._CLIENTS.clear()
+
     async def test_call_uses_gemini_when_it_is_quick_and_falls_through_failures(self):
         calls = []
 

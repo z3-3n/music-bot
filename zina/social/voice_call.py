@@ -64,7 +64,7 @@ SUPPRESS_SECONDS = 3 * 3600        # الأساسي طلّعها: ما ترجع 
 OP_TIMEOUT = 15.0                  # أي أمر للمكالمة ما ياخذ أكثر من كذا
 REPLY_TIMEOUT = 120.0              # رد واحد كامل (ذكاء + صوت + كلام)
 MERGE_WAIT = 0.15                  # ننتظر لحظة قبل الرد لو كمّل كلامه
-STALE_SECONDS = 60.0               # كلام عدّى عليه أكثر من كذا وهي ما ردت: تتركه
+STALE_SECONDS = 25.0               # كلام عدّى عليه أكثر من كذا وهي ما ردت: تتركه (ما ترد على شي قديم)
 STUCK_SECONDS = 150.0              # الشغل علّق أكثر من كذا ← تعيد تشغيل نفسها
 RESTART_GAP = 20.0
 JOIN_GRACE = 15.0                  # بعد الدخول بكذا ثانية لازم تكون بقائمة المكالمة
@@ -117,6 +117,7 @@ class Session:
     pending: dict = field(default_factory=dict)          # user_id ← Turn (كلام ينتظر الرد، بالترتيب)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     last_tts: float = 0.0
+    voice_at: float | None = None                        # متى بدأ صوت ردها الأخير يطلع بالمكالمة
     heard: bool = False                                  # وصلها صوت من المكالمة؟ (للسجل)
     rejoins: list = field(default_factory=list)
     worker: asyncio.Task | None = None
@@ -159,10 +160,30 @@ def _account_ids() -> set[int]:
     return ids
 
 
+TIMINGS: list[tuple[float, float, float, float]] = []   # آخر ردود المكالمة: (الكل، تحويل، ذكاء، صوت)
+TIMINGS_KEEP = 3
+
+
+def note_timing(total: float, stt: float, ai_seconds: float, tts_seconds: float) -> None:
+    TIMINGS.append((total, stt, ai_seconds, tts_seconds))
+    del TIMINGS[:-TIMINGS_KEEP]
+
+
+def timings_text() -> str:
+    """«حالة نايا»: كم أخذت آخر ردودها بالمكالمة من بعد ما خلص كلامه لين بدأ صوتها — ووين راح الوقت."""
+    if not TIMINGS:
+        return ""
+    rows = [f"{total:.1f}ث (سماع {stt:.1f} · ذكاء {ai_seconds:.1f} · صوت {tts_seconds:.1f})"
+            for total, stt, ai_seconds, tts_seconds in reversed(TIMINGS)]
+    return "سرعة ردودها بالمكالمة: " + " ، ".join(rows)
+
+
 def status_text() -> str:
     if not enabled():
         return "المكالمات: موقفة"
-    return f"بالمكالمة الحين: {len(SESSIONS)}" if SESSIONS else "المكالمات: جاهزة لما ينادونها"
+    text = f"بالمكالمة الحين: {len(SESSIONS)}" if SESSIONS else "المكالمات: جاهزة لما ينادونها"
+    timings = timings_text()
+    return f"{text} | {timings}" if timings else text
 
 
 # ═══════════════════════════ الأوامر ═══════════════════════════
@@ -1006,6 +1027,7 @@ async def _reply_turn(session: Session, user_id: int, turn: Turn) -> None:
         context.add(chat_id, user_id, context.clean_name(turn.user), said, message_id=message.message_id)
     talk.CALL_TIMING.clear()
     session.last_tts = 0.0
+    session.voice_at = None
     session.busy_since = time.monotonic()
     try:
         await asyncio.wait_for(talk.reply(message, voice="call"), REPLY_TIMEOUT)
@@ -1013,8 +1035,14 @@ async def _reply_turn(session: Session, user_id: int, turn: Turn) -> None:
         session.busy_since = None
     if user_id:
         session.convo[user_id] = time.monotonic()   # السالفة تكمل من بعد ما خلصت كلامها
-    log.info("🎙 رد نايا بمكالمة %s: بعد %.1fث من كلامه (تحويل %.1f · ذكاء %.1f · صوت %.1f)", chat_id,
-             time.monotonic() - turn.last_at, turn.stt, talk.CALL_TIMING.get("ai", 0.0), session.last_tts)
+    ai_seconds = talk.CALL_TIMING.get("ai", 0.0)
+    if session.voice_at is not None:            # من بعد ما خلص كلامه (تقريباً) لين بدأ صوتها يطلع
+        total = session.voice_at - turn.last_at + turn.stt + SILENCE_GAP
+        note_timing(total, turn.stt, ai_seconds, session.last_tts)
+        log.info("🎙 رد نايا بمكالمة %s: صوتها بدأ بعد %.1fث من كلامه (سكتة %.1f · تحويل %.1f · ذكاء %.1f · "
+                 "صوت %.1f)", chat_id, total, SILENCE_GAP, turn.stt, ai_seconds, session.last_tts)
+    else:
+        log.info("🎙 رد نايا بمكالمة %s (كتابة/ما طلع صوت): ذكاء %.1fث", chat_id, ai_seconds)
 
 
 def turn_audio(turn: Turn) -> bytes:
@@ -1184,6 +1212,7 @@ async def speak(chat_id: int, text: str) -> bool:
         await _op(CALLS.play(chat_id, MediaStream(path, audio_parameters=AudioQuality.MEDIUM,
                                                   video_flags=MediaStream.Flags.IGNORE),
                              GroupCallConfig(auto_start=False)))
+        session.voice_at = time.monotonic()
         try:
             await asyncio.wait_for(session.ended.wait(), timeout=seconds + 6)
         except asyncio.TimeoutError:

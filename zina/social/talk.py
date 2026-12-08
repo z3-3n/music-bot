@@ -259,7 +259,8 @@ async def reply(message, voice: str = "") -> bool:
 
                     messages[-1]["content"] += CALL_HINT
             if voice == "call":                                     # صوته نفسه مع النص ومهلة أقصر
-                raw = await ai.chat(messages, timeout=CALL_AI_TIMEOUT, audio=getattr(message, "audio", b"") or None)
+                raw = await ai.chat(messages, timeout=CALL_AI_TIMEOUT, audio=getattr(message, "audio", b"") or None,
+                                  hedge_after=ai.CALL_HEDGE_AFTER)
             else:
                 raw = await ai.chat(messages)
         except AIUnavailable as exc:

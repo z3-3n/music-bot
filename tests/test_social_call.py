@@ -689,6 +689,42 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(voice_call, "music_playing", return_value=True):
             self.assertFalse(await voice_call.speak(CHAT, "هلا"))
 
+    async def test_reply_timing_shows_in_status(self):
+        """«حالة نايا» تبين كم أخذ آخر رد بالمكالمة لين بدأ صوتها، ووين راح الوقت (سماع/ذكاء/صوت)."""
+        voice_call.TIMINGS.clear()
+        await voice_call.join(CHAT)
+        session = voice_call.SESSIONS[CHAT]
+
+        async def fake_reply(message, voice=""):
+            talk.CALL_TIMING["ai"] = 1.5
+            session.last_tts = 0.7
+            session.voice_at = voice_call.time.monotonic()
+            return True
+
+        now = voice_call.time.monotonic()
+        turn = voice_call.Turn(user=SimpleNamespace(id=MEMBER, first_name="علي", last_name=None, username=None,
+                                                    is_bot=False), texts=["نايا كيفك"], first_at=now - 2,
+                               last_at=now - 2, stt=0.9)
+        with patch.object(talk, "reply", new=fake_reply):
+            await voice_call._reply_turn(session, MEMBER, turn)
+        self.assertEqual(len(voice_call.TIMINGS), 1)
+        total, stt, ai_seconds, tts_seconds = voice_call.TIMINGS[0]
+        self.assertAlmostEqual(total, 2 + 0.9 + voice_call.SILENCE_GAP, delta=0.3)
+        self.assertEqual((stt, ai_seconds, tts_seconds), (0.9, 1.5, 0.7))
+        status = voice_call.status_text()
+        self.assertIn("سرعة ردودها بالمكالمة", status)
+        self.assertIn("ذكاء 1.5", status)
+        for _ in range(5):
+            voice_call.note_timing(1.0, 0.1, 0.2, 0.3)
+        self.assertEqual(len(voice_call.TIMINGS), voice_call.TIMINGS_KEEP)
+
+        async def written_reply(message, voice=""):
+            return True                                 # ردت كتابة: ما فيه وقت صوت ينحسب
+        voice_call.TIMINGS.clear()
+        with patch.object(talk, "reply", new=written_reply):
+            await voice_call._reply_turn(session, MEMBER, turn)
+        self.assertEqual(voice_call.TIMINGS, [])
+
     async def test_guard_joins_only_with_open_mic_and_respects_leave_command(self):
         self.guard.add(CHAT)
         self.people = [(MEMBER, True, 5), (NAYA, False, 9)]

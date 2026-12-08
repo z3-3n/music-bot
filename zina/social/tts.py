@@ -295,7 +295,30 @@ async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
 
 
 CALL_TIMEOUT = 8.0                         # بالمكالمة: أي مزود يتأخر أكثر من كذا ننتقل للي بعده
-CALL_HEDGE_AFTER = 3.0                     # بالمكالمة: الأول ما رد خلال كذا ← نبدأ الثاني معه وناخذ اللي يخلص أول
+CALL_HEDGE_AFTER = 2.0                     # بالمكالمة: الأول ما رد خلال كذا ← نبدأ الثاني معه وناخذ اللي يخلص أول
+_CLIENTS: dict = {}
+
+
+class _Timed:
+    """اتصال واحد مفتوح لمزودين الصوت (بدل اتصال جديد كل رد = توفير نص ثانية تقريباً) بمهلة لكل طلب."""
+
+    def __init__(self, client: httpx.AsyncClient, timeout: float):
+        self._client, self._timeout = client, timeout
+
+    async def post(self, url: str, **kwargs):
+        kwargs.setdefault("timeout", httpx.Timeout(self._timeout, connect=5.0))
+        return await self._client.post(url, **kwargs)
+
+
+def _shared_client(timeout: float) -> _Timed:
+    key = (id(asyncio.get_running_loop()), id(httpx.AsyncClient))
+    client = _CLIENTS.get(key)
+    if client is None or client.is_closed:
+        _CLIENTS.clear()
+        client = _CLIENTS[key] = httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout, connect=5.0),
+            limits=httpx.Limits(max_keepalive_connections=6, keepalive_expiry=120))
+    return _Timed(client, timeout)
 
 
 def call_order(env=None) -> list[str]:
@@ -318,20 +341,20 @@ async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool =
     if budget_left() <= 0:
         raise TTSUnavailable("خلص حد الصوت اليومي")
     providers = {"gemini": _gemini, "groq": _groq}
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        if fast:
-            audio = await _race(client, [providers[name] for name in call_order(env)], text, env)
-            if audio:
-                used_today()
-                _USAGE["count"] += 1
-                return audio
-            raise TTSUnavailable("كل مزودين الصوت مو متاحين الحين")
-        for name in order(env):
-            audio = await providers[name](client, text, env)
-            if audio and wav_seconds(audio) > 0.2:
-                used_today()
-                _USAGE["count"] += 1
-                return audio
+    client = _shared_client(timeout)
+    if fast:
+        audio = await _race(client, [providers[name] for name in call_order(env)], text, env)
+        if audio:
+            used_today()
+            _USAGE["count"] += 1
+            return audio
+        raise TTSUnavailable("كل مزودين الصوت مو متاحين الحين")
+    for name in order(env):
+        audio = await providers[name](client, text, env)
+        if audio and wav_seconds(audio) > 0.2:
+            used_today()
+            _USAGE["count"] += 1
+            return audio
     raise TTSUnavailable("كل مزودين الصوت مو متاحين الحين")
 
 
