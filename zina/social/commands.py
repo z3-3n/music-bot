@@ -129,14 +129,6 @@ def call_reply_mode_of(text: str | None) -> str | None:
     return None
 
 
-CALL_REPLY_DONE = {
-    voice_call.REPLY_VOICE: "🎙 تمام، بالمكالمة بأرد عليكم بصوتي.",
-    voice_call.REPLY_CHAT: "✍️ تمام، أسمعكم بالمكالمة وأرد كتابة هنا بالدردشة.",
-    voice_call.REPLY_CALL_CHAT: "💬 تمام، أسمعكم بالمكالمة وأرد كتابة بدردشة المكالمة "
-                                "(لو مقفولة أو الرد طويل، أكتبه هنا).",
-}
-
-
 async def _delete_command(message: Message) -> bool:
     """يحذف رسالة الأمر قبل التنفيذ (عشان الأعضاء ما يشوفون الأمر). زينا يحذف، ولو ما قدر نايا تحذف."""
     try:
@@ -154,21 +146,10 @@ async def _delete_command(message: Message) -> bool:
     return False
 
 
-async def _say(message: Message, text: str, deleted: bool) -> None:
-    """رد على الأمر: بدون اقتباس لو الأمر انحذف."""
-    reply_to = None if deleted else message.message_id
-    if await service.send(message.chat.id, text, reply_to=reply_to):
-        return
-    try:
-        await (message.answer(text) if deleted else message.reply(text))
-    except Exception:  # noqa: BLE001
-        log.debug("call reply command answer failed", exc_info=True)
-
-
 @router.message(SocialCommand(CALL_REPLY_COMMANDS))
 async def call_reply_command(message: Message):
     """«نايا ردي صوت/كتابة/كول»: وين ترد على الكلام اللي لها بالمكالمة. للمالك الأساسي وفوق.
-    رسالة الأمر تنحذف أول (قبل التنفيذ)."""
+    رسالة الأمر تنحذف أول (قبل التنفيذ)، وما ترد بأي شي بعدها — لا تأكيد ولا رفض (الطريقة تبان بـ«حالة نايا»)."""
     from zina.roles import ROLE_POWER, power
 
     if not message.from_user or not settings.is_enabled_cached(message.chat.id):
@@ -176,12 +157,12 @@ async def call_reply_command(message: Message):
     mode = call_reply_mode_of(message.text)
     if mode is None:
         return
-    deleted = await _delete_command(message)
+    await _delete_command(message)
     if await power(message.bot, message.chat.id, message.from_user.id) < ROLE_POWER["مالك اساسي"]:
-        await _say(message, "تغيير طريقة ردي بالمكالمة للمالك الأساسي وفوق 😌", deleted)
+        log.info("🎙 «نايا ردي» في %s من %s — مو مالك أساسي، تجاهلناه بصمت", message.chat.id, message.from_user.id)
         return
     await voice_call.set_reply_mode(message.chat.id, mode)
-    await _say(message, CALL_REPLY_DONE[mode], deleted)
+    log.info("🎙 طريقة رد نايا بالمكالمة في %s صارت: %s", message.chat.id, voice_call.REPLY_LABELS[mode])
 
 
 @router.message(SocialCommand(PANEL_COMMANDS))

@@ -43,7 +43,10 @@ log = logging.getLogger("zina.social.voice_call")
 SAMPLE_RATE = 24000                # AudioQuality.LOW = 24kHz mono
 BYTES_PER_SECOND = SAMPLE_RATE * 2
 LEVEL_THRESHOLD = 450
-SILENCE_GAP = 1.0                  # سكتة أقصر من كذا = نفس الجملة (لا نقطع الكلام بالنص)
+SILENCE_GAP = 0.8                  # سكتة أقصر من كذا = نفس الجملة (لا نقطع الكلام بالنص)
+TAIL_KEEP = 0.3                    # نخلي شوي بعد آخر صوت (السكوت الطويل بالآخر يخلي Whisper يتخيل كلام)
+FLUSH_EVERY = 0.15                 # كل كم ثانية نشيك هل المتكلم خلص (تلجرام يوقف يرسل لما يسكت)
+CALL_AUDIO_MAX = 12.0              # كم ثانية من صوته توصل للذكاء مع النص (يفهم اللهجة من الصوت نفسه)
 MAX_SEGMENT = 15.0
 PRE_ROLL = 0.35                    # نحتفظ بشوي قبل أول صوت عالي (بداية الكلمة مثل «نـ» بـ«نايا» تكون واطية)
 TARGET_PEAK = 20000                # نرفع الصوت الواطي لين هذا (Whisper يفهم أحسن)
@@ -60,7 +63,7 @@ GUARD_RETRY_AFTER_FAIL = 5 * 60       # المراقبة ما قدرت تدخل:
 SUPPRESS_SECONDS = 3 * 3600        # الأساسي طلّعها: ما ترجع للمراقبة لين تخلص المكالمة (أو 3 ساعات)
 OP_TIMEOUT = 15.0                  # أي أمر للمكالمة ما ياخذ أكثر من كذا
 REPLY_TIMEOUT = 120.0              # رد واحد كامل (ذكاء + صوت + كلام)
-MERGE_WAIT = 0.4                   # ننتظر شوي قبل الرد لو كمّل كلامه
+MERGE_WAIT = 0.15                  # ننتظر لحظة قبل الرد لو كمّل كلامه
 STALE_SECONDS = 60.0               # كلام عدّى عليه أكثر من كذا وهي ما ردت: تتركه
 STUCK_SECONDS = 150.0              # الشغل علّق أكثر من كذا ← تعيد تشغيل نفسها
 RESTART_GAP = 20.0
@@ -87,6 +90,7 @@ class Segment:
     last_voice: float
     data: bytearray = field(default_factory=bytearray)
     voiced_bytes: int = 0
+    voice_end: int = 0                  # وين انتهى آخر صوت عالي بالمقطع (نقص السكوت اللي بعده)
 
 
 @dataclass
@@ -799,6 +803,7 @@ def feed_frame(session: Session, ssrc: int, frame: bytes, now: float) -> None:
     if loud:
         seg.last_voice = now
         seg.voiced_bytes += len(frame)
+        seg.voice_end = len(seg.data)
     if now - seg.started >= MAX_SEGMENT or (not loud and now - seg.last_voice >= SILENCE_GAP):
         flush(session, ssrc)
 
@@ -807,8 +812,9 @@ def flush(session: Session, ssrc: int) -> None:
     seg = session.buffers.pop(ssrc, None)
     if not seg or seg.voiced_bytes < MIN_SPEECH * BYTES_PER_SECOND:
         return
+    end = min(len(seg.data), seg.voice_end + (int(TAIL_KEEP * BYTES_PER_SECOND) & ~1))
     try:
-        session.queue.put_nowait((ssrc, bytes(seg.data)))
+        session.queue.put_nowait((ssrc, bytes(seg.data[:end])))
     except asyncio.QueueFull:
         log.debug("naya call queue full in %s", session.chat_id)
 
@@ -847,6 +853,7 @@ async def on_frames(_, update) -> None:
             feed_frame(session, frame.ssrc, frame.frame, now)
         except Exception:  # noqa: BLE001
             log.debug("naya bad frame", exc_info=True)
+    flush_stale(session, now)                   # واحد سكت (تلجرام وقف يرسل صوته) وغيره يتكلم: نرسل كلامه على طول
 
 
 async def on_stream_end(_, update) -> None:
@@ -904,6 +911,7 @@ class CallMessage:
         self.reply_to_message = None
         self.entities = None
         self.voice = None
+        self.audio = b""                        # صوته نفسه (WAV) — الذكاء يسمعه ويفهم اللهجة أحسن من النص
 
 
 async def _punish(chat_id: int, user_id: int) -> None:
@@ -923,6 +931,7 @@ class Turn:
     first_at: float
     last_at: float
     stt: float = 0.0
+    audio: list = field(default_factory=list)   # مقاطع صوته (PCM) لنفس الرد
 
 
 async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
@@ -977,9 +986,11 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
     session.convo[user_id] = now
     turn = session.pending.get(user_id)
     if turn is None:
-        session.pending[user_id] = Turn(user=user, texts=[said], first_at=now, last_at=now, stt=stt_seconds)
+        session.pending[user_id] = Turn(user=user, texts=[said], first_at=now, last_at=now, stt=stt_seconds,
+                                        audio=[pcm])
     else:
         turn.texts.append(said)                 # قال شي ثاني وهي تجهز الرد: ينجمع
+        turn.audio.append(pcm)
         turn.last_at = now
     session.wake.set()
 
@@ -990,6 +1001,7 @@ async def _reply_turn(session: Session, user_id: int, turn: Turn) -> None:
     chat_id = session.chat_id
     said = " ، ".join(turn.texts)
     message = CallMessage(chat_id, turn.user, said)
+    message.audio = turn_audio(turn)
     if user_id:                                 # سياق السالفة (رام بس — زي كتابة القروب)
         context.add(chat_id, user_id, context.clean_name(turn.user), said, message_id=message.message_id)
     talk.CALL_TIMING.clear()
@@ -1003,6 +1015,17 @@ async def _reply_turn(session: Session, user_id: int, turn: Turn) -> None:
         session.convo[user_id] = time.monotonic()   # السالفة تكمل من بعد ما خلصت كلامها
     log.info("🎙 رد نايا بمكالمة %s: بعد %.1fث من كلامه (تحويل %.1f · ذكاء %.1f · صوت %.1f)", chat_id,
              time.monotonic() - turn.last_at, turn.stt, talk.CALL_TIMING.get("ai", 0.0), session.last_tts)
+
+
+def turn_audio(turn: Turn) -> bytes:
+    """صوت كلامه لهالرد (آخر CALL_AUDIO_MAX ثانية) كـWAV — "" لو ما فيه."""
+    from zina.social.tts import pcm_to_wav
+
+    pcm = b"".join(turn.audio)
+    if not pcm:
+        return b""
+    keep = int(CALL_AUDIO_MAX * BYTES_PER_SECOND) & ~1
+    return pcm_to_wav(pcm[-keep:], SAMPLE_RATE)
 
 
 async def _replier(session: Session) -> None:
@@ -1038,7 +1061,11 @@ async def _worker(session: Session) -> None:
         session.wake.set()
     try:
         while SESSIONS.get(session.chat_id) is session:
-            ssrc, pcm = await session.queue.get()
+            try:
+                ssrc, pcm = await asyncio.wait_for(session.queue.get(), FLUSH_EVERY)
+            except asyncio.TimeoutError:
+                flush_stale(session, time.monotonic())   # سكت وتلجرام وقف يرسل: كلامه يروح على طول
+                continue
             if replier.done():                  # الردود وقفت لأي سبب: نرجعها
                 replier = asyncio.create_task(_replier(session), name=f"naya-call-reply-{session.chat_id}")
             if ssrc in session.ignored or not voice.stt_minute_ok():

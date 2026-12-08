@@ -84,6 +84,48 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[-1][0], "groq#1")
         self.assertEqual(sent[-1][1]["reasoning_effort"], "low")
 
+    async def test_call_audio_goes_to_gemini_and_text_only_to_others(self):
+        """صوت المكالمة يوصل لـGemini مع النص؛ اللي بعده (Groq) ياخذ النص بس."""
+        pool = ai.build_pool(_env(GEMINI_API_KEY_2="", OPENROUTER_API_KEY=""))
+        sent = []
+
+        async def fake_post(provider, path, timeout, **kwargs):
+            sent.append((provider.name, kwargs["json"]))
+            if provider.name.startswith("gemini"):
+                return httpx.Response(503, text="busy", headers={})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "هلا"}}]})
+
+        messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "كيفك يا نايا"}]
+        ai._AUDIO_STATE.update(fails=0, off_until=float("-inf"))
+        with patch.object(pool, "_post", side_effect=fake_post), patch.object(ai, "POOL", pool), \
+                patch.dict(os.environ, {"SOCIAL_AI_DAILY_LIMIT": "50"}):
+            ai._USAGE.update(day="", count=0)
+            self.assertEqual(await ai.chat(messages, audio=b"RIFFxx"), "هلا")
+        gemini_last = sent[0][1]["messages"][-1]["content"]
+        self.assertEqual(gemini_last[0], {"type": "text", "text": "كيفك يا نايا"})
+        self.assertEqual(gemini_last[-1]["type"], "input_audio")
+        self.assertEqual(gemini_last[-1]["input_audio"]["format"], "wav")
+        self.assertEqual(sent[-1][0], "groq#1")
+        self.assertEqual(sent[-1][1]["messages"][-1]["content"], "كيفك يا نايا")
+        self.assertEqual(messages[-1]["content"], "كيفك يا نايا")          # الأصل ما تغير
+        ai._AUDIO_STATE.update(fails=0, off_until=float("-inf"))
+
+    def test_audio_paused_after_gemini_keeps_missing_it(self):
+        pool = ai.build_pool(_env(GEMINI_API_KEY_2="", OPENROUTER_API_KEY=""))
+        ai._AUDIO_STATE.update(fails=0, off_until=float("-inf"))
+        with patch.object(ai, "POOL", pool):
+            self.assertTrue(ai.audio_on())
+            for _ in range(ai.AUDIO_FAILS_LIMIT):
+                ai._audio_result("groq#1")
+            self.assertFalse(ai.audio_on())                                  # ساعة بالنص بس
+            ai._AUDIO_STATE.update(fails=0, off_until=float("-inf"))
+            ai._audio_result("groq#1")
+            ai._audio_result("gemini#1")                                     # Gemini رد: العداد يرجع صفر
+            self.assertEqual(ai._AUDIO_STATE["fails"], 0)
+        with patch.object(ai, "POOL", ai.build_pool({"GROQ_API_KEY": "q"})):
+            self.assertFalse(ai.audio_on())                                  # ما فيه Gemini أصلاً
+        ai._AUDIO_STATE.update(fails=0, off_until=float("-inf"))
+
     async def test_daily_budget_and_empty_reply_retry(self):
         pool = ai.build_pool({"GROQ_API_KEY": "q1", "SOCIAL_GROQ_MODELS": "m1,m2"})
         replies = iter([
