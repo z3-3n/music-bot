@@ -387,6 +387,28 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
         for text in ("صوتي له", "صوت حلو", "نايا قولي بصوتك هلا", "", None):
             self.assertIsNone(commands.say_text(text), text)
 
+    def test_say_with_her_name_works_without_plus(self):
+        """اللي صار: «نايا صوت ...» (بدون +) راح للذكاء وردت كتابة."""
+        said = "نايا صوت كيف حالك يا صاحب مؤسسة بن عبادي للسموم عساك طيب،\n\nكيف الشغل معاك"
+        self.assertEqual(commands.say_text(said),
+                         "كيف حالك يا صاحب مؤسسة بن عبادي للسموم عساك طيب، كيف الشغل معاك")
+        self.assertEqual(commands.say_text("يا نايا، صوت: هلا والله"), "هلا والله")
+        self.assertEqual(commands.say_text("نايا صوت، هلا"), "هلا")
+        self.assertEqual(commands.say_text("نايا صوت"), "")                  # بالرد على رسالة تقرأها
+        for text in ("نايا صوتك حلو", "نايا صوتي", "صوت هلا", "صوت الاغنية عالي", "اضف صوت هلا", "نايا كيفك"):
+            self.assertIsNone(commands.say_text(text), text)
+
+    async def test_say_with_name_sends_voice_not_text(self):
+        commands._SAY_LAST.clear()
+        message = _msg("نايا صوت كيف حالك عساك طيب")
+        self.assertTrue(await commands.SayCommand()(message))
+        with patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=90)) as send_voice, \
+                patch.object(talk.ai, "chat", new=AsyncMock()) as ai_chat:
+            await commands.say_command(message)
+        send_voice.assert_awaited_once_with(CHAT, "كيف حالك عساك طيب", reply_to=9)
+        ai_chat.assert_not_awaited()
+        self.send.assert_not_awaited()
+
     async def test_say_command_speaks_exact_words_without_ai(self):
         commands._SAY_LAST.clear()
         message = _msg("صوت+ هلا والله بالجميع، كيفكم اليوم؟")
