@@ -406,7 +406,7 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
         await contests.contest_callbacks(query)
         markup = query.message.edit_text.await_args.kwargs["reply_markup"]
         labels = [b.text for row in markup.inline_keyboard for b in row]
-        self.assertEqual(labels[-2:], ["30", "✏️ اختيار عدد الأسئلة"])
+        self.assertEqual(labels[-5:], ["30", "50", "100", "250", "✏️ اختيار عدد الأسئلة"])
 
     async def test_custom_ai_question_count_is_asked_then_saved(self):
         draft_id = await self._ai_draft()
@@ -416,7 +416,7 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
         )
         await contests.contest_callbacks(query)
         self.assertEqual(await db.one("SELECT state FROM contest_drafts WHERE id=?", (draft_id,)), ("ai_count_input",))
-        self.assertIn("من 1 إلى 100", query.message.edit_text.await_args.args[0])
+        self.assertIn("من 1 إلى 250", query.message.edit_text.await_args.args[0])
 
         def private(text):
             return SimpleNamespace(
@@ -424,7 +424,7 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
                 text=text, bot=SimpleNamespace(), answer=AsyncMock(),
             )
 
-        bad = private("101")
+        bad = private("251")
         self.assertEqual((await contests._private_draft(55))[5], "ai_count_input")
         await contests.private_contest_wizard(bad)
         self.assertIn("من 1 إلى", bad.answer.await_args.args[0])
@@ -458,6 +458,59 @@ class ContestDatabaseAndCallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             await db.one("SELECT COUNT(*) FROM contest_questions WHERE draft_id=?", (draft_id,)), (40,)
         )
+
+    async def test_250_ai_questions_run_batches_in_parallel_with_progress(self):
+        import asyncio
+
+        draft_id = await self._ai_draft(state="ai_generate")
+        running = {"now": 0, "max": 0, "calls": 0}
+
+        async def create(**kwargs):
+            running["calls"] += 1
+            base = running["calls"] * 1000
+            running["now"] += 1
+            running["max"] = max(running["max"], running["now"])
+            await asyncio.sleep(0)
+            running["now"] -= 1
+            items = [
+                {"question": f"سؤال رقم {base + i}", "options": ["أ", "ب", "ج", "د"], "correct_index": 2}
+                for i in range(15)
+            ]
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps(items, ensure_ascii=False)))])
+
+        fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        message = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock())
+        with patch.object(contests, "_ai", fake_ai):
+            await contests._generate_ai_questions(
+                message, draft_id, {"category": "عامة", "level": "متوسط", "count": 250}
+            )
+        self.assertEqual(
+            await db.one("SELECT COUNT(*),MAX(question_no) FROM contest_questions WHERE draft_id=?", (draft_id,)), (250, 250)
+        )
+        self.assertEqual(running["calls"], 17)
+        self.assertEqual(running["max"], contests.AI_PARALLEL_BATCHES)
+        self.assertIn("/250", message.edit_text.await_args_list[0].args[0])
+        self.assertIn("250", message.answer.await_args.args[0])
+
+    async def test_failed_batch_does_not_lose_the_rest(self):
+        draft_id = await self._ai_draft(state="ai_generate")
+        calls = []
+
+        async def create(**kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("rate limited")
+            items = [{"question": f"س {len(calls)}-{i}", "options": ["1", "2", "3", "4"], "correct_index": 0}
+                     for i in range(15)]
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps(items, ensure_ascii=False)))])
+
+        fake_ai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        message = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock())
+        with patch.object(contests, "_ai", fake_ai):
+            await contests._generate_ai_questions(message, draft_id, {"category": "عامة", "level": "سهل", "count": 45})
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM contest_questions WHERE draft_id=?", (draft_id,)), (45,))
 
     async def _live_session(self, questions=2):
         draft = await db.execute(
