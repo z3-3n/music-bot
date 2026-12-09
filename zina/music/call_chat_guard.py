@@ -150,15 +150,29 @@ async def delete_in_call(call, message_id: int, client=None) -> bool:
         return False
 
 
-async def handle_call_message(call, message, client=None) -> bool:
+async def _naya_reply(call, user_id: int, text: str, client, users=None) -> None:
+    try:
+        chat_id = await _naya_chat_for_call(getattr(call, "id", 0), client)
+        if chat_id is None:
+            return
+        from zina.social import voice_call
+
+        await voice_call.handle_call_chat(chat_id, user_id, text, users)
+    except Exception:  # noqa: BLE001
+        log.exception("💬 نايا ما قدرت تقرا رسالة دردشة المكالمة")
+
+
+async def handle_call_message(call, message, client=None, users=None) -> bool:
     """يرجّع True لو الرسالة كانت سب وتعاملنا معها. client: الحساب اللي وصلته (المساعد أو نايا)."""
     text = getattr(getattr(message, "message", None), "text", "") or ""
     user_id = getattr(getattr(message, "from_id", None), "user_id", 0) or 0
-    if not text or not user_id or user_id in (E.ASSISTANT_ID, _naya_id()) or getattr(message, "from_admin", False):
-        return False
-    if not contains_insult(text):
+    if not text or not user_id or user_id in (E.ASSISTANT_ID, _naya_id()):
         return False
     is_naya = client is not None and client is not E.ASSISTANT
+    if getattr(message, "from_admin", False) or not contains_insult(text):
+        if is_naya:                                 # نايا داخل المكالمة: تقرا الرسالة وترد عليها
+            await _naya_reply(call, user_id, text, client, users)
+        return False
     if is_naya:
         chat_id = await _naya_chat_for_call(getattr(call, "id", 0), client)
     else:
@@ -190,14 +204,14 @@ async def on_raw_update(_client, update, _users, _chats) -> None:
             return
     except Exception:  # noqa: BLE001
         return
-    task = asyncio.create_task(_safe_handle(update, _client))
+    task = asyncio.create_task(_safe_handle(update, _client, _users))
     _BACKGROUND.add(task)
     task.add_done_callback(_BACKGROUND.discard)
 
 
-async def _safe_handle(update, client=None) -> None:
+async def _safe_handle(update, client=None, users=None) -> None:
     try:
-        await handle_call_message(update.call, update.message, client)
+        await handle_call_message(update.call, update.message, client, users)
     except Exception:  # noqa: BLE001
         log.exception("💬 حماية دردشة المكالمة")
 

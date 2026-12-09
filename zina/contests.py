@@ -1451,7 +1451,7 @@ async def toggle_contest_cleanup(message:Message):
         await message.reply("لا توجد مسابقة قائمة.")
         return
     await execute("UPDATE contest_drafts SET mute_noise=1 WHERE id=?",(row[1],))
-    await message.reply("🧹 تم تفعيل تنظيف المحادثة أثناء الأسئلة: سيحاول زينا حذف الرسائل غير الرقمية، مع استمرار التقاط إجابات الأرقام. قد يتعذر حذف رسائل بعض المشرفين وفق صلاحيات تيليجرام.")
+    await message.reply("🧹 تم تفعيل تنظيف المحادثة أثناء الأسئلة.")
 
 
 @router.message(F.text.regexp(r"^(?:إلغاء كتم الكل|الغاء كتم الكل|\.الغاء كتم الكل)$"))

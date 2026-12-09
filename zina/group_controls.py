@@ -185,7 +185,8 @@ async def _authorized(message: Message) -> bool:
 async def group_control_command(message: Message):
     if not await _authorized(message):
         return
-    feature, enabled = TEXT_CONTROLS[message.text.strip().lstrip(".")]
+    command = message.text.strip().lstrip(".")
+    feature, enabled = TEXT_CONTROLS[command]
     if feature == "anti_links":
         await execute(
             "INSERT OR IGNORE INTO groups_cfg(chat_id) VALUES(?)", (message.chat.id,)
@@ -195,14 +196,12 @@ async def group_control_command(message: Message):
     if feature == "call_swear_monitor":
         try:
             from zina.music.voice_guard import on_toggle
-            extra = "\n\n" + on_toggle(message.chat.id, enabled)
+            note = on_toggle(message.chat.id, enabled)
+            extra = f"\n{note}" if note else ""      # تحذير قصير بس لو فيه شي يمنعها تشتغل
         except Exception:
             logger.exception("voice guard toggle hook failed")
-    # الأمر ينفّذ ويأكد بس — بدون زرّين تفعيل/تعطيل تحت الرد (أزرار الرسائل القديمة تظل تشتغل)
-    await message.reply(
-        f"{'✅ تم التفعيل' if enabled else '⛔ تم التعطيل'}: "
-        f"<b>{FEATURE_LABELS[feature]}</b> لهذه المجموعة.{extra}",
-    )
+    # الأمر ينفّذ ويأكد بس: «✅ تم تفعيل سب المكالمات» — بدون شرح وبدون أزرار (طلب المالك)
+    await message.reply(f"{'✅' if enabled else '⛔'} تم {html.escape(command)}{extra}")
 
 
 @router.message(F.text.in_(set(CONTENT_CONTROL_COMMANDS) | {f".{command}" for command in CONTENT_CONTROL_COMMANDS}))

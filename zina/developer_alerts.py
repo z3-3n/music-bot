@@ -328,7 +328,7 @@ async def toggle_owner_alerts(message: Message):
         "ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
         (message.chat.id, enabled, message.from_user.id),
     )
-    await message.reply("✅ تم تفعيل إنذارات المالك لهذه المجموعة." if enabled else "🔕 تم تعطيل إنذارات المالك لهذه المجموعة. إشعارات المطورين لا تتأثر.")
+    await message.reply("✅ تم تفعيل إنذارات المالك لهذه المجموعة." if enabled else "🔕 تم تعطيل إنذارات المالك لهذه المجموعة.")
 
 
 @router.message(F.new_chat_title | F.new_chat_photo | F.delete_chat_photo | F.pinned_message)

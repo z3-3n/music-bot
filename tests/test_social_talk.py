@@ -1,4 +1,5 @@
 """نايا — المرحلة 2: الذكاء متعدد المزودين، النبرة، السياق، والرد."""
+import asyncio
 import os
 import random
 import tempfile
@@ -80,9 +81,87 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await ai.chat([{"role": "user", "content": "x"}]), "هلا والله")
         gemini_payload = sent[0][1]
         self.assertTrue(sent[0][0].startswith("gemini"))
-        self.assertNotIn("reasoning_effort", gemini_payload)
+        self.assertNotIn("reasoning_format", gemini_payload)
+        self.assertEqual(gemini_payload["reasoning_effort"], "low")     # تفكير قليل = رد أسرع (مدعوم بكل Gemini)
         self.assertEqual(sent[-1][0], "groq#1")
         self.assertEqual(sent[-1][1]["reasoning_effort"], "low")
+
+    async def test_gemini_thinking_low_with_self_healing(self):
+        """Gemini 2.5 ← بدون تفكير؛ ولو نموذج رفض reasoning_effort نرسل له بدونه بعدها (بدون تبريد)."""
+        pool = ai.build_pool(_env(GEMINI_API_KEY_2="", OPENROUTER_API_KEY="", GROQ_API_KEY="",
+                                  GEMINI_MODEL="gemini-2.5-flash-lite,gemini-9-x"))
+        gemini = pool.routes[0][0]
+        self.assertEqual(pool._payload(gemini, "gemini-2.5-flash-lite", {}, "low")["reasoning_effort"], "none")
+        self.assertEqual(pool._payload(gemini, "gemini-9-x", {}, "low")["reasoning_effort"], "low")
+        self.assertNotIn("reasoning_effort", pool._payload(gemini, "gemini-9-x", {}, None))
+        ai.NO_REASONING.discard("gemini-9-x")
+        sent = []
+
+        async def fake_post(provider, path, timeout, **kwargs):
+            sent.append(dict(kwargs["json"]))
+            if "reasoning_effort" in kwargs["json"]:
+                return httpx.Response(400, text='{"error": "thinking level is not supported"}', headers={})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "هلا"}}]})
+
+        with patch.object(pool, "_post", side_effect=fake_post), patch.object(ai, "POOL", pool), \
+                patch.dict(os.environ, {"SOCIAL_AI_DAILY_LIMIT": "50", "GEMINI_MODEL": "gemini-9-x"}):
+            pool.routes = [(gemini, ["gemini-9-x"])]
+            ai._USAGE.update(day="", count=0)
+            with self.assertRaises(AIUnavailable):
+                await ai.chat([{"role": "user", "content": "x"}])          # أول مرة رفض
+            self.assertEqual(await ai.chat([{"role": "user", "content": "x"}]), "هلا")   # بعدها بدونه
+        self.assertIn("gemini-9-x", ai.NO_REASONING)
+        self.assertFalse(pool._cooled(gemini, "gemini-9-x", ai.time.monotonic()))
+        self.assertNotIn("reasoning_effort", sent[-1])
+        ai.NO_REASONING.discard("gemini-9-x")
+
+    async def test_call_hedge_backup_wins_when_gemini_slow(self):
+        """بالمكالمة: Gemini بطيء ← الاحتياطي يبدأ معه بعد hedge_after وأسرع واحد ياخذ الرد."""
+        pool = ai.build_pool(_env(GEMINI_API_KEY_2="", OPENROUTER_API_KEY=""))
+        calls = []
+
+        async def fake_post(provider, path, timeout, **kwargs):
+            calls.append(provider.name)
+            if provider.name.startswith("gemini"):
+                await asyncio.sleep(5)
+                return httpx.Response(200, json={"choices": [{"message": {"content": "متأخر"}}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "سريع"}}]})
+
+        with patch.object(pool, "_post", side_effect=fake_post), patch.object(ai, "POOL", pool), \
+                patch.dict(os.environ, {"SOCIAL_AI_DAILY_LIMIT": "50"}):
+            ai._USAGE.update(day="", count=0)
+            started = asyncio.get_running_loop().time()
+            self.assertEqual(await ai.chat([{"role": "user", "content": "x"}], hedge_after=0.05), "سريع")
+            self.assertLess(asyncio.get_running_loop().time() - started, 1.0)
+        self.assertEqual(calls[0].split("#")[0], "gemini")
+        self.assertEqual(calls[1], "groq#1")
+
+    async def test_call_hedge_keeps_gemini_when_fast_and_when_backup_fails(self):
+        pool = ai.build_pool(_env(GEMINI_API_KEY_2="", OPENROUTER_API_KEY=""))
+        calls = []
+
+        async def fast_gemini(provider, path, timeout, **kwargs):
+            calls.append(provider.name)
+            if provider.name.startswith("gemini"):
+                return httpx.Response(200, json={"choices": [{"message": {"content": "جيميناي"}}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "احتياطي"}}]})
+
+        async def slow_gemini_backup_down(provider, path, timeout, **kwargs):
+            calls.append(provider.name)
+            if provider.name.startswith("gemini"):
+                await asyncio.sleep(0.2)
+                return httpx.Response(200, json={"choices": [{"message": {"content": "جيميناي"}}]})
+            return httpx.Response(503, text="busy", headers={})
+
+        with patch.object(ai, "POOL", pool), patch.dict(os.environ, {"SOCIAL_AI_DAILY_LIMIT": "50"}):
+            ai._USAGE.update(day="", count=0)
+            with patch.object(pool, "_post", side_effect=fast_gemini):
+                self.assertEqual(await ai.chat([{"role": "user", "content": "x"}], hedge_after=1.0), "جيميناي")
+            self.assertEqual([c.split("#")[0] for c in calls], ["gemini"])   # ما احتجنا الاحتياطي
+            pool.cooldown.clear()
+            with patch.object(pool, "_post", side_effect=slow_gemini_backup_down):
+                self.assertEqual(await ai.chat([{"role": "user", "content": "x"}], hedge_after=0.05), "جيميناي")
+        pool.cooldown.clear()
 
     async def test_call_audio_goes_to_gemini_and_text_only_to_others(self):
         """صوت المكالمة يوصل لـGemini مع النص؛ اللي بعده (Groq) ياخذ النص بس."""

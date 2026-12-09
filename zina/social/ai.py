@@ -12,7 +12,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextvars
 import logging
 import os
 import re
@@ -30,6 +32,9 @@ DEFAULT_OPENROUTER_MODELS = "openrouter/free"
 DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b"
 DEFAULT_ORDER = "gemini,openrouter,groq"
 DEFAULT_DAILY_LIMIT = 400
+NO_REASONING: set[str] = set()                 # نماذج Gemini رفضت reasoning_effort (نرسل لها بدونه)
+CALL_HEDGE_AFTER = 3.0                         # بالمكالمة: Gemini ما رد خلال كذا ← نبدأ الاحتياطي معه وناخذ الأسرع
+_SKIP_GEMINI: contextvars.ContextVar[bool] = contextvars.ContextVar("naya_skip_gemini", default=False)
 
 
 def _numbered_keys(env, base: str) -> list[str]:
@@ -70,16 +75,34 @@ class SocialPool(Pool):
                 for provider, models in routes:
                     if index < len(models) and not self._cooled(provider, models[index], now):
                         out.append((provider, models[index]))
+        if _SKIP_GEMINI.get():                      # طلب الاحتياطي بسباق المكالمة: بدون Gemini
+            out = [(p, m) for p, m in out if not p.name.startswith("gemini")]
         return out
 
-    @staticmethod
-    def _payload(provider: Provider, model: str, kwargs: dict, reasoning: str | None) -> dict:
+    def _payload(self, provider: Provider, model: str, kwargs: dict, reasoning: str | None) -> dict:
         payload = Pool._payload(provider, model, kwargs, reasoning)
+        if provider.name.startswith("gemini") and reasoning and model not in NO_REASONING:
+            # مجمّع زينا يشيل reasoning_effort لغير Groq، فكان Gemini يفكر بمستواه الافتراضي (عالي بـGemini 3)
+            # وهذا يأخر الرد ثواني. «low» مدعوم بكل عائلات Gemini (2.5 = ميزانية صغيرة)، و2.5 نطفيه فيها كامل.
+            payload["reasoning_effort"] = "none" if "2.5" in model else reasoning
         if not provider.name.startswith("gemini") and any(
                 isinstance(m.get("content"), list) for m in payload.get("messages") or []):
             # صوت المكالمة يفهمه Gemini بس: الباقين ياخذون النص لحاله (أول جزء)
             payload["messages"] = [{**m, "content": _text_part(m["content"])} for m in payload["messages"]]
         return payload
+
+    def _handle_error(self, provider: Provider, model: str, status: int, body: str, headers) -> None:
+        if (status == 400 and provider.name.startswith("gemini") and model not in NO_REASONING
+                and any(word in body.lower() for word in ("reasoning", "thinking"))):
+            NO_REASONING.add(model)                 # النموذج ما يقبل مستوى التفكير: نكمل بدونه (بدون تبريد)
+            log.info("🌸 %s ما يقبل reasoning_effort — نرسل بدونه", model)
+            return
+        super()._handle_error(provider, model, status, body, headers)
+
+    def has_backup(self) -> bool:
+        """فيه Gemini وفيه مزود غيره (يقدر يسابقه بالمكالمة)؟"""
+        names = {p.name.startswith("gemini") for p, _m in self.routes}
+        return names == {True, False}
 
     def describe(self) -> str:
         if not self.routes:
@@ -205,10 +228,50 @@ def _audio_result(provider: str) -> None:
         log.info("🎙 Gemini ما رد على صوت المكالمة %d مرات — نكمل بالنص بس ساعة", AUDIO_FAILS_LIMIT)
 
 
+async def _backup_chat(current: SocialPool, **kwargs):
+    _SKIP_GEMINI.set(True)                      # يخص هالمهمة بس (كل مهمة لها نسختها من السياق)
+    return await current.chat(**kwargs)
+
+
+async def _hedged(current: SocialPool, hedge_after: float, **kwargs):
+    """نبدأ بالترتيب العادي (Gemini أول)؛ لو ما رد خلال hedge_after نبدأ الاحتياطي (بدون Gemini) معه،
+    وأول رد فيه كلام ناخذه ونلغي الثاني. لو واحد فشل ننتظر الثاني."""
+    primary = asyncio.create_task(current.chat(**kwargs))
+    if not current.has_backup():
+        return await primary
+    done, _ = await asyncio.wait({primary}, timeout=hedge_after)
+    if done:
+        return primary.result()
+    _USAGE["count"] += 1
+    backup = asyncio.create_task(_backup_chat(current, **kwargs))
+    running = {primary, backup}
+    failure: BaseException | None = None
+    result = None
+    try:
+        while running:
+            done, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if task.exception() is not None:
+                    failure = task.exception()
+                    continue
+                result = task.result()
+                if (result.choices[0].message.content or "").strip():
+                    if task is backup:
+                        log.info("🎙 Gemini تأخر بالمكالمة — رد الاحتياطي (%s) أسرع", result.provider)
+                    return result
+        if result is not None:
+            return result                       # الاثنين فاضيين: نرجع الفاضي (المنادي يتعامل معه)
+        raise failure or AIUnavailable("فشل الذكاء")
+    finally:
+        for task in running:
+            task.cancel()
+
+
 async def chat(messages: list[dict], *, max_tokens: int = 220, temperature: float = 0.9,
-               timeout: float = 15.0, audio: bytes | None = None) -> str:
+               timeout: float = 15.0, audio: bytes | None = None, hedge_after: float | None = None) -> str:
     """يرجّع رد نايا كنص. يرمي AIUnavailable لو كل المزودين فشلوا أو خلص الحد اليومي.
-    audio: صوت كلامه بالمكالمة (WAV) — يوصل لـGemini مع النص عشان يفهم اللهجة."""
+    audio: صوت كلامه بالمكالمة (WAV) — يوصل لـGemini مع النص عشان يفهم اللهجة.
+    hedge_after: (المكالمة) لو الأول ما رد خلال كذا ثانية نسابقه بالاحتياطي."""
     current = pool()
     if not current.configured:
         raise AIUnavailable("ما فيه مفاتيح ذكاء لنايا")
@@ -220,8 +283,9 @@ async def chat(messages: list[dict], *, max_tokens: int = 220, temperature: floa
         audio = None
     for _attempt in range(2):
         _USAGE["count"] += 1
-        result = await current.chat(messages=messages, max_tokens=max_tokens, temperature=temperature,
-                                    timeout=timeout, reasoning="low")
+        params = dict(messages=messages, max_tokens=max_tokens, temperature=temperature, timeout=timeout,
+                      reasoning="low")
+        result = await (_hedged(current, hedge_after, **params) if hedge_after else current.chat(**params))
         text = (result.choices[0].message.content or "").strip()
         if text:
             LAST_OK.update(provider=str(getattr(result, "provider", "")), model=str(getattr(result, "model", "")))

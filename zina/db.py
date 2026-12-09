@@ -145,6 +145,11 @@ CREATE TABLE IF NOT EXISTS random_whisper_cards(
 );
 CREATE INDEX IF NOT EXISTS idx_random_whisper_cards_expiry
  ON random_whisper_cards(expires_at);
+CREATE TABLE IF NOT EXISTS whisper_trail(
+ whisper_id INTEGER NOT NULL,
+ message_id INTEGER NOT NULL,
+ PRIMARY KEY(whisper_id,message_id)
+);
 CREATE TABLE IF NOT EXISTS whisper_input_sessions(
  user_id INTEGER PRIMARY KEY,
  whisper_id INTEGER NOT NULL,
@@ -381,6 +386,7 @@ async def init_db():
                 "group_notification_message_id": "INTEGER",
                 "group_warning_sent": "INTEGER NOT NULL DEFAULT 0",
                 "private_started_at": "REAL",
+                "locked": "INTEGER NOT NULL DEFAULT 0",
             },
             "filters": {
                 "content_type": "TEXT NOT NULL DEFAULT 'text'",

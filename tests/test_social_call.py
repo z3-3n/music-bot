@@ -78,8 +78,12 @@ class CallTextTests(unittest.TestCase):
         session = voice_call.Session(chat_id=CHAT, joined_at=0, talkers=3)
         self.assertFalse(voice_call.in_conversation(session, MEMBER, 100.0))
         session.convo[MEMBER] = 100.0
+        voice_call.REPLY_MODES[CHAT] = voice_call.REPLY_CHAT              # كتابة/كول: 45 ثانية
         self.assertTrue(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_SECONDS - 1))
         self.assertFalse(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_SECONDS + 1))
+        voice_call.REPLY_MODES.pop(CHAT, None)                            # صوت (الأصل): تكمل أطول
+        self.assertTrue(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_VOICE_SECONDS - 1))
+        self.assertFalse(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_VOICE_SECONDS + 1))
         self.assertFalse(voice_call.in_conversation(session, OTHER, 101.0))
         session.talkers = 1                                   # هو الوحيد اللي يتكلم: تسولف معه على طول
         self.assertTrue(voice_call.in_conversation(session, OTHER, 500.0))
@@ -689,6 +693,42 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(voice_call, "music_playing", return_value=True):
             self.assertFalse(await voice_call.speak(CHAT, "هلا"))
 
+    async def test_reply_timing_shows_in_status(self):
+        """«حالة نايا» تبين كم أخذ آخر رد بالمكالمة لين بدأ صوتها، ووين راح الوقت (سماع/ذكاء/صوت)."""
+        voice_call.TIMINGS.clear()
+        await voice_call.join(CHAT)
+        session = voice_call.SESSIONS[CHAT]
+
+        async def fake_reply(message, voice=""):
+            talk.CALL_TIMING["ai"] = 1.5
+            session.last_tts = 0.7
+            session.voice_at = voice_call.time.monotonic()
+            return True
+
+        now = voice_call.time.monotonic()
+        turn = voice_call.Turn(user=SimpleNamespace(id=MEMBER, first_name="علي", last_name=None, username=None,
+                                                    is_bot=False), texts=["نايا كيفك"], first_at=now - 2,
+                               last_at=now - 2, stt=0.9)
+        with patch.object(talk, "reply", new=fake_reply):
+            await voice_call._reply_turn(session, MEMBER, turn)
+        self.assertEqual(len(voice_call.TIMINGS), 1)
+        total, stt, ai_seconds, tts_seconds = voice_call.TIMINGS[0]
+        self.assertAlmostEqual(total, 2 + 0.9 + voice_call.SILENCE_GAP, delta=0.3)
+        self.assertEqual((stt, ai_seconds, tts_seconds), (0.9, 1.5, 0.7))
+        status = voice_call.status_text()
+        self.assertIn("سرعة ردودها بالمكالمة", status)
+        self.assertIn("ذكاء 1.5", status)
+        for _ in range(5):
+            voice_call.note_timing(1.0, 0.1, 0.2, 0.3)
+        self.assertEqual(len(voice_call.TIMINGS), voice_call.TIMINGS_KEEP)
+
+        async def written_reply(message, voice=""):
+            return True                                 # ردت كتابة: ما فيه وقت صوت ينحسب
+        voice_call.TIMINGS.clear()
+        with patch.object(talk, "reply", new=written_reply):
+            await voice_call._reply_turn(session, MEMBER, turn)
+        self.assertEqual(voice_call.TIMINGS, [])
+
     async def test_guard_joins_only_with_open_mic_and_respects_leave_command(self):
         self.guard.add(CHAT)
         self.people = [(MEMBER, True, 5), (NAYA, False, 9)]
@@ -793,11 +833,12 @@ class GuardMovedTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(voice_call, "on_guard_toggle", return_value="⚠️ تحذير") as hook:
             note = G.on_toggle(-9, True)
-            self.assertIn("نايا", note)
-            self.assertIn("تحذير", note)
+            self.assertEqual(note, "⚠️ تحذير")                 # تحذير قصير بس، بدون شرح طريقة العمل
             self.assertIn(-9, G.ENABLED_CHATS)
             hook.assert_called_with(-9, True)
-            G.on_toggle(-9, False)
+            hook.return_value = ""
+            self.assertEqual(G.on_toggle(-9, True), "")         # كل شي تمام: ولا كلمة زيادة
+            self.assertEqual(G.on_toggle(-9, False), "")
             hook.assert_called_with(-9, False)
         self.assertNotIn(-9, G.ENABLED_CHATS)
 

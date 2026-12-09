@@ -32,14 +32,19 @@ LEAVE_GROUP_COMMANDS = ("نايا غادري", "غادري نايا", "نايا 
 LEAVE_OPEN_COMMANDS = ("فتح نايا غادري",)
 LEAVE_CLOSE_COMMANDS = ("قفل نايا غادري",)
 RESTART_COMMANDS = ("نايا ريستارت", "ريستارت نايا", "نايا رستارت")
+# السوالف اللي تفتحها لحالها + الفعاليات التلقائية (نايا تظل ترد وتسولف)
+ACTIVATION_OFF_COMMANDS = ("تعطيل تنشيط القروب", "ايقاف تنشيط القروب", "إيقاف تنشيط القروب")
+ACTIVATION_ON_COMMANDS = ("تفعيل تنشيط القروب", "تشغيل تنشيط القروب")
 # وين ترد على الكلام اللي لها بالمكالمة (تسمع بالصوت بكل الحالات)
-CALL_REPLY_VOICE_COMMANDS = ("نايا ردي صوت", "نايا ردي بالصوت", "نايا ردي بصوتك")
-CALL_REPLY_CHAT_COMMANDS = ("نايا ردي كتابة", "نايا ردي كتابه", "نايا ردي بالكتابة", "نايا ردي بالكتابه")
+CALL_REPLY_VOICE_COMMANDS = ("نايا ردي صوت", "نايا ردي بالصوت", "نايا ردي بصوتك",
+                             "نايا احكي صوت", "نايا احكي بالصوت", "نايا احكي بصوتك")
+CALL_REPLY_CHAT_COMMANDS = ("نايا ردي كتابة", "نايا ردي كتابه", "نايا ردي بالكتابة", "نايا ردي بالكتابه",
+                            "نايا ردي بالمحادثة", "نايا ردي بالمحادثه", "نايا ردي محادثة")
 CALL_REPLY_CALL_CHAT_COMMANDS = ("نايا ردي كول", "نايا ردي بالكول")
 CALL_REPLY_COMMANDS = (*CALL_REPLY_VOICE_COMMANDS, *CALL_REPLY_CHAT_COMMANDS, *CALL_REPLY_CALL_CHAT_COMMANDS)
 SOCIAL_COMMANDS = (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *PANEL_COMMANDS, *STATUS_COMMANDS, *FORGET_COMMANDS,
                    *SHOW_MEMORY_COMMANDS, *LEAVE_GROUP_COMMANDS, *LEAVE_OPEN_COMMANDS, *LEAVE_CLOSE_COMMANDS,
-                   *RESTART_COMMANDS, *CALL_REPLY_COMMANDS)
+                   *RESTART_COMMANDS, *CALL_REPLY_COMMANDS, *ACTIVATION_OFF_COMMANDS, *ACTIVATION_ON_COMMANDS)
 
 
 def _clean(text: str | None) -> str:
@@ -99,8 +104,7 @@ async def leave_lock_command(message: Message):
     opened = _clean(message.text) in {_clean(c) for c in LEAVE_OPEN_COMMANDS}
     await control.set_leave_open(message.chat.id, opened)
     name = config.name()
-    await message.reply(f"🔓 تم فتح «{name} غادري» للأعضاء — أي عضو يقدر يطلّعها من القروب." if opened else
-                        f"🔒 تم قفل «{name} غادري» — للأساسي وفوق وصاحب القروب بس.")
+    await message.reply(f"🔓 تم فتح {name} غادري" if opened else f"🔒 تم قفل {name} غادري")
 
 
 @router.message(SocialCommand(RESTART_COMMANDS))
@@ -163,6 +167,18 @@ async def call_reply_command(message: Message):
         return
     await voice_call.set_reply_mode(message.chat.id, mode)
     log.info("🎙 طريقة رد نايا بالمكالمة في %s صارت: %s", message.chat.id, voice_call.REPLY_LABELS[mode])
+
+
+@router.message(SocialCommand((*ACTIVATION_OFF_COMMANDS, *ACTIVATION_ON_COMMANDS)))
+async def activation_command(message: Message):
+    """«تعطيل/تفعيل تنشيط القروب»: توقف/ترجع السوالف اللي تفتحها لحالها والفعاليات التلقائية. نايا تظل تسولف."""
+    if not await _allowed(message):
+        return
+    on = _clean(message.text) in {_clean(c) for c in ACTIVATION_ON_COMMANDS}
+    from zina.social import initiative
+
+    await initiative.set_activation(message.chat.id, on)
+    await message.reply("✅ تم تفعيل تنشيط القروب" if on else "⛔ تم تعطيل تنشيط القروب")
 
 
 @router.message(SocialCommand(PANEL_COMMANDS))

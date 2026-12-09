@@ -482,23 +482,13 @@ def on_toggle(chat_id: int, enabled: bool) -> str:
         ENABLED_CHATS.discard(chat_id)
         if ACTIVE:
             _spawn(stop_listening(chat_id))
-        warning = calls.on_guard_toggle(chat_id, False) if calls is not None else ""
-        return "نايا بتوقف مراقبة المكالمة، وتطلع منها لو كانت داخلة عشان المراقبة بس." + (
-            f"\n{warning}" if warning else "")
+        # التأكيد «تم تعطيل…» بس — بدون شرح (طلب المالك)
+        return calls.on_guard_toggle(chat_id, False) if calls is not None else ""
     ENABLED_CHATS.add(chat_id)
-    note = (
-        "🎙 نايا (حسابها هي، مو حساب المساعد) بتدخل أي مكالمة صوتية تنفتح بهذا القروب وفيها أحد يتكلم، "
-        "وتعلن إنها تسمع، وتحوّل الكلام لنص عن طريق Groq. اللي يسب ينكتم بالمكالمة وياخذ عقوبة الحماية "
-        "(كتم ساعة أو طرد حسب إعدادكم). المشرفين وأصحاب الرتب مستثنين.\n"
-        "• نايا لازم تكون مشرفة بصلاحية «إدارة المكالمات» عشان تكتم بالمكالمة (زينا يحاول يعطيها إياها)."
-    )
+    # التأكيد «تم تفعيل…» بس، بدون شرح طريقة العمل (طلب المالك) — إلا لو فيه شي يمنعها تشتغل: تحذير قصير
     if calls is None:
-        note += "\n⚠️ ما راح تشتغل الحين: مكالمات نايا مو متاحة."
-    else:
-        warning = calls.on_guard_toggle(chat_id, True)
-        if warning:
-            note += "\n" + warning
-    return note
+        return "⚠️ ما راح تشتغل الحين: مكالمات نايا مو متاحة."
+    return calls.on_guard_toggle(chat_id, True)
 
 
 async def start() -> bool:

@@ -434,6 +434,9 @@ async def init_competition_db():
     await execute("CREATE TABLE IF NOT EXISTS bot_starters(user_id INTEGER PRIMARY KEY, started_at REAL NOT NULL)")
     await roulette_refs.init_roulette_db()
     await vote_refs.init_vote_refs_db()
+    from zina import contest_join
+
+    await contest_join.init_contest_join_db()
     await execute("""CREATE TABLE IF NOT EXISTS competition_ui_states(
         user_id INTEGER NOT NULL,
         chat_id INTEGER NOT NULL,
@@ -1004,6 +1007,9 @@ async def _start_campaign(query: CallbackQuery, campaign):
         return
     copies = []
     start_message = None
+    from zina import contest_join
+
+    join_markup = await contest_join.join_markup(bot, campaign_id)  # زر «الاشتراك بالمسابقة» تحت الإعلان
     for chat_id in post_chats:
         place = "القناة" if chat_id == campaign["channel_id"] else "المجموعة"
         try:
@@ -1019,11 +1025,22 @@ async def _start_campaign(query: CallbackQuery, campaign):
             await query.answer(f"تعذر النشر في {place}. تأكد إن البوت مشرف وعنده صلاحية النشر.", show_alert=True)
             return
         try:
-            copied = await bot.copy_message(
-                chat_id=chat_id,
-                from_chat_id=campaign["announcement_chat_id"],
-                message_id=campaign["announcement_message_id"],
-            )
+            try:
+                copied = await bot.copy_message(
+                    chat_id=chat_id,
+                    from_chat_id=campaign["announcement_chat_id"],
+                    message_id=campaign["announcement_message_id"],
+                    reply_markup=join_markup,
+                )
+            except TelegramAPIError:
+                if join_markup is None:
+                    raise
+                log.info("Announcement copy with join button failed; retrying without it")
+                copied = await bot.copy_message(
+                    chat_id=chat_id,
+                    from_chat_id=campaign["announcement_chat_id"],
+                    message_id=campaign["announcement_message_id"],
+                )
         except TelegramAPIError:
             log.exception("Unable to copy vote campaign %s announcement", campaign_id)
             await execute("UPDATE vote_campaigns SET status='draft' WHERE id=? AND status='starting'", (campaign_id,))
@@ -1130,6 +1147,11 @@ async def competition_wizard_input(message: Message, competition_input_state):
         return
     state, payload = competition_input_state
     text = (message.text or message.caption or "").strip()
+    if state == "contest_join_name":  # اسم المتسابق اللي اشترك بنفسه
+        from zina import contest_join
+
+        await contest_join.name_input(message, payload)
+        return
     if state.startswith("campaign_"):
         campaign = await _campaign(int(payload.get("campaign_id", 0)))
         if not campaign or not await _authorized(message.bot, campaign, message.from_user.id) or campaign["status"] != "draft":
@@ -1597,6 +1619,16 @@ async def competition_private_start(message: Message):
     await remember_bot_starter(message.from_user.id)
     lines = await count_pending_start_votes(message.bot, message.from_user)
     payload = _start_payload(message.text)
+    from zina import contest_join
+
+    if payload.startswith((contest_join.JOIN_PREFIX, contest_join.ROULETTE_PREFIX)):
+        if payload.startswith(contest_join.JOIN_PREFIX):
+            await contest_join.handle_join_start(message, payload)
+        else:
+            await contest_join.handle_roulette_start(message, payload, is_new)
+        if lines:
+            await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+        return
     if payload.startswith(vote_refs.PREFIX):
         await _contestant_roulette_start(message, payload, is_new)
         if lines:
@@ -1890,6 +1922,12 @@ async def _finish_campaign(bot, campaign_id: int, reason: str):
                 await bot.send_message(target, chunk, reply_markup=markup)
     except TelegramAPIError:
         log.exception("Could not publish final report for campaign %s", campaign_id)
+    try:  # روليتات المتسابقين تنسحب مع نهاية المسابقة
+        from zina import contest_join
+
+        await contest_join.finish_for_campaign(bot, campaign_id)
+    except Exception:
+        log.exception("Could not draw contestant roulettes for campaign %s", campaign_id)
     return True
 
 
