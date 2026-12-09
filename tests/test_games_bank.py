@@ -345,5 +345,74 @@ class XOGameTests(unittest.TestCase):
             db.close()
 
 
+class XOAITests(unittest.IsolatedAsyncioTestCase):
+    def test_ai_wins_blocks_and_never_loses_when_perfect(self):
+        import random
+
+        from zina import games
+        rng = random.Random(1)
+        self.assertEqual(games.xo_ai_move("OO-XX----", "O", rng), 2)   # يكسب
+        self.assertEqual(games.xo_ai_move("XX-O-----", "O", rng), 2)   # يسد
+        with patch.object(games, "XO_AI_MISTAKE", 0):
+            def human_turns(board):  # كل حركات الإنسان الممكنة
+                if games.xo_winner(board) or "-" not in board:
+                    return [board]
+                out = []
+                for i, cell in enumerate(board):
+                    if cell == "-":
+                        after = board[:i] + "X" + board[i + 1:]
+                        if games.xo_winner(after) or "-" not in after:
+                            out.append(after)
+                            continue
+                        j = games.xo_ai_move(after, "O", rng)
+                        out.extend(human_turns(after[:j] + "O" + after[j + 1:]))
+                return out
+            self.assertNotIn("X", {games.xo_winner(b) for b in human_turns("---------")})
+
+    def test_mode_choice_buttons(self):
+        from zina.games import xo_keyboard
+        data = [b.callback_data for row in xo_keyboard(5, "---------", "waiting", None, None).inline_keyboard for b in row]
+        self.assertEqual(data, ["xo:j:5", "xo:ai:5"])
+
+    async def test_ai_game_flow(self):
+        from zina import db, games
+        with tempfile.TemporaryDirectory() as tmp, patch.object(db, "DB_PATH", f"{tmp}/x.db"):
+            await db.init_db()
+            game_id = (await db.execute(
+                "INSERT INTO xo_games(chat_id,message_id,board,status) VALUES(-1,9,'---------','waiting')"
+            )).lastrowid
+
+            def query(data, uid=7):
+                return SimpleNamespace(
+                    data=data, from_user=SimpleNamespace(id=uid), answer=AsyncMock(),
+                    message=SimpleNamespace(chat=SimpleNamespace(id=-1), message_id=9, edit_text=AsyncMock()),
+                )
+            q = query(f"xo:ai:{game_id}")
+            await games.xo_callback(q)
+            row = await db.one("SELECT player_x,player_o,status,turn_user_id FROM xo_games WHERE id=?", (game_id,))
+            self.assertEqual(row, (7, games.XO_AI, "active", 7))
+            self.assertIn("🤖 زينا", q.message.edit_text.await_args.args[0])
+            other = query(f"xo:m:{game_id}:0", uid=8)
+            await games.xo_callback(other)
+            self.assertIn("ليس دورك", other.answer.await_args.args[0])
+            await games.xo_callback(query(f"xo:m:{game_id}:4"))
+            board, turn = await db.one("SELECT board,turn_user_id FROM xo_games WHERE id=?", (game_id,))
+            self.assertEqual(board[4], "X")
+            self.assertEqual(board.count("O"), 1)   # الذكاء رد على طول
+            self.assertEqual(turn, 7)
+
+    async def test_stale_game_is_replaced(self):
+        from zina import db, games
+        with tempfile.TemporaryDirectory() as tmp, patch.object(db, "DB_PATH", f"{tmp}/x.db"):
+            await db.init_db()
+            await db.execute("INSERT INTO xo_games(chat_id,message_id,status,player_x,player_o,turn_user_id,created_at) "
+                             "VALUES(-1,9,'active',7,-1,7,datetime('now','-1 hour'))")
+            message = SimpleNamespace(chat=SimpleNamespace(id=-1, type="supergroup"), reply=AsyncMock(),
+                                      answer=AsyncMock(return_value=SimpleNamespace(message_id=10)))
+            await games.start_xo_game(message)
+            message.reply.assert_not_awaited()
+            self.assertEqual((await db.one("SELECT COUNT(*) FROM xo_games WHERE status='waiting'"))[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

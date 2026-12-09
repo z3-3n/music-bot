@@ -51,8 +51,9 @@ _ai_model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
 CONTEST_START_PATTERN = r"^/start\s+contest_(?:manual|ai)_-?\d+_\d+$|^/start\s+contest_more_\d+$"
 LETTERS = ("أ", "ب", "ج", "د")
 DURATIONS = (0, 5, 10, 15, 20, 30, 45, 60)
-MAX_AI_QUESTIONS = 100
+MAX_AI_QUESTIONS = 250
 AI_BATCH_SIZE = 15
+AI_PARALLEL_BATCHES = 4   # دفعات الذكاء تشتغل مع بعض عشان 250 سؤال تجهز بسرعة
 CATEGORIES = ("دينية", "ثقافية", "رياضيات", "علوم", "تاريخ", "جغرافيا", "ألغاز وذكاء", "رياضة", "تقنية", "معلومات عامة", "منوعات")
 LEVELS = ("سهل", "متوسط", "صعب")
 
@@ -698,6 +699,7 @@ async def contest_callbacks(q: CallbackQuery):
             await execute("UPDATE contest_drafts SET pending_json=?,state='ai_count' WHERE id=?", (json.dumps(pending,ensure_ascii=False),draft_id))
             await q.message.edit_text("كم سؤالاً تريد؟", reply_markup=_kb([
                 [InlineKeyboardButton(text=str(n),callback_data=f"ct:count:{n}:{draft_id}")] for n in (5,10,15,20,30)
+            ] + [[InlineKeyboardButton(text=str(n),callback_data=f"ct:count:{n}:{draft_id}") for n in (50,100,250)]
             ] + [[InlineKeyboardButton(text="✏️ اختيار عدد الأسئلة",callback_data=f"ct:count:custom:{draft_id}")]]))
         elif action == "count" and parts[2] == "custom":
             await execute("UPDATE contest_drafts SET state='ai_count_input' WHERE id=?", (draft_id,))
@@ -988,51 +990,72 @@ async def _generate_ai_questions(message,draft_id,pending):
         await execute("UPDATE contest_drafts SET state='ai_error' WHERE id=?", (draft_id,))
         return
     count=max(1, min(int(pending["count"]), MAX_AI_QUESTIONS))
+
+    async def ask_batch(batch, avoid, part):
+        prompt=("أنشئ أسئلة اختيار من متعدد باللغة العربية بصيغة JSON فقط، مصفوفة عناصرها "
+            "question ونص السؤال، options أربعة نصوص، correct_index رقم من 0 إلى 3. "
+            f"المجال: {pending['category']}، المستوى: {pending['level']}، العدد: {batch}. "
+            "اجعل الأسئلة دقيقة ومتنوعة وغير مكررة، ولا تضع أي نص خارج JSON."
+            + (f" هذه الدفعة رقم {part}: خذ مواضيع فرعية مختلفة عن الدفعات الثانية." if part > 1 else "")
+            + (f" لا تكرر هذه الأسئلة: {avoid}" if avoid else ""))
+        result=await _ai.chat.completions.create(model=_ai_model,messages=[
+            {"role":"system","content":"أنت مولّد أسئلة مسابقات. أخرج JSON صحيحاً فقط، ولا تخمّن إجابات مشكوكاً فيها."},
+            {"role":"user","content":prompt}],temperature=0.35,max_tokens=7000)
+        raw=result.choices[0].message.content or ""
+        raw=re.sub(r"^\s*```(?:json)?|\`\`\`\s*$","",raw.strip(),flags=re.IGNORECASE)
+        data=json.loads(raw)
+        if not isinstance(data, list):
+            raise TypeError("expected list")
+        return data
+
     try:
         clean = []
         seen = set()
         attempts = 0
-        # Large counts are generated in batches so one reply never gets cut off.
+        last_progress = 0
+        # الأعداد الكبيرة تنقسم دفعات (كل رد يظل قصير وما ينقطع)، وكل جولة فيها لين 4 دفعات مع بعض.
         while len(clean) < count and attempts < (count // AI_BATCH_SIZE) + 3:
-            attempts += 1
-            batch = min(AI_BATCH_SIZE, count - len(clean))
+            missing = count - len(clean)
+            sizes = []
+            while missing > 0 and len(sizes) < AI_PARALLEL_BATCHES:
+                sizes.append(min(AI_BATCH_SIZE, missing))
+                missing -= sizes[-1]
+            attempts += len(sizes)
             avoid = "؛ ".join(q for q, _o, _c in clean[-30:])
-            prompt=("أنشئ أسئلة اختيار من متعدد باللغة العربية بصيغة JSON فقط، مصفوفة عناصرها "
-                "question ونص السؤال، options أربعة نصوص، correct_index رقم من 0 إلى 3. "
-                f"المجال: {pending['category']}، المستوى: {pending['level']}، العدد: {batch}. "
-                "اجعل الأسئلة دقيقة ومتنوعة وغير مكررة، ولا تضع أي نص خارج JSON."
-                + (f" لا تكرر هذه الأسئلة: {avoid}" if avoid else ""))
-            result=await _ai.chat.completions.create(model=_ai_model,messages=[
-                {"role":"system","content":"أنت مولّد أسئلة مسابقات. أخرج JSON صحيحاً فقط، ولا تخمّن إجابات مشكوكاً فيها."},
-                {"role":"user","content":prompt}],temperature=0.35,max_tokens=7000)
-            raw=result.choices[0].message.content or ""
-            raw=re.sub(r"^\s*```(?:json)?|\`\`\`\s*$","",raw.strip(),flags=re.IGNORECASE)
-            try:
-                data=json.loads(raw)
-            except ValueError:
-                if clean:
+            results = await asyncio.gather(
+                *(ask_batch(size, avoid, attempts - len(sizes) + i + 1) for i, size in enumerate(sizes)),
+                return_exceptions=True,
+            )
+            if not clean and all(isinstance(r, Exception) for r in results):
+                raise results[0]
+            for data in results:
+                if isinstance(data, Exception):
+                    log.info("AI contest batch failed: %s", data)
                     continue
-                raise
-            if not isinstance(data, list):
-                if clean:
-                    continue
-                raise TypeError("expected list")
-            for item in data:
-                try:
-                    question=str(item["question"]).strip()
-                    options=[str(x).strip() for x in item["options"]]
-                    correct=int(item["correct_index"])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                key=question.casefold()
-                if (question and len(question) <= 500 and len(options) == 4
-                        and all(option and len(option) <= 55 for option in options)
-                        and len({option.casefold() for option in options}) == 4
-                        and 0 <= correct < 4 and key not in seen):
-                    seen.add(key)
-                    clean.append((question, options, correct))
+                for item in data:
+                    try:
+                        question=str(item["question"]).strip()
+                        options=[str(x).strip() for x in item["options"]]
+                        correct=int(item["correct_index"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    key=normalize_question(question) or question.casefold()
+                    if (question and len(question) <= 500 and len(options) == 4
+                            and all(option and len(option) <= 55 for option in options)
+                            and len({option.casefold() for option in options}) == 4
+                            and 0 <= correct < 4 and key not in seen):
+                        seen.add(key)
+                        clean.append((question, options, correct))
+                    if len(clean) >= count:
+                        break
                 if len(clean) >= count:
                     break
+            if count > AI_BATCH_SIZE * AI_PARALLEL_BATCHES and len(clean) < count and len(clean) != last_progress:
+                last_progress = len(clean)
+                try:  # عداد تقدم للأعداد الكبيرة
+                    await message.edit_text(f"⏳ جارٍ إعداد الأسئلة بالذكاء الاصطناعي... {len(clean)}/{count}")
+                except Exception:
+                    pass
         if not clean:
             raise ValueError("empty question set")
         for n,(question,options,correct) in enumerate(clean,1):
