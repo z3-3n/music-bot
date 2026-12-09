@@ -524,11 +524,52 @@ def xo_winner(board: str):
     return None
 
 
+# ── ضد الذكاء: اللاعب ❌ والبوت ⭕ ──
+XO_AI = -1                 # قيمة player_o لما يكون الخصم البوت
+XO_AI_MISTAKE = 0.3        # أحياناً يلعب حركة عادية بدل الأفضل عشان يقدر الإنسان يفوز
+XO_STALE_SECONDS = 15 * 60  # لعبة متروكة أقدم من كذا تنلغى لما أحد يطلب لعبة جديدة
+_xo_rng = random.SystemRandom()
+
+
+def _xo_minimax(board: str, me: str, turn: str) -> int:
+    winner = xo_winner(board)
+    if winner:
+        return 1 if winner == me else -1
+    if "-" not in board:
+        return 0
+    other = "O" if turn == "X" else "X"
+    scores = [
+        _xo_minimax(board[:i] + turn + board[i + 1:], me, other)
+        for i, cell in enumerate(board) if cell == "-"
+    ]
+    return max(scores) if turn == me else min(scores)
+
+
+def xo_ai_move(board: str, me: str = "O", rng=None) -> int:
+    """حركة البوت: يكسب لو يقدر، يسد لو الخصم بيكسب، وإلا الأفضل (مع غلطات أحياناً)."""
+    rng = rng or _xo_rng
+    other = "X" if me == "O" else "O"
+    free = [i for i, cell in enumerate(board) if cell == "-"]
+    for symbol in (me, other):  # فوز مباشر، وبعده سد
+        for i in free:
+            if xo_winner(board[:i] + symbol + board[i + 1:]) == symbol:
+                return i
+    if rng.random() < XO_AI_MISTAKE:
+        return rng.choice(free)
+    scored = [(_xo_minimax(board[:i] + me + board[i + 1:], me, other), i) for i in free]
+    best = max(score for score, _ in scored)
+    return rng.choice([i for score, i in scored if score == best])
+
+
 def xo_keyboard(game_id: int, board: str, status: str, player_x, player_o):
     if status == "waiting":
-        label = "ابدأ اللعبة" if player_x is None else "انضمام كلاعب O"
+        if player_x is None:
+            return InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="👥 ضد عضو من القروب", callback_data=f"xo:j:{game_id}")],
+                [InlineKeyboardButton(text="🤖 ضد الذكاء", callback_data=f"xo:ai:{game_id}")],
+            ])
         return InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text=label, callback_data=f"xo:j:{game_id}")
+            InlineKeyboardButton(text="انضمام كلاعب O", callback_data=f"xo:j:{game_id}")
         ]])
     if status != "active":
         return None
@@ -548,6 +589,8 @@ def xo_keyboard(game_id: int, board: str, status: str, player_x, player_o):
 
 def xo_message_text(game_id: int, board: str, status: str, player_x, player_o, turn_user_id=None):
     def mention(uid, fallback):
+        if uid == XO_AI:
+            return "🤖 زينا"
         return f'<a href="tg://user?id={uid}">{uid}</a>' if uid else fallback
     header = (
         "🎮 <b>لعبة XO — زينا</b>\n"
@@ -555,7 +598,7 @@ def xo_message_text(game_id: int, board: str, status: str, player_x, player_o, t
         f"⭕ اللاعب O: {mention(player_o, 'بانتظار لاعب')}\n"
     )
     if status == "waiting":
-        return header + ("اضغط «ابدأ اللعبة» لتكون اللاعب X." if player_x is None else "بانتظار لاعب ثانٍ للانضمام.")
+        return header + ("اختر: ضد عضو من القروب أو ضد الذكاء." if player_x is None else "بانتظار لاعب ثانٍ للانضمام.")
     winner = xo_winner(board)
     if winner:
         winner_id = player_x if winner == "X" else player_o
@@ -580,6 +623,12 @@ async def start_xo_game(message: Message):
             "WHERE chat_id=? AND status IN ('waiting','active') ORDER BY id DESC LIMIT 1",
             (message.chat.id,),
         )
+        if current and await one(
+            "SELECT 1 FROM xo_games WHERE id=? AND created_at <= datetime('now', ?)",
+            (current[0], f"-{XO_STALE_SECONDS} seconds"),
+        ):
+            await execute("UPDATE xo_games SET status='cancelled' WHERE id=?", (current[0],))  # متروكة
+            current = None
         if current:
             await message.reply("هناك لعبة XO قائمة بالفعل. أكملوا اللعبة الحالية أولاً.")
             return
@@ -622,6 +671,21 @@ async def xo_callback(query):
         _chat_id, _message_id, board, status, player_x, player_o, turn_user_id = row
         uid = query.from_user.id
         action = parts[1]
+        if action == "ai":
+            if status != "waiting" or player_x is not None:
+                await query.answer("اللعبة بدأت بالفعل أو انتهت.", show_alert=True)
+                return
+            player_x, player_o, status, turn_user_id = uid, XO_AI, "active", uid
+            await execute(
+                "UPDATE xo_games SET player_x=?,player_o=?,status=?,turn_user_id=? WHERE id=? AND status='waiting'",
+                (player_x, player_o, status, turn_user_id, game_id),
+            )
+            await query.message.edit_text(
+                xo_message_text(game_id, board, status, player_x, player_o, turn_user_id),
+                reply_markup=xo_keyboard(game_id, board, status, player_x, player_o),
+            )
+            await query.answer("أنت ❌ والذكاء ⭕ — دورك.")
+            return
         if action == "j":
             if status != "waiting":
                 await query.answer("اللعبة بدأت بالفعل أو انتهت.", show_alert=True)
@@ -668,6 +732,15 @@ async def xo_callback(query):
                 turn_user_id = None
             else:
                 turn_user_id = player_o if uid == player_x else player_x
+            if status == "active" and player_o == XO_AI:  # دور الذكاء على طول
+                ai_index = xo_ai_move(board, "O")
+                board = board[:ai_index] + "O" + board[ai_index + 1:]
+                winner = xo_winner(board)
+                if winner or "-" not in board:
+                    status = "finished"
+                    turn_user_id = None
+                else:
+                    turn_user_id = player_x
             await execute(
                 "UPDATE xo_games SET board=?,status=?,turn_user_id=? WHERE id=? AND status='active' AND turn_user_id=?",
                 (board, status, turn_user_id, game_id, uid),
@@ -676,6 +749,9 @@ async def xo_callback(query):
                 xo_message_text(game_id, board, status, player_x, player_o, turn_user_id),
                 reply_markup=xo_keyboard(game_id, board, status, player_x, player_o),
             )
-            await query.answer("فوز!" if winner else "تم تسجيل حركتك.")
+            if winner == "O" and player_o == XO_AI:
+                await query.answer("🤖 فاز الذكاء!")
+            else:
+                await query.answer("فوز!" if winner else "تم تسجيل حركتك.")
             return
         await query.answer()
