@@ -68,6 +68,17 @@ class CallTextTests(unittest.TestCase):
                      "نايا راقبي كلامك", "نايا اصعدي فوق السطح"):
             self.assertEqual(voice_call.command_of(CHAT, text), "", text)
 
+    def test_anzili_leaves_and_silent_command(self):
+        voice_call.SESSIONS[CHAT] = voice_call.Session(chat_id=CHAT, joined_at=0)
+        for text in ("نايا انزلي", "انزلي يا نايا", "نايا انزلي من المكالمة", "نايا إنزلي", "يلا انزلي نايا"):
+            self.assertEqual(voice_call.command_of(CHAT, text), "leave", text)
+        for text in ("نايا راقبي بصمت", "راقبي بصمت", "نايا راقبي المكالمة بصمت", "نايا اصعدي راقبي بصمت",
+                     "نايا اصعدي بهدوء", "نايا راقبي بدون ما تردي"):
+            self.assertEqual(voice_call.command_of(CHAT, text), "silent", text)
+        self.assertEqual(voice_call.command_of(CHAT, "نايا راقبي"), "join")
+        voice_call.SESSIONS.clear()
+        self.assertEqual(voice_call.command_of(CHAT, "نايا انزلي"), "")       # مو بالمكالمة: سوالف عادية
+
     def test_short_leave_only_when_in_call_and_never_bare_ghadri(self):
         voice_call.SESSIONS[CHAT] = voice_call.Session(chat_id=CHAT, joined_at=0)
         self.assertEqual(voice_call.command_of(CHAT, "نايا اطلعي"), "leave")
@@ -85,8 +96,8 @@ class CallTextTests(unittest.TestCase):
         self.assertTrue(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_VOICE_SECONDS - 1))
         self.assertFalse(voice_call.in_conversation(session, MEMBER, 100.0 + voice_call.FOLLOWUP_VOICE_SECONDS + 1))
         self.assertFalse(voice_call.in_conversation(session, OTHER, 101.0))
-        session.talkers = 1                                   # هو الوحيد اللي يتكلم: تسولف معه على طول
-        self.assertTrue(voice_call.in_conversation(session, OTHER, 500.0))
+        session.talkers = 1                                   # حتى لو هو الوحيد اللي يتكلم: مو لها بدون اسمها
+        self.assertFalse(voice_call.in_conversation(session, OTHER, 500.0))
         self.assertFalse(voice_call.in_conversation(session, 0, 500.0))
 
     def test_feed_frame_makes_segments(self):
@@ -507,6 +518,78 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
         reply.assert_not_awaited()                    # كلام وهي تتكلم: ما ترد عليه
         self.assertFalse(session.pending)
 
+    async def test_real_word_list_catches_joined_ya_insult_and_punishes(self):
+        """اللي صار: «ياكلب» (ملزوقة) ما كانت تنمسك — لا كتم ولا تحذير."""
+        self.guard.add(CHAT)
+        reply = AsyncMock(return_value=True)
+        with patch("zina.music.voice_guard.punish", new=AsyncMock()) as punish:
+            got = await self._run_speech([(5, MEMBER, "ياكلب اسكت"), (6, OTHER, "عندي كلب صغير")], reply)
+            await asyncio.sleep(0.05)
+        self.assertEqual(got, [])
+        self.assertEqual([c.args for c in punish.await_args_list], [(CHAT, MEMBER)])   # «عندي كلب» مو سب
+
+    async def test_unknown_swearer_triggers_a_fresh_lookup(self):
+        self.guard.add(CHAT)
+        calls = []
+
+        async def lookup(session, ssrc):
+            calls.append(session.ssrc_refreshed)
+            return _user(MEMBER if len(calls) > 1 else 0)       # أول مرة ما عرفناه، بعد التحديث عرفناه
+        with patch("zina.music.voice_guard.punish", new=AsyncMock()) as punish, \
+                patch.object(voice, "transcribe", new=AsyncMock(return_value="يا حمار")), \
+                patch.object(voice_call, "user_for_ssrc", new=AsyncMock(side_effect=lookup)):
+            await voice_call.join(CHAT)
+            session = voice_call.SESSIONS[CHAT]
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: punish.await_count == 1))
+        punish.assert_awaited_once_with(CHAT, MEMBER)
+        self.assertEqual(calls[-1], float("-inf"))                  # انطلب تحديث قائمة المكالمة
+
+    async def test_single_talker_without_her_name_gets_no_reply(self):
+        """هي ترد بس على اللي يكلمها — حتى لو واحد بس يتكلم بالمكالمة."""
+        reply = AsyncMock(return_value=True)
+        with patch.object(talk, "reply", new=reply), \
+                patch.object(voice, "transcribe", new=AsyncMock(return_value="يا جماعة وين رحتوا")), \
+                patch.object(voice_call, "user_for_ssrc", new=AsyncMock(return_value=_user(MEMBER))):
+            await voice_call.join(CHAT)
+            session = voice_call.SESSIONS[CHAT]
+            session.talkers = 1
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: session.queue.empty()))
+            await asyncio.sleep(0.05)
+        reply.assert_not_awaited()
+
+    async def test_silent_monitoring_listens_but_never_replies(self):
+        self.guard.add(CHAT)
+        reply = AsyncMock(return_value=True)
+        texts = iter(["نايا كيفك", "يا حمار", "نايا اصعدي", "نايا كيفك"])
+        with patch("zina.music.voice_guard.punish", new=AsyncMock()) as punish, \
+                patch.object(voice, "transcribe", new=AsyncMock(side_effect=lambda *a, **k: next(texts))), \
+                patch.object(voice_call, "user_for_ssrc", new=AsyncMock(return_value=_user(MEMBER))), \
+                patch.object(talk, "reply", new=reply):
+            self.assertEqual(await voice_call.go_silent(CHAT, True), "")
+            session = voice_call.SESSIONS[CHAT]
+            self.assertTrue(session.silent)
+            self.assertTrue(any("بصمت" in t for t in self._texts()))
+            for _ in range(2):
+                session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: punish.await_count == 1))
+            await asyncio.sleep(0.05)
+            reply.assert_not_awaited()                               # ساكتة: ما ترد — بس السب ينمسك
+            session.queue.put_nowait((5, b"\x00\x00" * 100))       # «نايا اصعدي» ← ترجع ترد
+            self.assertTrue(await self._until(lambda: not session.silent))
+            self.assertTrue(any("رجعت أرد" in t for t in self._texts()))
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: reply.await_count == 1))
+
+    async def test_anzili_by_voice_leaves(self):
+        with patch.object(voice, "transcribe", new=AsyncMock(return_value="نايا انزلي")), \
+                patch.object(voice_call, "user_for_ssrc", new=AsyncMock(return_value=_user(MEMBER))):
+            await voice_call.join(CHAT)
+            session = voice_call.SESSIONS[CHAT]
+            session.queue.put_nowait((5, b"\x00\x00" * 100))
+            self.assertTrue(await self._until(lambda: CHAT not in voice_call.SESSIONS))
+
     async def test_while_speaking_without_guard_segments_are_skipped(self):
         transcribe = AsyncMock(return_value="نايا كيفك")
         with patch.object(voice, "transcribe", new=transcribe):
@@ -873,6 +956,26 @@ class GuardMovedTests(unittest.IsolatedAsyncioTestCase):
             await G.punish(CHAT, MEMBER)
         mute.assert_not_awaited()
         self.assertTrue(any("ما يتعاقب" in line for line in logs.output))
+        G.LAST_PUNISH.clear()
+
+    async def test_warning_is_sent_even_if_mute_and_chat_punishment_fail(self):
+        """أول سبة: لازم يطلع التحذير بالقروب حتى لو الكتم بالمكالمة أو تقييد الشات ما زبط."""
+        from zina.music import engine as E
+        from zina.music import voice_guard as G
+
+        G.LAST_PUNISH.clear()
+        bot = AsyncMock()
+        bot.get_chat_member.return_value = SimpleNamespace(user=SimpleNamespace(full_name="سالم"))
+        send = AsyncMock()
+        with patch.object(service, "ME_ID", NAYA), patch.object(E, "BOT", bot), patch.object(E, "send", new=send), \
+                patch.object(G, "mute_in_call", new=AsyncMock(side_effect=RuntimeError("no rights"))), \
+                patch("zina.roles.has_bot_role", new=AsyncMock(return_value=False)), \
+                patch("zina.roles.can_manage_group", new=AsyncMock(return_value=False)), \
+                patch("zina.db.one", new=AsyncMock(return_value=None)), \
+                patch("zina.protection.apply_protection_punishment", new=AsyncMock(side_effect=RuntimeError("x"))):
+            await G.punish(CHAT, MEMBER)
+        send.assert_awaited_once()
+        self.assertIn("سبّ في المكالمة", send.await_args.args[1])
         G.LAST_PUNISH.clear()
 
     async def test_video_chat_hooks_reach_naya(self):

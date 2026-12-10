@@ -2,6 +2,7 @@
 
 موجّه لها إذا:
 - الرسالة تبدأ باسمها («نايا ...» أو «يا نايا ...»)، أو
+- اسمها بأي مكان بالرسالة («هلا نايا»، «وش رايك يا نايا؟») — إلا لو الرسالة أمر لزينا (مثل «شغل ...»)، أو
 - فيها منشن لحسابها، أو
 - رد على رسالة من رسائلها — بشرط ما يكون أمر (عشان أوامر الرد مثل «ايدي» و«كتم» تبقى لزينا).
 """
@@ -19,6 +20,12 @@ def _name_pattern():
 
 def starts_with_name(text: str) -> bool:
     return bool(_name_pattern().match((text or "").strip()))
+
+
+def has_name(text: str) -> bool:
+    """اسمها كلمة كاملة بأي مكان (نايا / يانايا / ونايا) — مش جزء من كلمة ثانية."""
+    name = re.escape(config.name())
+    return bool(re.search(rf"(?<!\w)(?:يا|و)?\s*{name}(?!\w)", text or "", re.IGNORECASE))
 
 
 def _mentions_naya(message, text: str) -> bool:
@@ -65,6 +72,8 @@ async def is_addressed(message) -> bool:
             or user.id == service.ME_ID):
         return False
     if starts_with_name(text) or _mentions_naya(message, text):
+        return True
+    if has_name(text) and not _looks_like_command(text) and not await _is_group_alias(chat.id, text):
         return True
     reply = getattr(message, "reply_to_message", None)
     target = getattr(reply, "from_user", None) if reply else None

@@ -350,7 +350,7 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("«نايا وانتي؟»", prompt[-1]["content"])
         service.typing.assert_awaited_with(CHAT)
 
-    async def test_human_delay_reads_then_types_by_reply_length(self):
+    async def test_human_delay_reply_lands_after_4_to_5_seconds(self):
         reply_text = "ي" * 60
         with patch.object(ai, "chat", new=AsyncMock(return_value=reply_text)), \
                 patch.object(talk.random, "uniform", side_effect=lambda a, b: a):
@@ -358,8 +358,8 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
         waits = [c.args[0] for c in talk._sleep.await_args_list]
         self.assertEqual(len(waits), 2)
         self.assertAlmostEqual(waits[0], talk.READ_BASE[0] + 40 * talk.READ_PER_CHAR, places=1)   # قراءة
-        self.assertAlmostEqual(waits[1], min(talk.TYPE_MAX, 60 / talk.TYPE_CHARS_PER_SECOND[0]), delta=1.5)
-        self.assertLessEqual(waits[1], talk.TYPE_MAX)
+        self.assertAlmostEqual(waits[1], talk.REPLY_SECONDS[0], delta=0.1)   # («تكتب...») لين تكمل 4 ثواني
+        self.assertEqual(talk.REPLY_SECONDS, (4.0, 5.0))
         service.typing.assert_awaited()
 
     def test_delay_bounds(self):
@@ -376,7 +376,7 @@ class TalkFlowTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.3)                                  # الذكاء أبطأ من وقت الكتابة المطلوب
             return "رد قصير"
 
-        with patch.object(ai, "chat", new=slow_ai), patch.object(talk, "typing_seconds", return_value=0.2):
+        with patch.object(ai, "chat", new=slow_ai), patch.object(talk, "reply_seconds", return_value=0.2):
             await talk.reply(_msg("نايا هلا"))
         self.assertEqual(len(talk._sleep.await_args_list), 1)        # الذكاء أخذ وقت، فما ننتظر زيادة
 

@@ -51,10 +51,11 @@ _TICKETS = itertools.count(1)
 _sleep = asyncio.sleep          # الاختبارات تبدّله
 
 # ─── التأخير البشري ───
-READ_BASE = (1.0, 2.5)          # ثواني قبل ما «تبدأ تكتب» (أسرع بثانية-ثانيتين من قبل)
-READ_PER_CHAR = 0.02            # قراءة الرسالة الطويلة تاخذ وقت أكثر
-READ_MAX = 5.5
-TYPE_CHARS_PER_SECOND = (6.0, 9.0)
+READ_BASE = (0.6, 1.0)          # ثواني قبل ما «تبدأ تكتب»
+READ_PER_CHAR = 0.005           # قراءة الرسالة الطويلة تاخذ وقت أكثر شوي
+READ_MAX = 1.5
+REPLY_SECONDS = (4.0, 5.0)      # من وصول الرسالة لين ينرسل ردها: 4-5 ثواني («تكتب...» طول الوقت هذا)
+TYPE_CHARS_PER_SECOND = (6.0, 9.0)   # كلامها هي من نفسها (تنشيط القروب/الفعاليات) — مو الردود
 TYPE_MIN, TYPE_MAX = 1.2, 9.0
 TYPING_REFRESH = 4.5            # «يكتب...» في تلجرام تختفي بعد ~5 ثواني
 
@@ -69,6 +70,11 @@ def read_delay(text: str, rng=random) -> float:
 
 def typing_seconds(reply_text: str, rng=random) -> float:
     return max(TYPE_MIN, min(TYPE_MAX, len(reply_text) / rng.uniform(*TYPE_CHARS_PER_SECOND)))
+
+
+def reply_seconds(rng=random) -> float:
+    """كم ثانية من وصول رسالته لين ينرسل ردها (القراءة + الكتابة + وقت الذكاء كله داخلها)."""
+    return rng.uniform(*REPLY_SECONDS)
 
 
 async def _keep_typing(chat_id: int, action: str = "typing") -> None:
@@ -222,6 +228,7 @@ async def reply(message, voice: str = "") -> bool:
     typing_task: asyncio.Task | None = None
     human = human_delay_enabled() and voice != "call"          # بالمكالمة ترد على طول
     busy = False
+    arrived = time.monotonic()
     try:
         group = await settings.get(chat_id)
         now = time.monotonic()
@@ -286,7 +293,7 @@ async def reply(message, voice: str = "") -> bool:
         if not text:
             return False
         if human:
-            left = typing_seconds(text) * rush_factor(chat_id) - (time.monotonic() - started)
+            left = reply_seconds() * rush_factor(chat_id) - (time.monotonic() - arrived)
             if left > 0:
                 await _sleep(left)                                  # «تكمل كتابة»
         if not settings.is_enabled_cached(chat_id):                 # انطفت وهي تكتب

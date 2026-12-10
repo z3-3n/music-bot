@@ -215,11 +215,11 @@ class RouterTests(SocialBase):
 
     async def test_existing_messages_and_commands_still_reach_zeena(self):
         await settings.set_enabled(CHAT, True, OWNER)
-        for text in ("ايدي", "شغل فيروز", "زينا السلام عليكم", "نايات حلوة", "قالت نايا", "تفعيل الترحيب"):
+        for text in ("ايدي", "شغل فيروز", "زينا السلام عليكم", "نايات حلوة", "شغل اغنية نايا", "تفعيل الترحيب"):
             await self.feed(_tg_message(text, MEMBER))
         await self.feed(_tg_message("كتم", OWNER, reply_to=NAYA))     # أمر بالرد على رسالة نايا
         self.assertEqual(self.reached, ["ايدي", "شغل فيروز", "زينا السلام عليكم", "نايات حلوة",
-                                        "قالت نايا", "تفعيل الترحيب", "كتم"])
+                                        "شغل اغنية نايا", "تفعيل الترحيب", "كتم"])
 
     async def test_when_naya_is_disabled_everything_goes_to_zeena(self):
         await self.feed(_tg_message("نايا هلا", MEMBER))

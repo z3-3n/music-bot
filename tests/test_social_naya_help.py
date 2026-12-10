@@ -174,12 +174,40 @@ class CallChatTests(unittest.IsolatedAsyncioTestCase):
     def test_voice_mode_keeps_the_conversation_going(self):
         self.session.talkers = 3
         now = time.monotonic()
-        self.session.convo[MEMBER] = now - 120                # كلمها قبل دقيقتين
-        self.assertTrue(voice_call.in_conversation(self.session, MEMBER, now))      # صوت (الأصل): تكمل
+        self.session.convo[MEMBER] = now - 50                 # ردت عليه قبل 50 ثانية
+        self.assertTrue(voice_call.in_conversation(self.session, MEMBER, now))      # صوت (الأصل): تكمل دقيقة
+        self.session.convo[MEMBER] = now - 120                # قبل دقيقتين: خلاص، لازم يناديها باسمها
+        self.assertFalse(voice_call.in_conversation(self.session, MEMBER, now))
+        self.session.convo[MEMBER] = now - 50
         voice_call.REPLY_MODES[CHAT] = voice_call.REPLY_CHAT
         self.assertFalse(voice_call.in_conversation(self.session, MEMBER, now))     # كتابة: 45ث مثل قبل
         voice_call.REPLY_MODES[CHAT] = voice_call.REPLY_CALL_CHAT
         self.assertFalse(voice_call.in_conversation(self.session, MEMBER, now))
+
+    async def test_call_chat_ignores_talk_not_for_her(self):
+        """دردشة المكالمة: ترد بس على اللي يناديها أو يكمل سالفته معها — مو على كل رسالة."""
+        self.assertFalse(await voice_call.handle_call_chat(CHAT, MEMBER, "هلا شباب وش الاخبار"))
+        self.assertNotIn(MEMBER, self.session.pending)
+        self.assertTrue(await voice_call.handle_call_chat(CHAT, MEMBER, "هلا نايا"))
+        self.session.pending.clear()
+        self.assertTrue(await voice_call.handle_call_chat(CHAT, MEMBER, "وش سويتي اليوم"))   # تكملة معها
+        self.assertFalse(await voice_call.handle_call_chat(CHAT, 77, "ههههه"))              # واحد ثاني
+
+    async def test_call_chat_silent_mode(self):
+        self.session.silent = True
+        self.assertFalse(await voice_call.handle_call_chat(CHAT, MEMBER, "نايا كيفك"))
+        self.assertFalse(self.session.pending)
+        with patch.object(service, "send", new=AsyncMock(return_value=True)) as send:
+            self.assertFalse(await voice_call.handle_call_chat(CHAT, MEMBER, "نايا اصعدي"))
+        self.assertFalse(self.session.silent)
+        self.assertIn("رجعت أرد", send.await_args.args[1])
+
+    async def test_text_silent_command_inside_call(self):
+        message = _msg("نايا راقبي بصمت")
+        with patch.object(service, "send", new=AsyncMock(return_value=True)) as send:
+            self.assertTrue(await voice_call.handle_command(message))
+        self.assertTrue(self.session.silent)
+        self.assertIn("بصمت", send.await_args.args[1])
 
     async def test_typed_call_chat_goes_to_reply_queue(self):
         users = {MEMBER: SimpleNamespace(first_name="سالم", last_name=None, username=None, bot=False)}
