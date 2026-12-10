@@ -1,0 +1,53 @@
+name: tmp-espn-probe
+on:
+  push:
+    branches: [arena/d419eaf3-music-bot]
+    paths: [".github/workflows/tmp-espn-probe.yml"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -q httpx
+      - shell: python
+        run: |
+          import httpx, json, datetime, asyncio
+          d = datetime.date.today().strftime("%Y%m%d")
+          y = (datetime.date.today()-datetime.timedelta(days=1)).strftime("%Y%m%d")
+          def note(s): print("::warning::" + s.replace("\n"," ")[:900])
+          urls = [
+            ("espn-bot-ua", f"https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard?dates={d}", {"User-Agent":"Mozilla/5.0 (ZeenaBot scores)"}),
+            ("espn-nodates", "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard", {}),
+            ("espn-ksa", f"https://site.api.espn.com/apis/site/v2/sports/soccer/ksa.1/scoreboard?dates={y}", {}),
+            ("espn-all", f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates={d}", {}),
+            ("espn-web", f"https://site.web.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard?dates={d}", {}),
+            ("sofascore", f"https://api.sofascore.com/api/v1/sport/football/scheduled-events/{datetime.date.today()}", {"User-Agent":"Mozilla/5.0"}),
+            ("fotmob", f"https://www.fotmob.com/api/data/matches?date={d}", {"User-Agent":"Mozilla/5.0"}),
+            ("thesportsdb", f"https://www.thesportsdb.com/api/v1/json/3/eventsday.php?d={datetime.date.today()}&s=Soccer", {}),
+          ]
+          for name, url, h in urls:
+            try:
+              r = httpx.get(url, headers=h, timeout=15, follow_redirects=True)
+              body = r.text
+              info = ""
+              try:
+                j = r.json()
+                if isinstance(j, dict):
+                  info = "keys=" + ",".join(list(j.keys())[:8])
+                  if "events" in j and isinstance(j["events"], list): info += f" events={len(j['events'])}"
+                  if j.get("events") and isinstance(j["events"], list) and name.startswith("espn"):
+                    e = j["events"][0]; info += " first=" + e.get("name","") + " " + str(e.get("status",{}).get("type",{}).get("state"))
+              except Exception as exc:
+                info = "notjson " + body[:150]
+              note(f"{name}: {r.status_code} {info}")
+            except Exception as exc:
+              note(f"{name}: EXC {exc.__class__.__name__} {exc}")
+          # concurrency test like the bot (22 parallel)
+          async def many():
+            async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=6.0), headers={"User-Agent":"Mozilla/5.0 (ZeenaBot scores)"}) as c:
+              slugs = ["eng.1","esp.1","ita.1","ger.1","fra.1","uefa.champions","ksa.1","afc.champions","fifa.world","fifa.worldq.afc","afc.asian.cup"]
+              jobs = [c.get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/{s}/scoreboard", params={"dates": dd}) for s in slugs for dd in (y, d)]
+              res = await asyncio.gather(*jobs, return_exceptions=True)
+              note("parallel: " + " ".join(str(getattr(r, "status_code", r.__class__.__name__)) for r in res))
+          asyncio.run(many())
