@@ -319,8 +319,9 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         query, bot = self.callback_fixture(whisper_id, user_id=11, chat_id=99, action="read",
                                            chat_type="supergroup", message_id=803)
         await whispers.whisper_callback(query)
-        self.assertIn("همستك أنت", query.answer.await_args.args[0])
+        query.answer.assert_awaited_once_with("📝 همستك:\nsecret", show_alert=True)   # يشوف همسته عشان يتأكد
         bot.send_message.assert_not_awaited()
+        self.assertIsNone((await db.one("SELECT read_at FROM whispers WHERE id=?", (whisper_id,)))[0])
         # المستلم: الصندوق فيه الهمسة، بدون أي رسالة بالخاص
         query, bot = self.callback_fixture(whisper_id, user_id=22, chat_id=99, action="read",
                                            chat_type="supergroup", message_id=803)
@@ -342,6 +343,96 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         await whispers.whisper_callback(query)
         query.answer.assert_awaited_once_with("secret", show_alert=True)
         bot.send_message.assert_not_awaited()
+
+    async def test_sender_gets_a_private_copy_of_his_media_whisper_without_marking_it_read(self):
+        whisper_id = await self.make_whisper(state="sent", content_type="photo")
+        message = SimpleNamespace(text=f"/start whisper_read_{whisper_id}", chat=SimpleNamespace(type="private", id=11),
+                                  from_user=SimpleNamespace(id=11), answer=AsyncMock(),
+                                  bot=SimpleNamespace(send_message=AsyncMock()))
+        with patch.object(whispers, "_send_content", new=AsyncMock()) as send_content, \
+                patch.object(whispers, "_notify_unauthorized", new=AsyncMock()) as unauthorized, \
+                patch.object(whispers, "_expose_whisper_attempt", new=AsyncMock()) as expose:
+            await whispers.whisper_read_private_start(message)
+        send_content.assert_awaited_once()
+        self.assertEqual(send_content.await_args.args[1], 11)
+        unauthorized.assert_not_awaited()
+        expose.assert_not_awaited()
+        self.assertIn("نسختك", message.answer.await_args_list[0].args[0])
+        row = await db.one("SELECT read_at,state FROM whispers WHERE id=?", (whisper_id,))
+        self.assertEqual(row, (None, "sent"))
+
+    async def test_sender_popup_on_media_card_points_to_private_copy(self):
+        whisper_id = await self.make_whisper(state="sent", content_type="photo")
+        whisper = await whispers._get_whisper(whisper_id)
+        self.assertIn("رؤية الهمسة", whispers._sender_popup(whisper))
+        long_id = await self.make_whisper(state="sent", content="ك" * 200)
+        popup = whispers._sender_popup(await whispers._get_whisper(long_id))
+        self.assertEqual(popup, "ك" * 200)
+        self.assertLessEqual(len(popup), whispers.POPUP_MAX)
+
+    async def test_back_button_uses_sender_name_not_username(self):
+        whisper_id = await self.make_whisper(state="sent")
+        await db.execute("UPDATE whispers SET sender_username='ali_x' WHERE id=?", (whisper_id,))
+        whisper = await whispers._get_whisper(whisper_id)
+        self.assertEqual(whispers._whisper_back_button("zeena_bot", whisper).text, "💌 اهمس لـ المرسل")
+        self.assertEqual(whispers._after_read_keyboard(whisper).inline_keyboard[0][0].text, "💌 اهمس لـ المرسل")
+
+    def group_message(self, text, *, user_id=11, reply_to=None):
+        return SimpleNamespace(
+            text=text, chat=SimpleNamespace(id=99, type="supergroup"),
+            from_user=SimpleNamespace(id=user_id, full_name="المدير"),
+            reply_to_message=reply_to, entities=None, caption_entities=None,
+            reply=AsyncMock(), answer=AsyncMock(), bot=SimpleNamespace(),
+        )
+
+    async def test_rate_limit_can_be_raised_by_managers_and_members_exempted(self):
+        whispers._whisper_rate.clear()
+        for _ in range(3):
+            self.assertTrue(await whispers._rate_allowed(99, 44))
+        self.assertFalse(await whispers._rate_allowed(99, 44))
+        self.assertIn("3 همسات", await whispers._rate_text(99))
+        # عضو عادي ما يقدر يغير الحد
+        with patch.object(whispers, "power", new=AsyncMock(return_value=0)):
+            message = self.group_message("حد الهمسات 10")
+            await whispers.whisper_rate_command(message)
+        self.assertEqual(await whispers._rate_limit(99), 3)
+        with patch.object(whispers, "power", new=AsyncMock(return_value=whispers.ROLE_POWER["مدير"])):
+            message = self.group_message("حد الهمسات ١٠")
+            await whispers.whisper_rate_command(message)
+            message.reply.assert_awaited_once_with("✅ تم تعديل حد الهمسات إلى 10 في الدقيقة")
+            bad = self.group_message("حد الهمسات 500")
+            await whispers.whisper_rate_command(bad)
+            self.assertIn("⚠️", bad.reply.await_args.args[0])
+            show = self.group_message("حد الهمسات")
+            await whispers.whisper_rate_command(show)
+            self.assertIn("10", show.reply.await_args.args[0])
+        self.assertEqual(await whispers._rate_limit(99), 10)
+        self.assertTrue(await whispers._rate_allowed(99, 44))
+        self.assertIn("10 همسات", await whispers._rate_text(99))
+        # استثناء عضو بالرد: ما يوقفه الحد أبداً
+        target = SimpleNamespace(from_user=SimpleNamespace(id=55, full_name="سارة"))
+        with patch.object(whispers, "power", new=AsyncMock(return_value=whispers.ROLE_POWER["مدير"])):
+            message = self.group_message("استثناء همسات", reply_to=target)
+            await whispers.whisper_exempt_command(message)
+            message.reply.assert_awaited_once_with("✅ تم استثناء سارة من حد الهمسات")
+            listing = self.group_message("المستثنين من الهمسات")
+            await whispers.whisper_exempt_list(listing)
+            self.assertIn("سارة", listing.reply.await_args.args[0])
+        for _ in range(30):
+            self.assertTrue(await whispers._rate_allowed(99, 55))
+        with patch.object(whispers, "power", new=AsyncMock(return_value=whispers.ROLE_POWER["مدير"])):
+            message = self.group_message("الغاء استثناء همسات", reply_to=target)
+            await whispers.whisper_exempt_command(message)
+            message.reply.assert_awaited_once_with("⛔ تم إلغاء استثناء سارة من حد الهمسات")
+        self.assertFalse(await whispers._rate_exempt(99, 55))
+
+    def test_rate_and_exempt_commands_match_their_texts_only(self):
+        self.assertTrue(whispers._RATE_CMD.match("حد الهمسات 5"))
+        self.assertTrue(whispers._RATE_CMD.match(".حد الهمسات"))
+        self.assertFalse(whispers._RATE_CMD.match("حد الهمسات كثير جدا"))
+        self.assertFalse(whispers._EXEMPT_CMD.match("استثناء"))
+        self.assertTrue(whispers._EXEMPT_CMD.match("استثناء همسات @sara"))
+        self.assertTrue(whispers._EXEMPT_CMD.match("الغاء استثناء همسات").group(1))
 
     async def test_locked_text_whisper_popup_stays_closed(self):
         whisper_id = await self.make_whisper(state="sent")

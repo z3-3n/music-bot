@@ -155,6 +155,20 @@ CREATE TABLE IF NOT EXISTS whisper_input_sessions(
  whisper_id INTEGER NOT NULL,
  created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS whisper_rate_settings(
+ chat_id INTEGER PRIMARY KEY,
+ per_minute INTEGER NOT NULL,
+ updated_by INTEGER,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS whisper_rate_exempt(
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ user_name TEXT,
+ added_by INTEGER,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,user_id)
+);
 CREATE TABLE IF NOT EXISTS giveaways(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id INTEGER NOT NULL,
