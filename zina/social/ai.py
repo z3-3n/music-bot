@@ -33,7 +33,7 @@ DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b"
 DEFAULT_ORDER = "gemini,openrouter,groq"
 DEFAULT_DAILY_LIMIT = 400
 NO_REASONING: set[str] = set()                 # نماذج Gemini رفضت reasoning_effort (نرسل لها بدونه)
-CALL_HEDGE_AFTER = 3.0                         # بالمكالمة: Gemini ما رد خلال كذا ← نبدأ الاحتياطي معه وناخذ الأسرع
+CALL_HEDGE_AFTER = 2.0                         # بالمكالمة: Gemini ما رد خلال كذا ← نبدأ الاحتياطي معه وناخذ الأسرع
 _SKIP_GEMINI: contextvars.ContextVar[bool] = contextvars.ContextVar("naya_skip_gemini", default=False)
 
 

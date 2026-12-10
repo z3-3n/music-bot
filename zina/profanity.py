@@ -27,7 +27,8 @@ _AR_DIACRITICS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u06
 _INVISIBLE = re.compile(r"[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]")
 _AR_MAP = str.maketrans({
     "أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": "ه", "ى": "ي", "ؤ": "و", "ئ": "ي",
-    "گ": "ك", "ک": "ك", "ی": "ي",
+    "گ": "ك", "ک": "ك", "ڪ": "ك", "ی": "ي", "ې": "ي", "ۈ": "و", "ۇ": "و", "ۆ": "و", "ۉ": "و", "ۋ": "و",
+    "ھ": "ه", "ہ": "ه", "ە": "ه",
 })
 # بادئات/لواحق مختارة بعناية عشان ما نمسك كلمات عادية (مثل: بكس، زبون)
 _PREFIX = r"(?:وال|ال|يا|و)?"
@@ -61,12 +62,12 @@ def collapse_spaced_letters(norm: str) -> str:
 
 
 def _word_pattern(word: str) -> str:
-    """كل حرف ممكن يتكرر (كلللب = كلب)، وبين كلمات العبارة أي مسافة."""
+    """كل حرف ممكن يتكرر (كلللب = كلب)، وبين كلمات العبارة مسافة أو لا («يا كلب» = «ياكلب»)."""
     pieces = []
     for token in word.split():
         groups = re.findall(r"((.)\2*)", token)
         pieces.append("".join(f"{re.escape(ch)}{{{len(run)},}}" for run, ch in groups))
-    return r"\s+".join(pieces)
+    return r"\s*".join(pieces)
 
 
 class WordFilter:

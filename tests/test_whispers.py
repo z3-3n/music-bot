@@ -286,11 +286,99 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("المستلم", args[1])
         self.assertIn("المرسل", args[1])
         self.assertNotIn("secret", args[1])
-        button = kwargs["reply_markup"].inline_keyboard[0][0]
+        rows = kwargs["reply_markup"].inline_keyboard
+        button = rows[0][0]
         self.assertEqual(button.text, "👁️ رؤية الهمسة")
-        self.assertEqual(
-            button.url, f"https://t.me/zeena_bot?start=whisper_read_{whisper_id}"
-        )
+        self.assertEqual(button.callback_data, f"wh:read:{whisper_id}")      # النصية: تنقرا بالقروب نفسه
+        self.assertIsNone(button.url)
+        self.assertEqual(rows[1][0].text, "💌 اهمس لـ المرسل")
+        self.assertEqual(rows[1][0].url, f"https://t.me/zeena_bot?start=whisper_to_{whisper_id}")
+
+    async def test_media_and_long_text_cards_still_open_in_private(self):
+        for kind, content in (("photo", ""), ("text", "ك" * 201)):
+            whisper_id = await self.make_whisper(state="sent", content_type=kind, content=content)
+            whisper = await whispers._get_whisper(whisper_id)
+            bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=707)))
+            await whispers._send_group_whisper_card(bot, whisper, "zeena_bot")
+            rows = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard
+            self.assertEqual(rows[0][0].url, f"https://t.me/zeena_bot?start=whisper_read_{whisper_id}", kind)
+            self.assertIn("whisper_to_", rows[1][0].url)
+
+    async def test_text_whisper_opens_in_group_popup_for_recipient_only(self):
+        whisper_id = await self.make_whisper(state="sent")
+        await db.execute("UPDATE whispers SET group_notification_message_id=803,sent_at=1 WHERE id=?", (whisper_id,))
+        get_me = AsyncMock(return_value=SimpleNamespace(username="zeena_bot"))
+        # شخص ثاني: «لا تخصك» وينكشف — وما يشوف شي
+        query, bot = self.callback_fixture(whisper_id, user_id=33, chat_id=99, action="read",
+                                           chat_type="supergroup", message_id=803)
+        bot.get_me = get_me
+        await whispers.whisper_callback(query)
+        query.answer.assert_awaited_once_with("الهمسة لا تخصك.", show_alert=True)
+        self.assertTrue(any("وانكشف" in str(c.args) for c in bot.send_message.await_args_list))
+        # المرسل نفسه: ما ينكشف
+        query, bot = self.callback_fixture(whisper_id, user_id=11, chat_id=99, action="read",
+                                           chat_type="supergroup", message_id=803)
+        await whispers.whisper_callback(query)
+        self.assertIn("همستك أنت", query.answer.await_args.args[0])
+        bot.send_message.assert_not_awaited()
+        # المستلم: الصندوق فيه الهمسة، بدون أي رسالة بالخاص
+        query, bot = self.callback_fixture(whisper_id, user_id=22, chat_id=99, action="read",
+                                           chat_type="supergroup", message_id=803)
+        bot.get_me = get_me
+        with patch.object(whispers, "_send_content", new=AsyncMock()) as send_content:
+            await whispers.whisper_callback(query)
+        query.answer.assert_awaited_once_with("secret", show_alert=True)
+        send_content.assert_not_awaited()
+        self.assertIsNotNone((await db.one("SELECT read_at FROM whispers WHERE id=?", (whisper_id,)))[0])
+        edit = bot.edit_message_text.await_args.kwargs
+        self.assertEqual(edit["text"], "✅ تمت قراءة الهمسة الخاصة.")
+        rows = edit["reply_markup"].inline_keyboard
+        self.assertEqual(rows[0][0].callback_data, f"wh:read:{whisper_id}")    # يقدر يفتحها مرة ثانية
+        self.assertIn("whisper_to_", rows[1][0].url)
+        self.assertEqual(bot.send_message.await_args.args[0], 11)               # المرسل عرف إنها انقرت
+        # يفتحها مرة ثانية: نفس الصندوق، بدون تنبيه ثاني للمرسل
+        query, bot = self.callback_fixture(whisper_id, user_id=22, chat_id=99, action="read",
+                                           chat_type="supergroup", message_id=803)
+        await whispers.whisper_callback(query)
+        query.answer.assert_awaited_once_with("secret", show_alert=True)
+        bot.send_message.assert_not_awaited()
+
+    async def test_locked_text_whisper_popup_stays_closed(self):
+        whisper_id = await self.make_whisper(state="sent")
+        await db.execute("UPDATE whispers SET group_notification_message_id=803,sent_at=1,locked=1 WHERE id=?",
+                         (whisper_id,))
+        query, _bot = self.callback_fixture(whisper_id, user_id=22, chat_id=99, action="read",
+                                            chat_type="supergroup", message_id=803)
+        await whispers.whisper_callback(query)
+        query.answer.assert_awaited_once_with(whispers.LOCKED_TEXT, show_alert=True)
+
+    async def test_whisper_back_button_starts_a_whisper_to_the_sender(self):
+        whisper_id = await self.make_whisper(state="sent")
+        message = SimpleNamespace(text=f"/start whisper_to_{whisper_id}", chat=SimpleNamespace(type="private", id=22),
+                                  from_user=SimpleNamespace(id=22, full_name="المستلم", username=None),
+                                  answer=AsyncMock())
+        with patch.object(whispers, "_whispers_enabled", new=AsyncMock(return_value=True)):
+            await whispers.whisper_back_start(message)
+        row = await db.one("SELECT sender_id,recipient_id,group_id,state FROM whispers ORDER BY id DESC LIMIT 1")
+        self.assertEqual(row, (22, 11, 99, "choosing_type"))
+        text = message.answer.await_args.args[0]
+        self.assertIn("تم تحديد الهمسة لـ", text)
+        self.assertIn("المرسل", text)
+        self.assertIn("wh:type:", message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data)
+        own = SimpleNamespace(text=f"/start whisper_to_{whisper_id}", chat=SimpleNamespace(type="private", id=11),
+                              from_user=SimpleNamespace(id=11, full_name="المرسل", username=None), answer=AsyncMock())
+        await whispers.whisper_back_start(own)
+        self.assertIn("لنفسك", own.answer.await_args.args[0])
+
+    async def test_type_prompt_does_not_scare_the_sender(self):
+        target = SimpleNamespace(id=22, full_name="سارة", username=None)
+        message = SimpleNamespace(chat=SimpleNamespace(id=99, title="اختبار"),
+                                  from_user=SimpleNamespace(id=11, full_name="علي", username=None),
+                                  answer=AsyncMock())
+        await whispers._create_whisper(message, target)
+        text = message.answer.await_args.args[0]
+        self.assertEqual(text, '💌 تم تحديد الهمسة لـ <a href="tg://user?id=22">سارة</a>')
+        self.assertNotIn("لن يظهر", text)
 
     async def test_delivery_is_owner_claimed_and_persists_private_and_group_notices(self):
         whisper_id = await self.make_whisper()
@@ -330,8 +418,8 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.send_message.await_args.args[0], 11)
         query.answer.assert_awaited_once()
 
-    async def test_group_card_only_delivers_content_to_recipient_private_chat(self):
-        whisper_id = await self.make_whisper(state="sent")
+    async def test_media_group_card_only_delivers_content_to_recipient_private_chat(self):
+        whisper_id = await self.make_whisper(state="sent", content_type="photo")
         await db.execute(
             "UPDATE whispers SET notification_message_id=701,group_notification_message_id=803,sent_at=1 "
             "WHERE id=?", (whisper_id,),
@@ -347,7 +435,7 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
             await whispers.whisper_callback(query)
         send_content.assert_awaited_once()
         self.assertEqual(send_content.await_args.args[1], 22)
-        self.assertEqual(send_content.await_args.args[3], "secret")
+        self.assertEqual(send_content.await_args.args[4], "file-id")
         query.message.edit_text.assert_awaited_once_with(
             "✅ تمت قراءة الهمسة الخاصة.", reply_markup=None
         )

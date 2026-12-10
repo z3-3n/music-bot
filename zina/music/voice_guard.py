@@ -284,13 +284,21 @@ async def punish(chat_id: int, user_id: int, where: str = "voice", deleted: bool
         log.info("🎙 %s سب (%s) بس ما يتعاقب: مشرف أو عنده رتبة بالبوت", user_id, where)
         return
     LAST_PUNISH[key] = now
-    muted = await mute_in_call(chat_id, user_id)
+    log.info("🎙 عقوبة سب (%s) في %s على %s", where, chat_id, user_id)
+    try:
+        muted = await mute_in_call(chat_id, user_id)
+    except Exception:  # noqa: BLE001 — الكتم ما زبط: التحذير والعقوبة بالشات يمشون
+        log.exception("🎙 كتم المكالمة فشل")
+        muted = False
     try:
         row = await one("SELECT punishment FROM protection_prefs WHERE chat_id=?", (chat_id,))
     except Exception:  # noqa: BLE001
         row = None
     kind = row[0] if row else "restrict"
-    await apply_protection_punishment(bot, chat_id, user_id)
+    try:
+        await apply_protection_punishment(bot, chat_id, user_id)
+    except Exception:  # noqa: BLE001 — حتى لو زينا ما يقدر يكتم بالشات، التحذير ينرسل
+        log.exception("🎙 عقوبة الشات فشلت (زينا يحتاج صلاحية حظر/تقييد)")
     name = str(user_id)
     try:
         member = await bot.get_chat_member(chat_id, user_id)

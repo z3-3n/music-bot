@@ -295,7 +295,7 @@ async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
 
 
 CALL_TIMEOUT = 8.0                         # بالمكالمة: أي مزود يتأخر أكثر من كذا ننتقل للي بعده
-CALL_HEDGE_AFTER = 2.0                     # بالمكالمة: الأول ما رد خلال كذا ← نبدأ الثاني معه وناخذ اللي يخلص أول
+CALL_HEDGE_AFTER = 1.5                     # بالمكالمة: الأول ما رد خلال كذا ← نبدأ الثاني معه وناخذ اللي يخلص أول
 _CLIENTS: dict = {}
 
 
