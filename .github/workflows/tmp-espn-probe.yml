@@ -1,0 +1,36 @@
+name: tmp-espn-probe
+on:
+  push:
+    branches: [arena/d419eaf3-music-bot]
+    paths: [".github/workflows/tmp-espn-probe.yml"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -q httpx
+      - shell: python
+        run: |
+          import httpx, json, datetime, os
+          os.makedirs("out", exist_ok=True)
+          h = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "Accept": "application/json"}
+          c = httpx.Client(headers=h, timeout=20)
+          picked = []
+          for back in range(0, 12):
+            d = (datetime.date.today() - datetime.timedelta(days=back)).strftime("%Y%m%d")
+            for slug in ("eng.1", "esp.1", "ksa.1", "uefa.champions", "ita.1"):
+              r = c.get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard", params={"dates": d})
+              if r.status_code != 200: continue
+              for e in r.json().get("events", []):
+                st = e["status"]["type"]["state"]
+                if st in ("in", "post") and len(picked) < 4 and not any(p[2] == st and p[2] == "post" and len([q for q in picked if q[2]=="post"])>=3 for p in picked):
+                  picked.append((slug, e["id"], st))
+            if len(picked) >= 4: break
+          print(picked)
+          for slug, eid, st in picked:
+            r = c.get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/summary", params={"event": eid})
+            open(f"out/{slug}_{eid}_{st}.json", "w").write(r.text)
+            print(slug, eid, st, r.status_code, len(r.text))
+      - uses: actions/upload-artifact@v4
+        with: {name: espn, path: out}
