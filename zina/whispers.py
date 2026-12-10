@@ -154,13 +154,35 @@ def _recipient_keyboard(whisper):
     ]])
 
 
-def _group_recipient_keyboard(bot_username: str, whisper_id: int):
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(
+# صندوق التنبيه بتلجرام (show_alert) يشيل 200 حرف بالكثير
+POPUP_MAX = 200
+
+
+def _reads_in_group(whisper) -> bool:
+    """الهمسة النصية (لين 200 حرف) تنقرا بالقروب نفسه بصندوق ما يشوفه إلا المستلم. الوسائط والأطول ← الخاص."""
+    text = (whisper.get("text_content") if hasattr(whisper, "get") else whisper["text_content"]) or ""
+    return whisper["content_type"] == "text" and 0 < len(text) <= POPUP_MAX
+
+
+def _whisper_back_button(bot_username: str, whisper):
+    """«💌 اهمس لـ المرسل»: يودّي لخاص البوت ويبدأ همسة جديدة للمرسل."""
+    username = whisper["sender_username"]
+    label = f"💌 اهمس لـ @{username}" if username else f"💌 اهمس لـ {whisper['sender_name']}"
+    return InlineKeyboardButton(text=label[:64], url=f"https://t.me/{bot_username}?start=whisper_to_{whisper['id']}")
+
+
+def _group_recipient_keyboard(bot_username: str, whisper_id: int, whisper=None, *, read=False):
+    rows = []
+    if whisper is not None and _reads_in_group(whisper):
+        rows.append([InlineKeyboardButton(text="👁️ رؤية الهمسة", callback_data=f"wh:read:{whisper_id}")])
+    elif not read:
+        rows.append([InlineKeyboardButton(
             text="👁️ رؤية الهمسة",
             url=f"https://t.me/{bot_username}?start=whisper_read_{whisper_id}",
-        )
-    ]])
+        )])
+    if whisper is not None and bot_username:
+        rows.append([_whisper_back_button(bot_username, whisper)])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 def _after_read_keyboard(whisper):
@@ -449,7 +471,7 @@ async def _refresh_group_card(bot, whisper) -> None:
         await bot.edit_message_text(
             chat_id=whisper["group_id"], message_id=whisper["group_notification_message_id"],
             text=_group_card_body(whisper),
-            reply_markup=_group_recipient_keyboard(username, whisper["id"]) if username else None,
+            reply_markup=_group_recipient_keyboard(username, whisper["id"], whisper) if username else None,
         )
     except TelegramAPIError:
         logger.info("Could not refresh group whisper card %s", whisper["id"])
@@ -617,9 +639,13 @@ async def _create_whisper(message: Message, target, payload: str = ""):
         return
     keyboard = _type_keyboard(whisper_id)
     await message.answer(
-        "💌 اختر نوع الهمسة. محتواها لن يظهر في المجموعة؛ أرسلها بعد الاختيار.",
+        f"💌 تم تحديد الهمسة لـ {_user_link(target.id, target.full_name)}",
         reply_markup=keyboard,
     )
+
+
+def _user_link(user_id: int, name: str | None) -> str:
+    return f'<a href="tg://user?id={user_id}">{html.escape(name or "عضو")}</a>'
 
 
 @router.message(F.text.regexp(re.compile(r"^\.?((?:همس|همسة|همسه|اهمس|ه))(?:\s|$)")))
@@ -903,7 +929,7 @@ async def _send_group_whisper_card(bot, whisper, bot_username: str):
     body = _group_card_body(whisper)
     return await bot.send_message(
         whisper["group_id"], body,
-        reply_markup=_group_recipient_keyboard(bot_username, whisper["id"]),
+        reply_markup=_group_recipient_keyboard(bot_username, whisper["id"], whisper),
     )
 
 
@@ -1039,14 +1065,19 @@ async def _reveal_whisper_content(bot, whisper_id: int, recipient_id: int):
 
 
 async def _mark_group_card_read(bot, whisper) -> None:
+    """البطاقة بالقروب بعد القراءة: «تمت القراءة» + (رؤية الهمسة للمستلم لو نصية) + «اهمس لـ المرسل»."""
     if not whisper or not whisper["group_notification_message_id"]:
         return
+    try:
+        username = (await bot.get_me()).username
+    except (TelegramAPIError, AttributeError, TypeError):
+        username = None
     try:
         await bot.edit_message_text(
             chat_id=whisper["group_id"],
             message_id=whisper["group_notification_message_id"],
             text="✅ تمت قراءة الهمسة الخاصة.",
-            reply_markup=None,
+            reply_markup=_group_recipient_keyboard(username, whisper["id"], whisper, read=True) if username else None,
         )
     except TelegramAPIError:
         logger.info("Could not update group whisper card %s", whisper["id"])
@@ -1103,6 +1134,69 @@ async def whisper_read_private_start(message: Message):
                 logger.info("Could not update private notice for whisper %s", whisper_id)
         await _notify_whisper_read(message.bot, whisper)
         await message.answer("👁️ عُرضت الهمسة في هذه المحادثة الخاصة فقط.")
+
+
+async def _read_in_group(query: CallbackQuery, whisper) -> None:
+    """الهمسة النصية تنفتح بالقروب نفسه بصندوق ما يشوفه إلا المستلم (ويقدر يفتحه مرة ثانية)."""
+    whisper_id = whisper["id"]
+    if whisper["state"] != "sent":
+        await query.answer("الهمسة غير متاحة حالياً.", show_alert=True)
+        return
+    if whisper.get("locked") and not whisper["read_at"]:
+        await query.answer(LOCKED_TEXT, show_alert=True)
+        return
+    first = False
+    if not whisper["read_at"]:
+        claim = await execute(
+            "UPDATE whispers SET read_at=? WHERE id=? AND recipient_id=? AND state='sent' "
+            "AND read_at IS NULL AND COALESCE(locked,0)=0",
+            (time.time(), whisper_id, query.from_user.id),
+        )
+        first = claim.rowcount == 1
+    await query.answer(whisper["text_content"][:POPUP_MAX], show_alert=True)
+    if first:
+        updated = await _get_whisper(whisper_id) or whisper
+        await _mark_group_card_read(query.bot, updated)
+        await _notify_whisper_read(query.bot, updated)
+
+
+@router.message(
+    CommandStart(deep_link=True),
+    F.text.regexp(re.compile(r"^/start(?:@[A-Za-z0-9_]+)?\s+whisper_to_\d+$", re.IGNORECASE)),
+)
+async def whisper_back_start(message: Message):
+    """زر «💌 اهمس لـ المرسل» من بطاقة الهمسة بالقروب ← همسة جديدة للمرسل (يختار نوعها هنا بالخاص)."""
+    if message.chat.type != "private" or not message.from_user:
+        return
+    match = re.search(r"\bwhisper_to_(\d+)\s*$", message.text or "", re.IGNORECASE)
+    if not match:
+        return
+    original = await _get_whisper(int(match.group(1)))
+    if not original:
+        await message.answer("الهمسة هذي ما عادت موجودة. اهمس من القروب من جديد.")
+        return
+    if original["sender_id"] == message.from_user.id:
+        await message.answer("ما تقدر تهمس لنفسك 🙂")
+        return
+    if not await _whispers_enabled(original["group_id"]):
+        await message.answer("الهمسات معطلة في هذه المجموعة حالياً.")
+        return
+    if not await _rate_allowed(original["group_id"], message.from_user.id):
+        await message.answer("وصلت إلى الحد المؤقت: 3 همسات في الدقيقة.")
+        return
+    cur = await execute(
+        "INSERT INTO whispers(group_id,group_name,sender_id,recipient_id,sender_name,sender_username,"
+        "recipient_name,recipient_username,state) VALUES(?,?,?,?,?,?,?,?,'choosing_type')",
+        (
+            original["group_id"], original["group_name"], message.from_user.id, original["sender_id"],
+            message.from_user.full_name, message.from_user.username,
+            original["sender_name"], original["sender_username"],
+        ),
+    )
+    await message.answer(
+        f"💌 تم تحديد الهمسة لـ {_user_link(original['sender_id'], original['sender_name'])}\nاختر نوعها:",
+        reply_markup=_type_keyboard(cur.lastrowid),
+    )
 
 
 class PendingWhisperStartFilter(BaseFilter):
@@ -1445,12 +1539,19 @@ async def whisper_callback(query: CallbackQuery):
             and query.message.chat.id == whisper["group_id"]
             and query.message.message_id == whisper["group_notification_message_id"]
         )
+        if on_group_card and query.from_user.id == whisper["sender_id"]:
+            await query.answer(f"هذي همستك أنت 🙂 ما يفتحها إلا {whisper['recipient_name']}"[:POPUP_MAX],
+                               show_alert=True)
+            return
         if not is_recipient or not (in_recipient_private or on_group_card):
             await query.answer("الهمسة لا تخصك.", show_alert=True)
             if query.from_user.id != whisper["recipient_id"]:
                 await _notify_unauthorized(query.bot, whisper)
                 if on_group_card:
                     await _expose_whisper_attempt(query.bot, whisper, query.from_user)
+            return
+        if on_group_card and _reads_in_group(whisper):
+            await _read_in_group(query, whisper)
             return
         status, updated_whisper, _content = await _reveal_whisper_content(
             query.bot, whisper_id, query.from_user.id
