@@ -846,28 +846,30 @@ async def _public_read(query: CallbackQuery, whisper, limit) -> None:
     if whisper.get("locked"):
         await query.answer(LOCKED_TEXT, show_alert=True)
         return
-    if not await _claim_public_view(whisper, query.from_user.id, limit):
+    claim = await _claim_public_view(whisper, query.from_user.id, limit)
+    if not claim:
         await query.answer("👀 اكتمل عدد اللي يشوفون الهمسة.", show_alert=True)
         return
     if _reads_in_group(whisper):
         await query.answer(_next_page(whisper, query.from_user.id), show_alert=True)
     else:
         await query.answer("افتحها من زر «👁️ رؤية الهمسة».", show_alert=True)
-    if limit:
+    if claim == "new":
         await _refresh_group_card(query.bot, await _get_whisper(whisper["id"]) or whisper)
 
 
-async def _claim_public_view(whisper, user_id: int, limit) -> bool:
+async def _claim_public_view(whisper, user_id: int, limit) -> str:
+    """"" = اكتمل العدد، "old" = مسموح (شافها قبل/المرسل/للجميع)، "new" = انحسب الحين."""
     if user_id == whisper["sender_id"] or not limit:
-        return True
+        return "old"
     if await one("SELECT 1 FROM whisper_public_views WHERE whisper_id=? AND user_id=?", (whisper["id"], user_id)):
-        return True
+        return "old"
     claim = await execute(
         "INSERT OR IGNORE INTO whisper_public_views(whisper_id,user_id,created_at) "
         "SELECT ?,?,? WHERE (SELECT COUNT(*) FROM whisper_public_views WHERE whisper_id=?) < ?",
         (whisper["id"], user_id, time.time(), whisper["id"], int(limit)),
     )
-    return claim.rowcount == 1
+    return "new" if claim.rowcount == 1 else ""
 
 
 @router.message(F.text.regexp(re.compile(r"^\.?((?:همس|همسة|همسه|اهمس|ه))(?:\s|$)")))
@@ -1527,7 +1529,8 @@ async def _public_private_read(message: Message, whisper, limit) -> None:
     if whisper.get("locked"):
         await message.answer(LOCKED_TEXT)
         return
-    if not await _claim_public_view(whisper, message.from_user.id, limit):
+    claim = await _claim_public_view(whisper, message.from_user.id, limit)
+    if not claim:
         await message.answer("👀 اكتمل عدد اللي يشوفون الهمسة.")
         return
     try:
@@ -1538,7 +1541,7 @@ async def _public_private_read(message: Message, whisper, limit) -> None:
     except (TelegramAPIError, ValueError):
         await message.answer("تعذر عرض محتوى الهمسة. حاول مرة أخرى.")
         return
-    if limit:
+    if claim == "new":
         await _refresh_group_card(message.bot, whisper)
 
 
