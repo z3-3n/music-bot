@@ -65,7 +65,8 @@ SUPPRESS_SECONDS = 3 * 3600        # الأساسي طلّعها: ما ترجع 
 OP_TIMEOUT = 15.0                  # أي أمر للمكالمة ما ياخذ أكثر من كذا
 REPLY_TIMEOUT = 120.0              # رد واحد كامل (ذكاء + صوت + كلام)
 MERGE_WAIT = 0.15                  # ننتظر لحظة قبل الرد لو كمّل كلامه
-STALE_SECONDS = 25.0               # كلام عدّى عليه أكثر من كذا وهي ما ردت: تتركه (ما ترد على شي قديم)
+STALE_SECONDS = 15.0               # كلام عدّى عليه أكثر من كذا وهي ما ردت: تتركه (ما ترد على شي قديم)
+STT_RATE = 16000                   # Whisper وGemini يشتغلون على 16kHz: نرسل كذا بدل 24kHz (رفع أصغر بالثلث = أسرع)
 STUCK_SECONDS = 150.0              # الشغل علّق أكثر من كذا ← تعيد تشغيل نفسها
 RESTART_GAP = 20.0
 JOIN_GRACE = 15.0                  # بعد الدخول بكذا ثانية لازم تكون بقائمة المكالمة
@@ -881,6 +882,22 @@ def flush_stale(session: Session, now: float) -> None:
             flush(session, ssrc)
 
 
+def to_16k(pcm: bytes) -> bytes:
+    """24kHz ← 16kHz (كل 3 عينات ← 2). الكلام يبقى واضح، والملف أصغر بالثلث فيوصل أسرع."""
+    usable = len(pcm) - (len(pcm) % 6)
+    samples = array("h")
+    samples.frombytes(pcm[:usable])
+    out = array("h", bytes(len(samples) // 3 * 4))
+    out[0::2] = samples[0::3]
+    out[1::2] = array("h", ((b + c) >> 1 for b, c in zip(samples[1::3], samples[2::3])))
+    return out.tobytes()
+
+
+def prepare(pcm: bytes) -> bytes:
+    """صوت المقطع للسماع والذكاء: نرفع الواطي ونحوله 16kHz."""
+    return to_16k(boost(pcm))
+
+
 def boost(pcm: bytes) -> bytes:
     """يرفع الصوت الواطي (مايك بعيد/ضعيف) عشان Whisper يسمعه زين. الصوت العالي يبقى مثل ما هو."""
     usable = len(pcm) - (len(pcm) % 2)
@@ -1004,8 +1021,8 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
         session.ignored.add(ssrc)               # صوت المساعد (أغاني) أو نايا نفسها: ما نسمعه
         return
     started = time.monotonic()
-    pcm = await asyncio.to_thread(boost, pcm)
-    text = " ".join((await voice.transcribe(pcm_to_wav(pcm, SAMPLE_RATE))).split())
+    pcm = await asyncio.to_thread(prepare, pcm)
+    text = " ".join((await voice.transcribe(pcm_to_wav(pcm, STT_RATE))).split())
     stt_seconds = time.monotonic() - started
     if not text:
         log.info("🎙 مقطع بمكالمة %s ما تحول لنص (فاضي أو خلص الحد)", chat_id)
@@ -1152,8 +1169,8 @@ def turn_audio(turn: Turn) -> bytes:
     pcm = b"".join(turn.audio)
     if not pcm:
         return b""
-    keep = int(CALL_AUDIO_MAX * BYTES_PER_SECOND) & ~1
-    return pcm_to_wav(pcm[-keep:], SAMPLE_RATE)
+    keep = int(CALL_AUDIO_MAX * STT_RATE * 2) & ~1
+    return pcm_to_wav(pcm[-keep:], STT_RATE)
 
 
 async def _replier(session: Session) -> None:

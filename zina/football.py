@@ -273,14 +273,67 @@ def track(m: Match) -> list[str]:
 LATEST: dict[str, tuple[float, list[Match]]] = {}      # slug → (وقت الجلب، المباريات)
 NEXT_CHECK: dict[str, float] = {}
 _CLIENT: dict[str, httpx.AsyncClient] = {}
+# ESPN صار يرفض (403 Access Denied) أي User-Agent فيه اسم بوت — نستخدم شكل متصفح عادي، ولو انرفض نجرب الثاني
+USER_AGENTS = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "",                                                # "" = الافتراضي حق httpx
+)
+_UA = {"i": 0}
+MAX_PARALLEL = 6                                       # «مباريات اليوم»: كم طلب مع بعض بالكثير (عشان ما ينحظر)
+_LIMIT: dict[str, asyncio.Semaphore] = {}
 
 
 def _client() -> httpx.AsyncClient:
     client = _CLIENT.get("c")
     if client is None or client.is_closed:
-        client = _CLIENT["c"] = httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=6.0),
-                                                  headers={"User-Agent": "Mozilla/5.0 (ZeenaBot scores)"})
+        agent = USER_AGENTS[_UA["i"] % len(USER_AGENTS)]
+        headers = {"Accept": "application/json"}
+        if agent:
+            headers["User-Agent"] = agent
+        client = _CLIENT["c"] = httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=6.0), headers=headers)
     return client
+
+
+def _switch_agent(used: httpx.AsyncClient) -> None:
+    """انرفضنا (403): المرة الجاية بـUser-Agent الثاني. لو أكثر من طلب انرفض بنفس الوقت، أول واحد بس يبدّل."""
+    if _CLIENT.get("c") is not used:
+        return
+    _UA["i"] += 1
+    old = _CLIENT.pop("c", None)
+    if old is not None and not old.is_closed:
+        try:
+            asyncio.get_running_loop().create_task(old.aclose())
+        except RuntimeError:
+            pass
+
+
+def _limit() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _LIMIT.get("s")
+    if sem is None or getattr(sem, "_naya_loop", None) is not loop:
+        sem = asyncio.Semaphore(MAX_PARALLEL)
+        sem._naya_loop = loop                          # كل حلقة لها واحد (الاختبارات تفتح حلقات جديدة)
+        _LIMIT["s"] = sem
+    return sem
+
+
+async def _get(slug: str, day: date) -> httpx.Response | None:
+    for attempt in range(2):
+        try:
+            client = _client()
+            async with _limit():
+                resp = await client.get(f"{BASE_URL}/{slug}/scoreboard", params={"dates": f"{day:%Y%m%d}"})
+        except httpx.HTTPError as exc:
+            log.warning("⚽ %s: المصدر ما رد (%s: %s)", slug, exc.__class__.__name__, exc)
+            if attempt:
+                return None
+            continue
+        if resp.status_code == 403 and not attempt:
+            log.warning("⚽ ESPN رفض الطلب (403) — نجرب User-Agent ثاني")
+            _switch_agent(client)
+            continue
+        return resp
+    return None
 
 
 try:                                                   # يوم ESPN يبدأ بتوقيت غرب أمريكا
@@ -297,13 +350,11 @@ async def fetch_league(slug: str, now: datetime | None = None, day: date | None 
                        remember: bool = True) -> list[Match] | None:
     now = now or datetime.now(timezone.utc)
     day = day or espn_day(now)
-    try:
-        resp = await _client().get(f"{BASE_URL}/{slug}/scoreboard", params={"dates": f"{day:%Y%m%d}"})
-    except httpx.HTTPError as exc:
-        log.info("⚽ %s: المصدر ما رد (%s)", slug, exc.__class__.__name__)
+    resp = await _get(slug, day)
+    if resp is None:
         return None
     if resp.status_code != 200:
-        log.info("⚽ %s: HTTP %s", slug, resp.status_code)
+        log.warning("⚽ %s: HTTP %s", slug, resp.status_code)
         return None
     try:
         matches = parse_scoreboard(resp.json(), slug)

@@ -100,6 +100,16 @@ class CallTextTests(unittest.TestCase):
         self.assertFalse(voice_call.in_conversation(session, OTHER, 500.0))
         self.assertFalse(voice_call.in_conversation(session, 0, 500.0))
 
+    def test_audio_goes_out_at_16k(self):
+        """صوت المقطع يروح للسماع والذكاء 16kHz (أصغر بالثلث = يوصل أسرع)."""
+        from array import array
+        pcm = array("h", [300, 600, 900] * 1000).tobytes()            # 3000 عينة 24kHz
+        out = array("h")
+        out.frombytes(voice_call.to_16k(pcm))
+        self.assertEqual(len(out), 2000)
+        self.assertEqual(list(out[:4]), [300, 750, 300, 750])
+        self.assertEqual(voice_call.to_16k(b"\x01"), b"")
+
     def test_feed_frame_makes_segments(self):
         session = voice_call.Session(chat_id=CHAT, joined_at=0)
         loud = (b"\x00\x10" * 480)

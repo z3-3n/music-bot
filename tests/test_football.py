@@ -326,3 +326,53 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceAgentTests(unittest.IsolatedAsyncioTestCase):
+    """ESPN صار يرفض User-Agent فيه اسم بوت (403) — «المصدر ما رد الحين» كل مرة."""
+
+    async def asyncSetUp(self):
+        football._CLIENT.clear()
+        football._UA["i"] = 0
+        self.seen = []
+
+    async def asyncTearDown(self):
+        client = football._CLIENT.pop("c", None)
+        if client is not None:
+            await client.aclose()
+        football._UA["i"] = 0
+
+    def _install(self, handler):
+        import httpx
+
+        def factory(**kwargs):
+            return real(transport=httpx.MockTransport(handler), **kwargs)
+        real = httpx.AsyncClient
+        return patch.object(football.httpx, "AsyncClient", side_effect=factory)
+
+    async def test_no_bot_name_in_user_agent(self):
+        import httpx
+
+        def handler(request):
+            self.seen.append(request.headers.get("user-agent", ""))
+            return httpx.Response(200, json={"events": []})
+        with self._install(handler):
+            self.assertEqual(await football.fetch_league("eng.1", remember=False), [])
+        self.assertNotIn("bot", self.seen[0].lower())
+        self.assertIn("Chrome", self.seen[0])
+
+    async def test_403_switches_agent_once_and_retries(self):
+        import asyncio
+
+        import httpx
+
+        def handler(request):
+            agent = request.headers.get("user-agent", "")
+            self.seen.append(agent)
+            return httpx.Response(403, text="Access Denied") if "Chrome" in agent else \
+                httpx.Response(200, json={"events": []})
+        with self._install(handler):
+            results = await asyncio.gather(*(football.fetch_league(s, remember=False)
+                                             for s in ("eng.1", "esp.1", "ita.1", "ger.1")))
+        self.assertEqual(results, [[], [], [], []])                     # كلهم جابوا بعد التبديل
+        self.assertEqual(football._UA["i"], 1)                         # بدّل مرة وحدة بس
