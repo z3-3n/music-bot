@@ -38,10 +38,53 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
 
     def test_gemini_model_from_env_first_with_fallbacks(self):
         pool = ai.build_pool(_env(GEMINI_MODEL="gemini-3.5-flash-lite"))
-        self.assertEqual(pool.routes[0][1], ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"])
+        self.assertEqual(pool.routes[0][1][:3], ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"])
         pool = ai.build_pool(_env(SOCIAL_GEMINI_MODELS="a,b", GEMINI_MODEL="ignored"))
         self.assertEqual(pool.routes[0][1][:2], ["a", "b"])
-        self.assertEqual(ai.build_pool(_env()).routes[0][1], ["gemini-flash-lite-latest", "gemini-flash-latest"])
+        self.assertEqual(ai.build_pool(_env()).routes[0][1], ["gemini-flash-lite-latest", "gemini-flash-latest",
+                                                              "gemini-3.1-flash-lite", "gemini-3.6-flash",
+                                                              "gemini-3.8-flash"])
+
+    def test_more_models_so_a_finished_quota_moves_to_the_next(self):
+        pool = ai.build_pool(_env(GEMINI_API_KEY_2="", OPENROUTER_API_KEY=""))
+        groq = [m for p, m in pool.routes if p.name.startswith("groq")][0]
+        self.assertEqual(groq, ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"])
+        provider = pool.routes[-1][0]
+        pool._handle_error(provider, "openai/gpt-oss-120b", 429,
+                           "Rate limit reached for model on tokens per day (TPD): Limit 200000", {"retry-after": "30"})
+        left = [m for p, m in pool.candidates() if p is provider]
+        self.assertEqual(left, ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"])
+        self.assertGreater(pool.cooldown[(provider.name, "openai/gpt-oss-120b")] - __import__("time").monotonic(), 3000)
+        gemini = pool.routes[0][0]
+        pool._handle_error(gemini, "gemini-flash-lite-latest", 429,
+                           '{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}', {})
+        self.assertNotIn("gemini-flash-lite-latest", [m for p, m in pool.candidates() if p is gemini])
+        self.assertTrue(ai._daily_exhausted("requests per day (RPD)"))
+        self.assertFalse(ai._daily_exhausted("requests per minute (RPM)"))
+
+    async def test_gemini_transcribes_audio_when_asked(self):
+        current = ai.build_pool(_env(GEMINI_API_KEY_2="", OPENROUTER_API_KEY=""))
+        sent = []
+
+        async def fake_post(provider, path, timeout, **kwargs):
+            sent.append((provider.name, path, kwargs["json"]))
+            if kwargs["json"]["model"] == "gemini-flash-lite-latest":
+                return httpx.Response(429, text="quota per day", headers={})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "هلا يا نايا"}}]})
+
+        with patch.object(ai, "POOL", current), patch.object(current, "_post", side_effect=fake_post):
+            self.assertEqual(await ai.transcribe(b"RIFFwav"), "هلا يا نايا")
+        self.assertTrue(all(name.startswith("gemini") for name, _p, _j in sent))
+        self.assertEqual(sent[-1][1], "/chat/completions")
+        parts = sent[-1][2]["messages"][0]["content"]
+        self.assertEqual(parts[1]["type"], "input_audio")
+        self.assertEqual(parts[1]["input_audio"]["format"], "wav")
+        self.assertIn("lite", sent[-1][2]["model"])                    # الأخف أول (أسرع)
+
+        async def silent(provider, path, timeout, **kwargs):
+            return httpx.Response(200, json={"choices": [{"message": {"content": "-"}}]})
+        with patch.object(ai, "POOL", current), patch.object(current, "_post", side_effect=silent):
+            self.assertEqual(await ai.transcribe(b"RIFFwav"), "")
 
     def test_keys_rotate_inside_a_provider(self):
         pool = ai.build_pool(_env())

@@ -190,13 +190,47 @@ class CallTextTests(unittest.TestCase):
     def test_stt_minute_cap_uses_groq_capacity(self):
         voice._STT_TIMES.clear()
         cap = voice.STT_PER_MINUTE_PER_SLOT * voice.stt_slots()
-        allowed = [voice.stt_minute_ok(100.0) for _ in range(cap + 3)]
-        self.assertEqual(sum(allowed), cap)
-        self.assertTrue(voice.stt_minute_ok(200.0))
+        with patch.object(voice, "_groq_stt", return_value=True), patch.object(voice, "_gemini_stt", return_value=False):
+            allowed = [voice.stt_minute_ok(100.0) for _ in range(cap + 3)]
+            self.assertEqual(sum(allowed), cap)
+            self.assertTrue(voice.stt_minute_ok(200.0))
         voice._STT_TIMES.clear()
+        with patch.object(voice, "_groq_stt", return_value=True), patch.object(voice, "_gemini_stt", return_value=True):
+            self.assertEqual(voice.stt_minute_cap(), cap + voice.GEMINI_STT_PER_MINUTE)   # Gemini يزيد السماع
+        with patch.object(voice, "_groq_stt", return_value=False), patch.object(voice, "_gemini_stt", return_value=True):
+            self.assertTrue(voice.stt_ready())
+            self.assertEqual(voice.stt_minute_cap(), voice.GEMINI_STT_PER_MINUTE)
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("SOCIAL_STT_DAILY_LIMIT", None)
             self.assertEqual(voice.stt_daily_limit(), voice.STT_PER_DAY_PER_SLOT * voice.stt_slots())
+
+
+class SttFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_groq_failure_falls_back_to_gemini(self):
+        from zina import ai_pool
+        from zina.social import ai as social_ai
+        groq = AsyncMock(side_effect=ai_pool.AIUnavailable("مفاتيح تحويل الصوت كلها مبرّدة"))
+        with patch.object(voice, "_groq_stt", return_value=True), patch.object(voice, "_gemini_stt", return_value=True), \
+                patch.object(ai_pool.POOL, "transcribe", new=groq), \
+                patch.object(social_ai, "transcribe", new=AsyncMock(return_value="هلا يا نايا")) as gemini:
+            self.assertEqual(await voice.transcribe(b"wav"), "هلا يا نايا")
+        groq.assert_awaited_once()
+        gemini.assert_awaited_once()
+
+    async def test_groq_success_does_not_touch_gemini(self):
+        from zina import ai_pool
+        from zina.social import ai as social_ai
+        with patch.object(voice, "_groq_stt", return_value=True), patch.object(voice, "_gemini_stt", return_value=True), \
+                patch.object(ai_pool.POOL, "transcribe", new=AsyncMock(return_value="كيفكم")), \
+                patch.object(social_ai, "transcribe", new=AsyncMock()) as gemini:
+            self.assertEqual(await voice.transcribe(b"wav"), "كيفكم")
+        gemini.assert_not_awaited()
+
+    async def test_no_groq_key_uses_gemini_only(self):
+        from zina.social import ai as social_ai
+        with patch.object(voice, "_groq_stt", return_value=False), patch.object(voice, "_gemini_stt", return_value=True), \
+                patch.object(social_ai, "transcribe", new=AsyncMock(return_value="ايش تشتي")):
+            self.assertEqual(await voice.transcribe(b"wav"), "ايش تشتي")
 
 
 # ═══════════════════════════ حدود الرد بالمكالمة ═══════════════════════════

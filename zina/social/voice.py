@@ -74,6 +74,29 @@ def stt_slots() -> int:
     return max(1, len(ai_pool.POOL.providers)) * max(1, len(ai_pool.POOL.stt_models))
 
 
+GEMINI_STT_PER_MINUTE = 10                     # احتياطي Gemini يزيد اللي نقدر نسمعه بالدقيقة
+
+
+def _groq_stt() -> bool:
+    from zina import ai_pool
+
+    return bool(ai_pool.POOL.providers)
+
+
+def _gemini_stt() -> bool:
+    from zina.social import ai
+
+    try:
+        return ai.gemini_ready()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def stt_minute_cap() -> int:
+    cap = STT_PER_MINUTE_PER_SLOT * stt_slots() if _groq_stt() else 0
+    return cap + (GEMINI_STT_PER_MINUTE if _gemini_stt() else 0) or STT_PER_MINUTE_PER_SLOT
+
+
 def stt_daily_limit() -> int:
     default = STT_PER_DAY_PER_SLOT * stt_slots()
     try:
@@ -87,7 +110,7 @@ def stt_minute_ok(now: float | None = None) -> bool:
     now = time.monotonic() if now is None else now
     while _STT_TIMES and now - _STT_TIMES[0] > 60:
         _STT_TIMES.popleft()
-    if len(_STT_TIMES) >= STT_PER_MINUTE_PER_SLOT * stt_slots():
+    if len(_STT_TIMES) >= stt_minute_cap():
         return False
     _STT_TIMES.append(now)
     return True
@@ -101,9 +124,8 @@ def stt_used_today() -> int:
 
 
 def stt_ready() -> bool:
-    from zina import ai_pool
-
-    return bool(ai_pool.POOL.providers)
+    """يقدر يسمع: Groq Whisper، أو Gemini احتياطي."""
+    return _groq_stt() or _gemini_stt()
 
 
 # Whisper large-v3 أدق بكثير من turbo باللهجات (نفس الحد المجاني). يتغير بـSOCIAL_STT_MODEL.
@@ -140,13 +162,22 @@ async def transcribe(wav: bytes, filename: str = "speech.wav") -> str:
     """صوت ← نص بنفس مفاتيح Groq حقت زينا (Whisper). يرجّع "" لو خلص الحد أو فشل."""
     from zina import ai_pool
 
-    if not stt_ready() or stt_used_today() >= stt_daily_limit():
+    if _groq_stt() and stt_used_today() < stt_daily_limit():
+        _STT_USAGE["count"] += 1
+        try:
+            return clean_transcript(await ai_pool.POOL.transcribe(
+                wav, filename=filename, language="ar", response_format="json", temperature=0,
+                prompt=STT_PROMPT, prefer=stt_models()))
+        except ai_pool.AIUnavailable as exc:
+            log.info("🎙 تحويل صوت نايا بـGroq ما زبط (%s) — نجرب Gemini", exc)
+        except Exception:  # noqa: BLE001
+            log.exception("🎙 تحويل صوت نايا بـGroq فشل — نجرب Gemini")
+    if not _gemini_stt():
         return ""
-    _STT_USAGE["count"] += 1
+    from zina.social import ai
+
     try:
-        return clean_transcript(await ai_pool.POOL.transcribe(
-            wav, filename=filename, language="ar", response_format="json", temperature=0,
-            prompt=STT_PROMPT, prefer=stt_models()))
+        return clean_transcript(await ai.transcribe(wav))
     except ai_pool.AIUnavailable as exc:
         log.info("🎙 تحويل صوت نايا ما زبط: %s", exc)
     except Exception:  # noqa: BLE001
