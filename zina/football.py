@@ -4,6 +4,9 @@
   ويرسل أول بأول: بداية المباراة، كل هدف (مع اسم اللاعب والدقيقة)، نهاية الشوط الأول، والنتيجة النهائية.
 - ``دوريات الكرة``: الدوريات المختارة. ``اضف دوري <الاسم>`` / ``حذف دوري <الاسم>`` (للمالك الأساسي وفوق).
 - ``مباريات اليوم`` (للكل): مباريات اليوم بدوريات القروب — الشغالة بنتيجتها، والجاية بوقتها (بتوقيت اليمن).
+- ``احداث المباراة <الفريق>`` (للكل): تفاصيل مباراة شغالة/خلصت اليوم — الأهداف، البطاقات، التبديلات، ضربات الجزاء،
+  الفار، والإحصائيات (الاستحواذ، التسديدات، الركنيات، الأخطاء...). بدون اسم فريق: قائمة مباريات اليوم تختار منها.
+- ``تعطيل/تفعيل مباريات اليوم`` و``دوريات الكرة`` و``احداث المباراة`` (للمالك الأساسي وفوق): كل أمر لحاله بكل قروب.
 
 المصدر: لوحة نتائج ESPN العامة (بدون مفتاح ولا تسجيل). عشان النتائج تكون مضمونة:
 - تغيّر النتيجة ما ينرسل إلا لما يتأكد بفحصين ورا بعض (غلطة مؤقتة بالمصدر ما توصلكم)، والنهائية من حالة «انتهت» الرسمية.
@@ -24,8 +27,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from aiogram import F, Router
-from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import Message
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from zina.db import all_rows, execute, one
 from zina.football_names import arabic_team
@@ -73,8 +76,19 @@ LEAGUES_COMMANDS = ("دوريات الكرة",)
 TODAY_COMMANDS = ("مباريات اليوم", "نتائج الكرة", "نتايج الكرة")
 ADD_PREFIXES = ("اضف دوري", "أضف دوري", "اضافة دوري", "إضافة دوري")
 REMOVE_PREFIXES = ("حذف دوري", "شيل دوري")
+MATCH_PREFIXES = ("احداث المباراة", "أحداث المباراة", "احداث مباراة", "أحداث مباراة", "احداث المباريات",
+                  "أحداث المباريات", "تفاصيل المباراة", "تفاصيل مباراة", "احصائيات المباراة", "إحصائيات المباراة",
+                  "احصائيات مباراة", "إحصائيات مباراة")
+# الأوامر اللي تنقفل لكل قروب لحالها: المفتاح ← (الاسم بالتأكيد، الأسماء بعد «تعطيل/تفعيل»)
+TOGGLES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "today": ("مباريات اليوم", ("مباريات اليوم",)),
+    "leagues": ("دوريات الكرة", ("دوريات الكرة",)),
+    "match": ("احداث المباراة", ("احداث المباراة", "أحداث المباراة", "احداث المباريات", "أحداث المباريات")),
+}
+TOGGLE_OFF = {f"تعطيل {name}": key for key, (_label, names) in TOGGLES.items() for name in names}
+TOGGLE_ON = {f"تفعيل {name}": key for key, (_label, names) in TOGGLES.items() for name in names}
 FOOTBALL_COMMANDS = (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *LEAGUES_COMMANDS, *TODAY_COMMANDS,
-                     *ADD_PREFIXES, *REMOVE_PREFIXES)
+                     *ADD_PREFIXES, *REMOVE_PREFIXES, *MATCH_PREFIXES, *TOGGLE_OFF, *TOGGLE_ON)
 
 
 # ═══════════════════════════ قراءة النتائج ═══════════════════════════
@@ -105,6 +119,8 @@ class Match:
     start: datetime | None
     goals: list[Goal] = field(default_factory=list)
     shootout: tuple[int, int] | None = None
+    home_en: str = ""                 # الاسم الإنجليزي من المصدر (للبحث باسم الفريق)
+    away_en: str = ""
 
     @property
     def score(self) -> tuple[int, int]:
@@ -167,7 +183,9 @@ def parse_scoreboard(data, league: str) -> list[Match] | None:
             home_id=str(home.get("id") or (home.get("team") or {}).get("id") or ""),
             away_id=str(away.get("id") or (away.get("team") or {}).get("id") or ""),
             home_score=home_score or 0, away_score=away_score or 0,
-            start=_start(comp.get("date") or event.get("date")), goals=goals, shootout=shootout))
+            start=_start(comp.get("date") or event.get("date")), goals=goals, shootout=shootout,
+            home_en=str((home.get("team") or {}).get("displayName") or ""),
+            away_en=str((away.get("team") or {}).get("displayName") or "")))
     return matches
 
 
@@ -318,11 +336,15 @@ def _limit() -> asyncio.Semaphore:
 
 
 async def _get(slug: str, day: date) -> httpx.Response | None:
+    return await _request(slug, "scoreboard", {"dates": f"{day:%Y%m%d}"})
+
+
+async def _request(slug: str, path: str, params: dict) -> httpx.Response | None:
     for attempt in range(2):
         try:
             client = _client()
             async with _limit():
-                resp = await client.get(f"{BASE_URL}/{slug}/scoreboard", params={"dates": f"{day:%Y%m%d}"})
+                resp = await client.get(f"{BASE_URL}/{slug}/{path}", params=params)
         except httpx.HTTPError as exc:
             log.warning("⚽ %s: المصدر ما رد (%s: %s)", slug, exc.__class__.__name__, exc)
             if attempt:
@@ -390,6 +412,13 @@ async def init_football_db() -> None:
         leagues TEXT,
         updated_by INTEGER,
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    # أوامر الكرة المعطّلة لكل قروب (وجود الصف = معطّل) — جدول جديد، ما يلمس القديم
+    await execute("""CREATE TABLE IF NOT EXISTS football_commands_off(
+        chat_id INTEGER NOT NULL,
+        command TEXT NOT NULL,
+        updated_by INTEGER,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(chat_id, command))""")
 
 
 def _leagues_of(raw: str | None) -> tuple[str, ...]:
@@ -569,7 +598,8 @@ def _arguments(text: str, prefixes: tuple[str, ...]) -> str | None:
 def _is_football(text: str | None) -> bool:
     command = _command(text)
     return (command in (*ENABLE_COMMANDS, *DISABLE_COMMANDS, *LEAGUES_COMMANDS, *TODAY_COMMANDS)
-            or _arguments(command, (*ADD_PREFIXES, *REMOVE_PREFIXES)) is not None)
+            or command in TOGGLE_OFF or command in TOGGLE_ON
+            or _arguments(command, (*ADD_PREFIXES, *REMOVE_PREFIXES, *MATCH_PREFIXES)) is not None)
 
 
 async def _allowed(message: Message) -> bool:
@@ -587,8 +617,17 @@ async def football_command(message: Message):
     command = _command(message.text)
     chat_id = message.chat.id
     enabled, leagues = await get_settings(chat_id)
+    match_query = _arguments(command, MATCH_PREFIXES)
+    if command in TODAY_COMMANDS or command in LEAGUES_COMMANDS or match_query is not None:
+        key = "today" if command in TODAY_COMMANDS else "leagues" if command in LEAGUES_COMMANDS else "match"
+        if key in await disabled_commands(chat_id):
+            await _disabled_notice(message, key)
+            return
     if command in TODAY_COMMANDS:
         await _today(message, leagues)
+        return
+    if match_query is not None:
+        await _match_command(message, leagues, match_query)
         return
     if command in LEAGUES_COMMANDS:
         rows = [f"{'✅' if slug in leagues else '▫️'} {arabic}" for slug, (arabic, _a) in LEAGUES.items()]
@@ -598,6 +637,13 @@ async def football_command(message: Message):
             + "\n\nللإضافة: <code>اضف دوري الاسباني</code>\nللحذف: <code>حذف دوري الفرنسي</code>")
         return
     if not await _allowed(message):
+        return
+    if command in TOGGLE_OFF or command in TOGGLE_ON:
+        on = command in TOGGLE_ON
+        key = TOGGLE_ON.get(command) or TOGGLE_OFF[command]
+        await set_command(chat_id, key, on, message.from_user.id)
+        label = TOGGLES[key][0]
+        await message.reply(f"✅ تم تفعيل {label}" if on else f"⛔ تم تعطيل {label}")
         return
     if command in ENABLE_COMMANDS:
         await save_settings(chat_id, True, leagues, message.from_user.id)
@@ -640,6 +686,16 @@ async def _today(message: Message, leagues: tuple[str, ...]) -> None:
         return                                          # ما نكرر نفس القائمة كل ثانية
     _TODAY_LAST[message.chat.id] = now_mono
     now = datetime.now(timezone.utc)
+    by_league, failed = await _day_matches(leagues, now, now_mono)
+    text = today_text(by_league, leagues, now)
+    if not by_league and failed:
+        text = "⚽ المصدر ما رد الحين، جرب بعد دقيقة."
+    await message.reply(text, disable_web_page_preview=True)
+
+
+async def _day_matches(leagues: tuple[str, ...], now: datetime,
+                       now_mono: float) -> tuple[dict[str, list[Match]], set[str]]:
+    """مباريات يوم اليمن بدوريات القروب (مع أحدث حالة من متابعة البوت)، والدوريات اللي ما ردت."""
     # يوم اليمن يغطيه يومين من أيام ESPN: يوم أمس (بتوقيتهم) لصباحنا، واليوم لعصرنا وليلنا
     yemen_day = now.astimezone(YEMEN).date()
     days = (yemen_day - timedelta(days=1), yemen_day)
@@ -658,7 +714,376 @@ async def _today(message: Message, leagues: tuple[str, ...]) -> None:
         if cached and now_mono - cached[0] <= CACHE_SECONDS:
             fresh = {m.key: m for m in cached[1]}
             by_league[slug] = [fresh.get(m.key, m) for m in by_league.get(slug, [])] or cached[1]
-    text = today_text(by_league, leagues, now)
+    return by_league, failed
+
+
+# ═══════════════════════════ تعطيل/تفعيل كل أمر لحاله ═══════════════════════════
+_OFF: dict[int, set[str]] = {}                          # كاش: القروب ← الأوامر المعطّلة
+_NOTICE_LAST: dict[tuple[int, str], float] = {}
+NOTICE_GAP = 30.0
+
+
+async def disabled_commands(chat_id: int) -> set[str]:
+    cached = _OFF.get(chat_id)
+    if cached is None:
+        rows = await all_rows("SELECT command FROM football_commands_off WHERE chat_id=?", (chat_id,))
+        cached = _OFF[chat_id] = {str(row[0]) for row in rows}
+    return cached
+
+
+async def set_command(chat_id: int, key: str, on: bool, user_id: int | None) -> None:
+    if on:
+        await execute("DELETE FROM football_commands_off WHERE chat_id=? AND command=?", (chat_id, key))
+    else:
+        await execute(
+            "INSERT INTO football_commands_off(chat_id,command,updated_by) VALUES(?,?,?) "
+            "ON CONFLICT(chat_id,command) DO UPDATE SET updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+            (chat_id, key, user_id))
+    current = set(_OFF.get(chat_id) or ())
+    current.discard(key) if on else current.add(key)
+    _OFF[chat_id] = current
+
+
+async def _disabled_notice(message: Message, key: str) -> None:
+    now = time.monotonic()
+    if now - _NOTICE_LAST.get((message.chat.id, key), float("-inf")) < NOTICE_GAP:
+        return                                          # ما نكرر التنبيه كل رسالة
+    _NOTICE_LAST[(message.chat.id, key)] = now
+    await message.reply(f"⚠️ أمر «{TOGGLES[key][0]}» معطّل بهذي المجموعة.")
+
+
+# ═══════════════════════════ «احداث المباراة» ═══════════════════════════
+SUMMARY_CACHE = 15.0           # تفاصيل نفس المباراة لأكثر من قروب/ضغطة ← طلب واحد كل كذا
+MATCH_GAP = 8.0                # نفس الطلب بنفس القروب ما يتكرر أسرع من كذا
+REFRESH_GAP = 8.0
+MAX_EVENTS = 40
+MAX_CHOICES = 12
+CALLBACK_PREFIX = "fbm:"
+SUMMARIES: dict[str, tuple[float, dict]] = {}
+_MATCH_LAST: dict[tuple[int, str], float] = {}
+_REFRESH_LAST: dict[tuple[int, int], float] = {}
+
+# اسم الإحصائية بالمصدر ← اسمها بالعربي (بنفس الترتيب)
+STAT_ROWS = (
+    ("possessionPct", "الاستحواذ"),
+    ("totalShots", "التسديدات"),
+    ("shotsOnTarget", "على المرمى"),
+    ("blockedShots", "تسديدات مصدودة"),
+    ("wonCorners", "الركنيات"),
+    ("foulsCommitted", "الأخطاء"),
+    ("yellowCards", "البطاقات الصفراء"),
+    ("redCards", "البطاقات الحمراء"),
+    ("offsides", "التسلل"),
+    ("saves", "تصديات الحارس"),
+    ("totalPasses", "التمريرات"),
+    ("accuratePasses", "التمريرات الصحيحة"),
+    ("totalTackles", "الافتكاك"),
+)
+
+
+def _team_key(text: str) -> str:
+    """للبحث: بدون همزات/«ال»/رموز، وبحروف صغيرة («الهلال» = «هلال» = «Al Hilal»)."""
+    words = _norm(text).lower().split()
+    words = [w[2:] if w.startswith("ال") and len(w) > 3 else w for w in words if w not in ("al", "fc", "sc")]
+    return " ".join(words)
+
+
+def find_matches(by_league: dict[str, list[Match]], leagues: tuple[str, ...], query: str) -> list[Match]:
+    wanted = _team_key(query)
+    if not wanted:
+        return []
+    found = []
+    for slug in leagues:
+        for m in by_league.get(slug) or []:
+            names = (_team_key(m.home), _team_key(m.away), _team_key(m.home_en), _team_key(m.away_en))
+            if any(name and (wanted == name or (len(wanted) >= 3 and wanted in name)
+                             or (len(name) >= 3 and name in wanted)) for name in names):
+                found.append(m)
+    return found
+
+
+def _today_choices(by_league: dict[str, list[Match]], leagues: tuple[str, ...], now: datetime) -> list[Match]:
+    """مباريات اليوم اللي لها أحداث: الشغالة أول، بعدها اللي خلصت اليوم."""
+    today = now.astimezone(YEMEN).date()
+    live, done = [], []
+    for slug in leagues:
+        for m in by_league.get(slug) or []:
+            if m.state == "in":
+                live.append(m)
+            elif m.state == "post" and m.completed and (not m.start or m.start.astimezone(YEMEN).date() == today):
+                done.append(m)
+    by_time = lambda m: m.start or now  # noqa: E731
+    return sorted(live, key=by_time) + sorted(done, key=by_time, reverse=True)
+
+
+def _pick(found: list[Match], now: datetime) -> list[Match]:
+    """أكثر من مباراة بنفس الاسم: الشغالة أولى، بعدها مباراة اليوم الأقرب."""
+    live = [m for m in found if m.state == "in"]
+    if live:
+        return live
+    return sorted(found, key=lambda m: abs(((m.start or now) - now).total_seconds()))
+
+
+def _choice_label(m: Match) -> str:
+    if m.state == "in":
+        return f"🔴 {m.home} {m.home_score}-{m.away_score} {m.away}"
+    if m.state == "post":
+        return f"✅ {m.home} {m.home_score}-{m.away_score} {m.away}"
+    return f"🕒 {m.home} × {m.away}"
+
+
+def _callback(m: Match) -> str:
+    return CALLBACK_PREFIX + m.key
+
+
+def _choices_markup(matches: list[Match]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=_choice_label(m)[:60], callback_data=_callback(m))] for m in matches[:MAX_CHOICES]])
+
+
+def _refresh_markup(key: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 تحديث", callback_data=CALLBACK_PREFIX + key)]])
+
+
+async def fetch_summary(slug: str, event_id: str) -> dict | None:
+    key = f"{slug}:{event_id}"
+    now = time.monotonic()
+    cached = SUMMARIES.get(key)
+    if cached and now - cached[0] <= SUMMARY_CACHE:
+        return cached[1]
+    resp = await _request(slug, "summary", {"event": event_id})
+    if resp is None or resp.status_code != 200:
+        if resp is not None:
+            log.warning("⚽ تفاصيل %s: HTTP %s", key, resp.status_code)
+        return None
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("header"), dict):
+        return None
+    SUMMARIES[key] = (now, data)
+    if len(SUMMARIES) > 200:                            # ما نخلي الكاش يكبر
+        for old in sorted(SUMMARIES, key=lambda k: SUMMARIES[k][0])[:100]:
+            SUMMARIES.pop(old, None)
+    return data
+
+
+def _stat_value(name: str, raw: str) -> str:
+    if name == "possessionPct":
+        try:
+            return f"{round(float(raw))}%"
+        except (TypeError, ValueError):
+            return f"{raw}%"
+    return raw
+
+
+def _athletes(event: dict) -> list[str]:
+    names = []
+    for person in event.get("participants") or event.get("athletesInvolved") or []:
+        athlete = person.get("athlete") if isinstance(person, dict) and "athlete" in person else person
+        name = (athlete or {}).get("displayName") if isinstance(athlete, dict) else None
+        if name:
+            names.append(str(name))
+    return names
+
+
+def event_line(event: dict, teams: dict[str, str]) -> str | None:
+    """حدث من المصدر ← سطر بالعربي (None للأحداث اللي مو مهمة مثل بداية الشوط)."""
+    kind_info = event.get("type") or {}
+    kind = f"{kind_info.get('type') or ''} {kind_info.get('text') or ''}".lower()
+    minute = str((event.get("clock") or {}).get("displayValue") or "").strip()
+    team_info = event.get("team") or {}
+    team = teams.get(str(team_info.get("id") or "")) or (arabic_team(team_info) if team_info else "")
+    people = _athletes(event)
+    who = _e(people[0]) if people else ""
+    side = f" ({_e(team)})" if team else ""
+    if "disallow" in kind or "cancel" in kind:
+        body = f"❌ <b>هدف ملغي</b>{side}" + (f": {who}" if who else "")
+    elif "penalty" in kind and "miss" in kind:
+        body = f"❌ <b>ضربة جزاء ضايعة</b>: {who}{side}"
+    elif "penalty" in kind and "save" in kind:
+        body = f"🧤 <b>ضربة جزاء صدّها الحارس</b>: {who}{side}"
+    elif event.get("scoringPlay") or kind.split(" ")[0] in ("goal", "own-goal") or kind.startswith("goal"):
+        tag = " (هدف عكسي)" if "own" in kind else " (ضربة جزاء)" if "penalty" in kind else ""
+        assist = f" — 🅰️ {_e(people[1])}" if len(people) > 1 and "own" not in kind else ""
+        body = f"⚽ <b>هدف</b>{tag}: {who}{side}{assist}"
+    elif ("yellow" in kind and "red" in kind) or "second yellow" in kind:
+        body = f"🟨🟥 <b>طرد (إنذار ثاني)</b>: {who}{side}"
+    elif re.search(r"\bred\b", kind):
+        body = f"🟥 <b>بطاقة حمراء</b>: {who}{side}"
+    elif "yellow" in kind:
+        body = f"🟨 بطاقة صفراء: {who}{side}"
+    elif "substitution" in kind:
+        out = f" ⬇️ {_e(people[1])}" if len(people) > 1 else ""
+        body = f"🔄 تبديل{side}: ⬆️ {who}{out}"
+    elif re.search(r"\bvar\b", kind) or "video" in kind:
+        body = f"📺 <b>مراجعة الفار</b>{side}" + (f": {who}" if who else "")
+    elif "penalty" in kind:
+        body = f"🎯 <b>ضربة جزاء</b>{side}" + (f": {who}" if who else "")
+    else:
+        return None
+    return f"<code>{_e(minute) or '—'}</code> {body}" if minute else body
+
+
+def details_text(data: dict, league: str, fallback: Match | None = None) -> str:
+    """تفاصيل المباراة من المصدر ← رسالة: النتيجة والوقت، الإحصائيات، وأبرز الأحداث."""
+    comp = ((data.get("header") or {}).get("competitions") or [{}])[0] or {}
+    sides = {c.get("homeAway"): c for c in comp.get("competitors") or [] if isinstance(c, dict)}
+    home, away = sides.get("home") or {}, sides.get("away") or {}
+    home_name = arabic_team(home.get("team") or {}) if home.get("team") else (fallback.home if fallback else "؟")
+    away_name = arabic_team(away.get("team") or {}) if away.get("team") else (fallback.away if fallback else "؟")
+    teams = {str(home.get("id") or (home.get("team") or {}).get("id") or ""): home_name,
+             str(away.get("id") or (away.get("team") or {}).get("id") or ""): away_name}
+    teams.pop("", None)
+    hs, as_ = _score(home.get("score")), _score(away.get("score"))
+    if (hs is None or as_ is None) and fallback:
+        hs, as_ = fallback.home_score, fallback.away_score
+    status = comp.get("status") or {}
+    kind = status.get("type") or {}
+    state = kind.get("state") or (fallback.state if fallback else "")
+    name = str(kind.get("name") or (fallback.status if fallback else ""))
+    clock = str(status.get("displayClock") or "") or (fallback.clock if fallback else "")
+    if state == "in":
+        when = "⏸ استراحة" if name == "STATUS_HALFTIME" else f"🔴 مباشر {_e(clock or str(kind.get('shortDetail') or ''))}"
+    elif state == "post":
+        when = "✅ انتهت" if kind.get("completed", True) else "🚫 تأجلت/انلغت"
+        if "AET" in name or "PEN" in name:
+            when += " (بعد الأشواط الإضافية)"
+    else:
+        start = _start(comp.get("date")) or (fallback.start if fallback else None)
+        when = f"🕒 تبدأ {_local_time(start)} (بتوقيت اليمن)" if start else "🕒 ما بدأت"
+    if hs is None or as_ is None or state == "pre":
+        head = f"⚽ <b>{_e(home_name)} × {_e(away_name)}</b>"
+    else:
+        head = f"⚽ {_e(home_name)} <b>{hs} - {as_}</b> {_e(away_name)}"
+    lines = [head, f"🏆 {LEAGUES.get(league, (league,))[0]} | {when}"]
+    if home.get("shootoutScore") is not None and away.get("shootoutScore") is not None:
+        lines.append(f"🎯 ركلات الترجيح: <b>{_score(home.get('shootoutScore')) or 0} - "
+                     f"{_score(away.get('shootoutScore')) or 0}</b>")
+
+    stats: dict[str, dict[str, str]] = {}
+    for team in (data.get("boxscore") or {}).get("teams") or []:
+        if isinstance(team, dict) and team.get("homeAway") in ("home", "away"):
+            stats[team["homeAway"]] = {str(s.get("name")): str(s.get("displayValue") or "")
+                                       for s in team.get("statistics") or [] if isinstance(s, dict)}
+    h, a = stats.get("home") or {}, stats.get("away") or {}
+    rows = []
+    for key, label in STAT_ROWS:
+        if h.get(key) or a.get(key):
+            rows.append(f"▫️ {label}: <b>{_e(_stat_value(key, h.get(key) or '0'))}</b> - "
+                        f"<b>{_e(_stat_value(key, a.get(key) or '0'))}</b>")
+        if key == "redCards" and (h.get("penaltyKickShots") or a.get("penaltyKickShots")):
+            rows.append(f"▫️ ضربات الجزاء (سجّل/نفّذ): <b>{_e(h.get('penaltyKickGoals') or '0')}/"
+                        f"{_e(h.get('penaltyKickShots') or '0')}</b> - <b>{_e(a.get('penaltyKickGoals') or '0')}/"
+                        f"{_e(a.get('penaltyKickShots') or '0')}</b>")
+    if rows:
+        lines += ["", f"📊 <b>الإحصائيات</b> ({_e(home_name)} - {_e(away_name)})", *rows]
+
+    events, shootout = [], []
+    for event in data.get("keyEvents") or []:
+        if not isinstance(event, dict):
+            continue
+        if event.get("shootout"):
+            people = _athletes(event)
+            team = teams.get(str((event.get("team") or {}).get("id") or ""), "")
+            mark = "✅" if event.get("scoringPlay") else "❌"
+            shootout.append(f"{mark} {_e(people[0]) if people else '؟'}" + (f" ({_e(team)})" if team else ""))
+            continue
+        line = event_line(event, teams)
+        if line:
+            events.append(line)
+    tail = ["", "🎯 <b>ركلات الترجيح</b>", *shootout] if shootout else []
+    if not events:
+        middle = ["", "📋 ما فيه أحداث مهمة لحد الحين."] if state in ("in", "post") else []
+        return "\n".join(lines + middle + tail)[:MAX_MESSAGE]
+    shown = events[-MAX_EVENTS:]
+    while True:                                          # طويلة: نشيل الأقدم
+        middle = ["", "📋 <b>أبرز الأحداث</b>", *(["…"] if len(shown) < len(events) else []), *shown]
+        text = "\n".join(lines + middle + tail)
+        if len(text) <= MAX_MESSAGE or len(shown) <= 1:
+            return text[:MAX_MESSAGE]
+        shown = shown[1:]
+
+
+async def _match_command(message: Message, leagues: tuple[str, ...], query: str) -> None:
+    now_mono = time.monotonic()
+    gap_key = (message.chat.id, _team_key(query))
+    if now_mono - _MATCH_LAST.get(gap_key, float("-inf")) < MATCH_GAP:
+        return
+    _MATCH_LAST[gap_key] = now_mono
+    now = datetime.now(timezone.utc)
+    by_league, failed = await _day_matches(leagues, now, now_mono)
     if not by_league and failed:
-        text = "⚽ المصدر ما رد الحين، جرب بعد دقيقة."
-    await message.reply(text, disable_web_page_preview=True)
+        await message.reply("⚽ المصدر ما رد الحين، جرب بعد دقيقة.")
+        return
+    if not query:
+        choices = _today_choices(by_league, leagues, now)
+        if not choices:
+            await message.reply("⚽ ما فيه مباريات شغالة أو خلصت اليوم بدوريات هذي المجموعة.\n"
+                                "اكتب <code>مباريات اليوم</code> تشوف الجاية.")
+            return
+        await message.reply("⚽ <b>اختار المباراة:</b>", reply_markup=_choices_markup(choices))
+        return
+    today = now.astimezone(YEMEN).date()
+    found = _pick([m for m in find_matches(by_league, leagues, query)
+                   if m.state == "in" or not m.start or m.start.astimezone(YEMEN).date() == today], now)
+    if not found:
+        await message.reply(f"⚽ ما لقيت مباراة اليوم لـ«{_e(query)}» بدوريات هذي المجموعة.")
+        return
+    if len(found) > 1:
+        await message.reply("⚽ <b>لقيت أكثر من مباراة، اختار:</b>", reply_markup=_choices_markup(found))
+        return
+    match = found[0]
+    if match.state == "pre":
+        when = _local_time(match.start) if match.start else "؟"
+        await message.reply(f"🕒 {_e(match.home)} × {_e(match.away)} تبدأ الساعة {when} (بتوقيت اليمن).")
+        return
+    data = await fetch_summary(match.league, match.key.split(":", 1)[1])
+    if data is None:
+        await message.reply("⚽ تفاصيل المباراة ما وصلت من المصدر، جرب بعد دقيقة.")
+        return
+    await message.reply(details_text(data, match.league, match), reply_markup=_refresh_markup(match.key),
+                        disable_web_page_preview=True)
+
+
+def _find_cached(key: str) -> Match | None:
+    slug = key.split(":", 1)[0]
+    for m in (LATEST.get(slug) or (0.0, []))[1]:
+        if m.key == key:
+            return m
+    return None
+
+
+@router.callback_query(F.data.startswith(CALLBACK_PREFIX))
+async def match_callback(query: CallbackQuery):
+    key = (query.data or "")[len(CALLBACK_PREFIX):]
+    slug, _sep, event_id = key.partition(":")
+    message = query.message
+    if slug not in LEAGUES or not event_id.isdigit() or message is None:
+        await query.answer()
+        return
+    chat_id = message.chat.id
+    if "match" in await disabled_commands(chat_id):
+        await query.answer(f"⚠️ أمر «{TOGGLES['match'][0]}» معطّل بهذي المجموعة.", show_alert=True)
+        return
+    now = time.monotonic()
+    gap_key = (chat_id, message.message_id)
+    if now - _REFRESH_LAST.get(gap_key, float("-inf")) < REFRESH_GAP:
+        await query.answer("⏳ لحظات وجرب مرة ثانية")
+        return
+    _REFRESH_LAST[gap_key] = now
+    data = await fetch_summary(slug, event_id)
+    if data is None:
+        await query.answer("⚽ المصدر ما رد الحين، جرب بعد دقيقة.", show_alert=True)
+        return
+    try:
+        await message.edit_text(details_text(data, slug, _find_cached(key)), reply_markup=_refresh_markup(key),
+                                disable_web_page_preview=True)
+    except TelegramBadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            log.warning("⚽ ما قدرت أحدّث تفاصيل المباراة: %s", exc)
+        await query.answer("✅ ما فيه جديد")
+        return
+    await query.answer("🔄 تم التحديث")

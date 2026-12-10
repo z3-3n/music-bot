@@ -245,6 +245,11 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         football.SETTINGS.clear()
         football._TODAY_LAST.clear()
+        self.off = patch.object(football, "disabled_commands", new=AsyncMock(return_value=set()))
+        self.off.start()
+
+    async def asyncTearDown(self):
+        self.off.stop()
 
     def test_commands_are_known_and_match_with_dispatch_dot(self):
         for command in football.FOOTBALL_COMMANDS:
@@ -322,6 +327,261 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         message = _msg("تفعيل نتائج الكرة", chat_type="private")
         await football.football_command(message)
         self.assertIn("داخل المجموعات", message.reply.await_args.args[0])
+
+
+# ── مقتطفات حقيقية من ESPN summary (10-12-2026، الدوري السعودي) ──
+def _summary(state="in", status="STATUS_SECOND_HALF", clock="67'", home_score="1", away_score="0", events=None):
+    def stats(values):
+        names = ("foulsCommitted", "yellowCards", "redCards", "offsides", "wonCorners", "saves", "possessionPct",
+                 "totalShots", "shotsOnTarget", "penaltyKickGoals", "penaltyKickShots", "totalPasses")
+        return [{"name": n, "displayValue": v} for n, v in zip(names, values)]
+    return {
+        "header": {"competitions": [{
+            "status": {"displayClock": clock, "type": {"name": status, "state": state, "completed": state == "post",
+                                                       "shortDetail": clock}},
+            "competitors": [
+                {"id": "21833", "homeAway": "home", "score": home_score, "team": {"id": "21833", "displayName": "Al Hilal"}},
+                {"id": "21965", "homeAway": "away", "score": away_score, "team": {"id": "21965", "displayName": "Al Nassr"}}]}]},
+        "boxscore": {"teams": [
+            {"homeAway": "away", "team": {"displayName": "Al Nassr"},
+             "statistics": stats(("15", "1", "1", "2", "7", "4", "32.2", "6", "1", "0", "1", "211"))},
+            {"homeAway": "home", "team": {"displayName": "Al Hilal"},
+             "statistics": stats(("7", "2", "0", "1", "11", "1", "67.8", "21", "4", "1", "1", "458"))}]},
+        "keyEvents": events if events is not None else [
+            {"type": {"id": "94", "text": "Yellow Card", "type": "yellow-card"}, "clock": {"displayValue": "27'"},
+             "scoringPlay": False, "team": {"id": "21965", "displayName": "Al Nassr"},
+             "participants": [{"athlete": {"displayName": "Victor Lekhal"}}], "shootout": False},
+            {"type": {"id": "70", "text": "Goal", "type": "goal"}, "clock": {"displayValue": "36'"},
+             "scoringPlay": True, "team": {"id": "21833", "displayName": "Al Hilal"},
+             "participants": [{"athlete": {"displayName": "Alexandre Mendy"}},
+                              {"athlete": {"displayName": "Ruben Neves"}}], "shootout": False},
+            {"type": {"id": "76", "text": "Substitution", "type": "substitution"}, "clock": {"displayValue": "38'"},
+             "scoringPlay": False, "team": {"id": "21833", "displayName": "Al Hilal"},
+             "participants": [{"athlete": {"displayName": "Feras Al Ghamdi"}},
+                              {"athlete": {"displayName": "Mateo Borrell"}}], "shootout": False},
+            {"type": {"id": "93", "text": "Red Card", "type": "red-card"}, "clock": {"displayValue": "45'+1'"},
+             "scoringPlay": False, "team": {"id": "21965", "displayName": "Al Nassr"},
+             "participants": [{"athlete": {"displayName": "Victor Lekhal"}}], "shootout": False},
+            {"type": {"id": "113", "text": "Penalty - Missed", "type": "penalty---missed"},
+             "clock": {"displayValue": "60'"}, "scoringPlay": False, "team": {"id": "21965"},
+             "participants": [{"athlete": {"displayName": "Cristiano Ronaldo"}}], "shootout": False},
+            {"type": {"id": "1", "text": "Kickoff", "type": "kickoff"}, "clock": {"displayValue": "0'"}},
+        ]}
+
+
+class MatchDetailsTests(unittest.TestCase):
+    def test_score_clock_stats_and_key_events_in_arabic(self):
+        text = football.details_text(_summary(), "ksa.1")
+        self.assertIn("الهلال <b>1 - 0</b> النصر", text)
+        self.assertIn("🔴 مباشر 67'", text)
+        self.assertIn("الدوري السعودي", text)
+        self.assertIn("الاستحواذ: <b>68%</b> - <b>32%</b>", text)          # بترتيب صاحب الأرض - الضيف
+        self.assertIn("الركنيات: <b>11</b> - <b>7</b>", text)
+        self.assertIn("التسديدات: <b>21</b> - <b>6</b>", text)
+        self.assertIn("على المرمى: <b>4</b> - <b>1</b>", text)
+        self.assertIn("الأخطاء: <b>7</b> - <b>15</b>", text)
+        self.assertIn("ضربات الجزاء (سجّل/نفّذ): <b>1/1</b> - <b>0/1</b>", text)
+        self.assertIn("🟨 بطاقة صفراء: Victor Lekhal (النصر)", text)
+        self.assertIn("⚽ <b>هدف</b>: Alexandre Mendy (الهلال) — 🅰️ Ruben Neves", text)
+        self.assertIn("🔄 تبديل (الهلال): ⬆️ Feras Al Ghamdi ⬇️ Mateo Borrell", text)
+        self.assertIn("🟥 <b>بطاقة حمراء</b>: Victor Lekhal (النصر)", text)
+        self.assertIn("❌ <b>ضربة جزاء ضايعة</b>: Cristiano Ronaldo (النصر)", text)
+        self.assertNotIn("Kickoff", text)
+        self.assertLess(text.index("27'"), text.index("45'+1'"))         # بالترتيب
+
+    def test_halftime_finished_and_shootout(self):
+        self.assertIn("⏸ استراحة", football.details_text(_summary(status="STATUS_HALFTIME"), "ksa.1"))
+        data = _summary(state="post", status="STATUS_FINAL_PEN", events=[
+            {"type": {"text": "Penalty - Scored", "type": "penalty---scored"}, "scoringPlay": True, "shootout": True,
+             "team": {"id": "21833"}, "participants": [{"athlete": {"displayName": "Malcom"}}]},
+            {"type": {"text": "Penalty - Missed", "type": "penalty---missed"}, "scoringPlay": False, "shootout": True,
+             "team": {"id": "21965"}, "participants": [{"athlete": {"displayName": "Talisca"}}]}])
+        comp = data["header"]["competitions"][0]
+        comp["competitors"][0]["shootoutScore"], comp["competitors"][1]["shootoutScore"] = 4, 3
+        text = football.details_text(data, "ksa.1")
+        self.assertIn("✅ انتهت", text)
+        self.assertIn("ركلات الترجيح: <b>4 - 3</b>", text)
+        self.assertIn("✅ Malcom (الهلال)", text)
+        self.assertIn("❌ Talisca (النصر)", text)
+
+    def test_other_event_kinds(self):
+        teams = {"1": "الهلال"}
+        line = football.event_line({"type": {"text": "Own Goal", "type": "own-goal"}, "scoringPlay": True,
+                                    "clock": {"displayValue": "12'"}, "team": {"id": "1"},
+                                    "participants": [{"athlete": {"displayName": "X"}}]}, teams)
+        self.assertIn("هدف عكسي", line)
+        line = football.event_line({"type": {"text": "Penalty - Scored", "type": "penalty---scored"},
+                                    "scoringPlay": True, "team": {"id": "1"}, "participants": []}, teams)
+        self.assertIn("(ضربة جزاء)", line)
+        line = football.event_line({"type": {"text": "Penalty - Saved", "type": "penalty---saved"},
+                                    "team": {"id": "1"}, "participants": [{"athlete": {"displayName": "Y"}}]}, teams)
+        self.assertIn("صدّها الحارس", line)
+        self.assertIn("الفار", football.event_line({"type": {"text": "VAR - Goal Review", "type": "var"}}, teams))
+        self.assertIn("طرد (إنذار ثاني)", football.event_line({"type": {"text": "Yellow Red Card"}}, teams))
+
+    def test_long_match_keeps_newest_events_under_limit(self):
+        many = [{"type": {"text": "Substitution", "type": "substitution"}, "clock": {"displayValue": f"{i}'"},
+                 "team": {"id": "21833"}, "participants": [{"athlete": {"displayName": "Player " + "x" * 80}}]}
+                for i in range(90)]
+        text = football.details_text(_summary(events=many), "ksa.1")
+        self.assertLessEqual(len(text), football.MAX_MESSAGE)
+        self.assertIn("<code>89'</code>", text)
+        self.assertIn("…", text)
+
+    def test_find_team_by_arabic_or_english_name(self):
+        board = football.parse_scoreboard({"events": [
+            _event(home=("1", "Al Hilal", "1"), away=("2", "Al Nassr", "0")),
+            _event(eid="2", home=("3", "Real Madrid", "0"), away=("4", "Getafe", "0")),
+            _event(eid="3", home=("5", "Sevilla", "0"), away=("6", "Atletico Madrid", "0"))]}, "ksa.1")
+        by = {"ksa.1": board}
+        for query in ("الهلال", "هلال", "الهلال السعودي", "hilal", "النصر"):
+            self.assertEqual([m.key for m in football.find_matches(by, ("ksa.1",), query)], ["ksa.1:1"], query)
+        self.assertEqual(len(football.find_matches(by, ("ksa.1",), "مدريد")), 2)
+        self.assertEqual(football.find_matches(by, ("ksa.1",), "برشلونة"), [])
+        self.assertEqual(football.find_matches(by, ("eng.1",), "الهلال"), [])        # مو من دوريات القروب
+
+
+class MatchCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        football._MATCH_LAST.clear()
+        football._REFRESH_LAST.clear()
+        football._NOTICE_LAST.clear()
+        football.SUMMARIES.clear()
+        football._OFF.clear()
+        now = datetime.now(timezone.utc)
+        self.board = football.parse_scoreboard({"events": [
+            _event(home=("21833", "Al Hilal", "1"), away=("21965", "Al Nassr", "0"), clock="67'", start=now),
+            _event(eid="2", state="post", status="STATUS_FULL_TIME", completed=True, start=now,
+                   home=("5", "Al Ittihad", "2"), away=("6", "Al Ahli", "2")),
+            _event(eid="3", state="pre", status="STATUS_SCHEDULED", start=now + timedelta(hours=2),
+                   home=("7", "Al Shabab", "0"), away=("8", "Al Fateh", "0"))]}, "ksa.1")
+        self.patches = [
+            patch.object(football, "power", new=AsyncMock(return_value=0)),
+            patch.object(football, "get_settings", new=AsyncMock(return_value=(False, ("ksa.1",)))),
+            patch.object(football, "_day_matches", new=AsyncMock(return_value=({"ksa.1": self.board}, set()))),
+            patch.object(football, "disabled_commands", new=AsyncMock(return_value=set())),
+        ]
+        for p in self.patches:
+            p.start()
+
+    async def asyncTearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def test_commands_are_known(self):
+        for text in ("احداث المباراة", ".احداث المباراة الهلال", "أحداث المباراة النصر", "تفاصيل المباراة الهلال",
+                     "احصائيات المباراة الهلال", "تعطيل مباريات اليوم", ".تفعيل احداث المباراة", "تعطيل دوريات الكرة"):
+            self.assertTrue(football._is_football(text), text)
+        for command in (*football.MATCH_PREFIXES, *football.TOGGLE_ON, *football.TOGGLE_OFF):
+            self.assertIn(command, KNOWN_COMMANDS)
+        self.assertFalse(football._is_football("احداثيات"))
+
+    async def test_team_name_brings_live_details_for_everyone_with_refresh_button(self):
+        with patch.object(football, "fetch_summary", new=AsyncMock(return_value=_summary())) as fetch:
+            message = _msg("احداث المباراة الهلال")
+            await football.football_command(message)
+        fetch.assert_awaited_once_with("ksa.1", "1")
+        text = message.reply.await_args.args[0]
+        self.assertIn("الاستحواذ", text)
+        self.assertIn("أبرز الأحداث", text)
+        button = message.reply.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+        self.assertEqual((button.text, button.callback_data), ("🔄 تحديث", "fbm:ksa.1:1"))
+        football.power.assert_not_awaited()
+
+    async def test_no_team_lists_live_then_finished_matches(self):
+        message = _msg("احداث المباراة")
+        await football.football_command(message)
+        rows = message.reply.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual([r[0].callback_data for r in rows], ["fbm:ksa.1:1", "fbm:ksa.1:2"])   # الجاية ما تنعرض
+        self.assertTrue(rows[0][0].text.startswith("🔴 الهلال 1-0 النصر"))
+
+    async def test_upcoming_and_unknown_team(self):
+        message = _msg("احداث المباراة الشباب")
+        await football.football_command(message)
+        self.assertIn("تبدأ الساعة", message.reply.await_args.args[0])
+        message = _msg("احداث المباراة برشلونة")
+        await football.football_command(message)
+        self.assertIn("ما لقيت مباراة", message.reply.await_args.args[0])
+
+    async def test_refresh_button_edits_and_respects_gap(self):
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100), message_id=9, edit_text=AsyncMock())
+        query = SimpleNamespace(data="fbm:ksa.1:1", message=message, answer=AsyncMock())
+        with patch.object(football, "fetch_summary", new=AsyncMock(return_value=_summary())):
+            await football.match_callback(query)
+            self.assertIn("الهلال <b>1 - 0</b> النصر", message.edit_text.await_args.args[0])
+            self.assertIn("تم التحديث", query.answer.await_args.args[0])
+            await football.match_callback(query)
+        self.assertEqual(message.edit_text.await_count, 1)
+        self.assertIn("لحظات", query.answer.await_args.args[0])
+        bad = SimpleNamespace(data="fbm:evil:1", message=message, answer=AsyncMock())
+        await football.match_callback(bad)
+        self.assertEqual(message.edit_text.await_count, 1)
+
+
+class CommandToggleTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        import tempfile
+        from pathlib import Path
+
+        from zina import db
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_patch = patch.object(db, "DB_PATH", str(Path(self.tmp.name) / "t.db"))
+        self.db_patch.start()
+        await football.init_football_db()
+        football._OFF.clear()
+        football._NOTICE_LAST.clear()
+        football._TODAY_LAST.clear()
+        football._MATCH_LAST.clear()
+
+    async def asyncTearDown(self):
+        self.db_patch.stop()
+        self.tmp.cleanup()
+        football._OFF.clear()
+
+    async def test_each_command_has_its_own_toggle_for_main_owner(self):
+        with patch.object(football, "power", new=AsyncMock(return_value=500)):
+            message = _msg("تعطيل مباريات اليوم")
+            await football.football_command(message)
+        self.assertIn("للمالك الأساسي", message.reply.await_args.args[0])
+        self.assertEqual(await football.disabled_commands(-100), set())
+        with patch.object(football, "power", new=AsyncMock(return_value=600)):
+            for text, reply in (("تعطيل مباريات اليوم", "⛔ تم تعطيل مباريات اليوم"),
+                                ("تعطيل احداث المباريات", "⛔ تم تعطيل احداث المباراة"),
+                                ("تعطيل دوريات الكرة", "⛔ تم تعطيل دوريات الكرة")):
+                message = _msg(text)
+                await football.football_command(message)
+                self.assertEqual(message.reply.await_args.args[0], reply)
+                self.assertNotIn("reply_markup", message.reply.await_args.kwargs)
+        football._OFF.clear()                                             # من القاعدة مو من الكاش
+        self.assertEqual(await football.disabled_commands(-100), {"today", "match", "leagues"})
+        self.assertEqual(await football.disabled_commands(-200), set())  # كل قروب لحاله
+
+        with patch.object(football, "power", new=AsyncMock(return_value=900)), \
+                patch.object(football, "_today", new=AsyncMock()) as today, \
+                patch.object(football, "_match_command", new=AsyncMock()) as match:
+            message = _msg("مباريات اليوم")
+            await football.football_command(message)
+            self.assertIn("⚠️ أمر «مباريات اليوم» معطّل", message.reply.await_args.args[0])
+            message = _msg("نتائج الكرة")                                  # نفس الأمر: التنبيه ما يتكرر
+            await football.football_command(message)
+            message.reply.assert_not_awaited()
+            await football.football_command(_msg("احداث المباراة الهلال"))
+            today.assert_not_awaited()
+            match.assert_not_awaited()
+
+        with patch.object(football, "power", new=AsyncMock(return_value=600)):
+            message = _msg("تفعيل مباريات اليوم")
+            await football.football_command(message)
+        self.assertEqual(message.reply.await_args.args[0], "✅ تم تفعيل مباريات اليوم")
+        self.assertEqual(await football.disabled_commands(-100), {"match", "leagues"})
+
+    async def test_disabled_match_command_blocks_refresh_button(self):
+        await football.set_command(-100, "match", False, 1)
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100), message_id=9, edit_text=AsyncMock())
+        query = SimpleNamespace(data="fbm:ksa.1:1", message=message, answer=AsyncMock())
+        await football.match_callback(query)
+        message.edit_text.assert_not_awaited()
+        self.assertIn("معطّل", query.answer.await_args.args[0])
 
 
 if __name__ == "__main__":
