@@ -161,6 +161,17 @@ CREATE TABLE IF NOT EXISTS whisper_rate_settings(
  updated_by INTEGER,
  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS whisper_public(
+ whisper_id INTEGER PRIMARY KEY,
+ max_viewers INTEGER,
+ chosen INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS whisper_public_views(
+ whisper_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ created_at REAL NOT NULL,
+ PRIMARY KEY(whisper_id,user_id)
+);
 CREATE TABLE IF NOT EXISTS whisper_rate_exempt(
  chat_id INTEGER NOT NULL,
  user_id INTEGER NOT NULL,
