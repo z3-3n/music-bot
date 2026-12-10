@@ -33,26 +33,15 @@ jobs:
             open(f"out/{slug}_{eid}_{st}.json", "w").write(r.text)
             print(slug, eid, st, r.status_code, len(r.text))
           def note(s): print("::warning::" + s.replace("\n", " ")[:3500])
-          slug, eid, st = picked[0]
-          j = json.load(open(f"out/{slug}_{eid}_{st}.json"))
-          note(f"{slug} {eid} {st} keys=" + ",".join(j.keys()))
-          bs = j.get("boxscore", {})
-          note("boxscore keys=" + ",".join(bs.keys()))
-          for t in bs.get("teams", [])[:2]:
-            note("team " + str(t.get("team", {}).get("displayName")) + " ha=" + str(t.get("homeAway")) + " stats=" + json.dumps([(x.get("name"), x.get("label"), x.get("displayValue")) for x in t.get("statistics", [])], ensure_ascii=False))
-          ke = j.get("keyEvents", [])
-          note(f"keyEvents n={len(ke)} first=" + json.dumps(ke[0] if ke else None, ensure_ascii=False)[:3000])
-          note("keyEvent types=" + json.dumps(sorted({(k.get("type", {}).get("id"), k.get("type", {}).get("text"), k.get("type", {}).get("type")) for k in ke}, key=str), ensure_ascii=False))
-          goals = [k for k in ke if k.get("scoringPlay")]
-          note("goal ev=" + json.dumps(goals[0] if goals else None, ensure_ascii=False)[:3000])
-          cards = [k for k in ke if "Card" in str(k.get("type", {}).get("text"))]
-          note("card ev=" + json.dumps(cards[0] if cards else None, ensure_ascii=False)[:2500])
-          subs = [k for k in ke if "Substitution" in str(k.get("type", {}).get("text"))]
-          note("sub ev=" + json.dumps(subs[0] if subs else None, ensure_ascii=False)[:2500])
-          hd = j.get("header", {})
-          comp = (hd.get("competitions") or [{}])[0]
-          note("header comp keys=" + ",".join(comp.keys()) + " status=" + json.dumps(comp.get("status"), ensure_ascii=False)[:800])
-          note("competitor0=" + json.dumps({k: v for k, v in (comp.get("competitors") or [{}])[0].items() if k != "team"}, ensure_ascii=False)[:1500])
+          for slug2, eid2, st2 in picked:
+            jj = json.load(open(f"out/{slug2}_{eid2}_{st2}.json"))
+            g = [k for k in jj.get("keyEvents", []) if k.get("scoringPlay")]
+            if g:
+              note("goal ev=" + json.dumps(g[0], ensure_ascii=False)[:3000]); break
+          j = json.load(open(f"out/{picked[0][0]}_{picked[0][1]}_{picked[0][2]}.json"))
+          comp = (j.get("header", {}).get("competitions") or [{}])[0]
+          note("competitor0=" + json.dumps({k: v for k, v in (comp.get("competitors") or [{}])[0].items() if k not in ("team", "linescores", "record")}, ensure_ascii=False)[:1500])
+          note("commentary0=" + json.dumps((j.get("commentary") or [None])[:3], ensure_ascii=False)[:2000])
           alltypes = set()
           for slug2, eid2, st2 in picked:
             jj = json.load(open(f"out/{slug2}_{eid2}_{st2}.json"))
