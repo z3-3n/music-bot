@@ -206,8 +206,7 @@ class GameExpiryTests(unittest.IsolatedAsyncioTestCase):
             answer=AsyncMock(),
         )
 
-    async def test_general_button_wrong_answer_is_one_attempt_and_question_stays_open(self):
-        """مثل مسابقة الأسئلة: الغلط يطلع للمجيب بس (بدون كشف الإجابة)، والسؤال يبقى للباقين."""
+    async def test_general_button_wrong_answer_reveals_correct_option(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = f"{directory}/general-wrong.sqlite3"
             await self._create_general_button_game(db_path)
@@ -217,22 +216,16 @@ class GameExpiryTests(unittest.IsolatedAsyncioTestCase):
                 patch("zina.games.is_feature_enabled", new=AsyncMock(return_value=True)),
             ):
                 await game_answer_button(query)
-                self.assertIn("خطأ ياتنح", query.answer.await_args.args[0])
-                self.assertNotIn("ثاني أكسيد الكربون", query.answer.await_args.args[0])
-                query.message.edit_text.assert_not_awaited()
-                again = self._game_callback(0)                       # نفس العضو ما له محاولة ثانية
-                await game_answer_button(again)
-                self.assertIn("محاولة وحدة", again.answer.await_args.args[0])
-                other = self._game_callback(0)
-                other.from_user = SimpleNamespace(id=99, is_bot=False, full_name="سارة")
-                await game_answer_button(other)
-            text = other.message.edit_text.await_args.args[0]
-            self.assertIn('🏆 الفائز: <a href="tg://user?id=99">سارة</a>', text)
+            query.message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+            query.message.answer.assert_awaited_once_with(
+                "خطأ ياتنح روح قوي معلوماتك اكثر وارجع تعال عندي اسأل😏😜\n"
+                "الإجابة الصحيحة هي: <b>ثاني أكسيد الكربون</b>"
+            )
             async with aiosqlite.connect(db_path) as db:
                 row = await (await db.execute(
                     "SELECT status,winner_id FROM game_sessions WHERE id=1"
                 )).fetchone()
-            self.assertEqual(row, ("completed", 99))
+            self.assertEqual(row, ("completed", None))
 
     async def test_general_button_correct_answer_awards_group_bank_points(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -244,12 +237,10 @@ class GameExpiryTests(unittest.IsolatedAsyncioTestCase):
                 patch("zina.games.is_feature_enabled", new=AsyncMock(return_value=True)),
             ):
                 await game_answer_button(query)
-            text = query.message.edit_text.await_args.args[0]
-            self.assertIn("✅ الإجابة: <b>ثاني أكسيد الكربون</b>", text)
-            self.assertIn('🏆 الفائز: <a href="tg://user?id=88">المجيب</a> (+5 نقاط)', text)
-            self.assertNotIn("88</a>", text.replace("المجيب</a>", ""))       # الاسم مو الآيدي
-            markup = query.message.edit_text.await_args.kwargs["reply_markup"]
-            self.assertEqual(markup.inline_keyboard[0][0].callback_data, "gamere:1")
+            query.message.edit_text.assert_awaited_once_with(
+                '✅ صحيح! الفائز: <a href="tg://user?id=88">المجيب</a>\nأضيفت 5 نقاط إلى بنكه.',
+                reply_markup=None,
+            )
             async with aiosqlite.connect(db_path) as db:
                 points = await (await db.execute(
                     "SELECT points FROM points WHERE chat_id=0 AND user_id=88"
@@ -465,11 +456,13 @@ class ConcurrentQuestionGameTests(unittest.IsolatedAsyncioTestCase):
         rows = await self._statuses()
         self.assertEqual([(r[1], r[2]) for r in rows], [(1, "active"), (2, "active"), (3, "active")])
         self.assertEqual(len({r[3] for r in rows}), 3)                 # كل سؤال برسالته
-        for _ in range(2):
-            await start_game(self._message(1), "سؤال")
-        message = self._message(1)
-        await start_game(message, "سؤال")                              # الحد لكل عضو: 3
-        self.assertIn("عندك 3 أسئلة شغالة", message.answer.await_args.args[0])
+        for _ in range(3):                                             # ما يقول «فيه لعبة شغالة» أبداً
+            message = self._message(1)
+            await start_game(message, "سؤال")
+            self.assertIn("لعبة عامة", message.answer.await_args.args[0])
+        rows = await self._statuses()                                  # كثرت لنفس العضو: الأقدم ينتهي بصمت
+        self.assertEqual([r[2] for r in rows if r[1] == 1], ["expired", "active", "active", "active"])
+        self.assertEqual([r[2] for r in rows if r[1] != 1], ["active", "active"])
 
     async def test_short_s_command_starts_a_question(self):
         from zina import games
@@ -488,44 +481,9 @@ class ConcurrentQuestionGameTests(unittest.IsolatedAsyncioTestCase):
         await games.game_answer_handler(answer)
         text = answer.reply.await_args.args[0]
         self.assertIn('الفائز: <a href="tg://user?id=9">خالد</a>', text)
-        self.assertEqual(answer.reply.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data, "gamere:2")
+        self.assertNotIn("reply_markup", answer.reply.await_args.kwargs)    # بدون زر إعادة
         rows = await self._statuses()
         self.assertEqual([r[2] for r in rows], ["active", "completed"])  # سؤال العاصمة لسا مفتوح
-
-    async def test_replay_button_starts_a_new_question_in_the_same_message(self):
-        from zina import games
-        message = self._message(1)
-        await start_game(message, "سؤال")
-        msg_id = (await self._statuses())[0][3]
-        async with aiosqlite.connect(self.path) as db:
-            await db.execute("UPDATE game_sessions SET status='completed' WHERE id=1")
-            await db.commit()
-        bot_message = SimpleNamespace(chat=SimpleNamespace(id=-5, type="supergroup"), message_id=msg_id,
-                                      edit_text=AsyncMock())
-        query = SimpleNamespace(data="gamere:1", message=bot_message, answer=AsyncMock(),
-                                from_user=SimpleNamespace(id=4, is_bot=False, full_name="ريم"))
-        await games.game_replay_button(query)
-        self.assertIn("لعبة عامة", bot_message.edit_text.await_args.args[0])
-        rows = await self._statuses()
-        self.assertEqual((rows[1][1], rows[1][2], rows[1][3]), (4, "active", msg_id))
-        again = SimpleNamespace(data="gamere:1", message=bot_message, answer=AsyncMock(),
-                                from_user=SimpleNamespace(id=5, is_bot=False, full_name="س"))
-        await games.game_replay_button(again)                          # الضغطة الثانية ما تفتح سؤالين
-        self.assertIn("فيه سؤال شغال", again.answer.await_args.args[0])
-        self.assertEqual(len(await self._statuses()), 2)
-
-    async def test_time_out_reveals_answer_with_replay_button(self):
-        from zina import games
-        with patch("zina.games.random.choice", return_value=("ما عاصمة اليمن؟", "صنعاء")):
-            await start_game(self._message(1), "عواصم")
-        bot = SimpleNamespace(edit_message_text=AsyncMock())
-        await games._game_timeout(bot, 1, -1)
-        text = bot.edit_message_text.await_args.args[0]
-        self.assertIn("انتهى الوقت", text)
-        self.assertIn("صنعاء", text)
-        self.assertEqual(bot.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data,
-                         "gamere:1")
-        self.assertEqual((await self._statuses())[0][2], "expired")
 
 
 class XOBoardsTests(unittest.IsolatedAsyncioTestCase):
@@ -558,9 +516,12 @@ class XOBoardsTests(unittest.IsolatedAsyncioTestCase):
         from zina import db
         return (await db.one("SELECT id FROM xo_games WHERE message_id=?", (mid,)))[0]
 
-    def test_bigger_boards_need_four_in_a_row(self):
+    def test_bigger_boards_need_four_or_five_in_a_row(self):
         from zina.games import xo_lines, xo_need, xo_winner
-        self.assertEqual((xo_need(3, 3), xo_need(5, 6), xo_need(6, 8)), (3, 4, 4))
+        self.assertEqual((xo_need(3, 3), xo_need(5, 6), xo_need(6, 8)), (3, 4, 5))
+        big = "-" * 48
+        self.assertIsNone(xo_winner("XXXX" + big[4:], 6, 8))                   # 6×8: 4 ما تكفي
+        self.assertEqual(xo_winner("XXXXX" + big[5:], 6, 8), "X")
         empty = "-" * 30
         def put(board, cells, s="X"):
             return "".join(s if i in cells else c for i, c in enumerate(board))
@@ -570,24 +531,23 @@ class XOBoardsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(xo_winner(put(empty, {0, 7, 14, 21}), 5, 6), "X")      # مائل
         self.assertEqual(xo_winner(put(empty, {5, 10, 15, 20}), 5, 6), "X")     # مائل عكسي
         self.assertIsNone(xo_winner(put(empty, {4, 5, 6, 7}), 5, 6))            # ما يلف للصف الثاني
-        self.assertTrue(all(len(line) == 4 for line in xo_lines(6, 8)))
+        self.assertTrue(all(len(line) == 4 for line in xo_lines(5, 6)))
+        self.assertTrue(all(len(line) == 5 for line in xo_lines(6, 8)))
 
     def test_ai_and_hint_on_big_board(self):
         import random
 
         from zina import games
         rng = random.Random(3)
-        board = list("-" * 48)
-        for i in (0, 1, 2):
-            board[i] = "X"
-        board = "".join(board)
-        self.assertEqual(games.xo_ai_move(board, "O", rng, 6, 8), 3)            # يسد
-        self.assertEqual(games.xo_hint(board, 6, 8, "X"), (3, "win"))
-        board = board[:3] + "O" + board[4:]
-        for i in (9, 17, 25):
-            board = board[:i] + "O" + board[i + 1:]
-        self.assertEqual(games.xo_ai_move(board, "O", rng, 6, 8), 33)           # يكسب عمودي
-        self.assertEqual(games.xo_hint(board, 6, 8, "X"), (33, "block"))
+        board = "XXX" + "-" * 27                                                # 5×6 (تصف 4)
+        self.assertEqual(games.xo_ai_move(board, "O", rng, 5, 6), 3)            # يسد
+        self.assertEqual(games.xo_hint(board, 5, 6, "X"), (3, "win"))
+        board = "XXXO--" + "---O--" + "---O--" + "-" * 12
+        self.assertEqual(games.xo_ai_move(board, "O", rng, 5, 6), 21)           # يكسب عمودي
+        self.assertEqual(games.xo_hint(board, 5, 6, "X"), (21, "block"))
+        board = "XXXX" + "-" * 44                                               # 6×8 (تصف 5)
+        self.assertEqual(games.xo_ai_move(board, "O", rng, 6, 8), 4)
+        self.assertEqual(games.xo_hint(board, 6, 8, "X"), (4, "win"))
         # لعبة كاملة عشوائية: ما يلعب بخانة محجوزة وما يعلق
         board = "-" * 48
         turn = "X"
@@ -617,7 +577,7 @@ class XOBoardsTests(unittest.IsolatedAsyncioTestCase):
         text = q.message.edit_text.await_args.args[0]
         self.assertIn('<a href="tg://user?id=7">أحمد</a>', text)           # الاسم مو الآيدي
         self.assertNotIn(">7<", text)
-        self.assertIn("4 علامات", text)
+        self.assertIn("5 علامات", text)
         rows = q.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
         self.assertEqual([len(r) for r in rows[:6]], [8] * 6)
         self.assertEqual([b.text for b in rows[6]], ["❓ طريقة اللعب", "💡 تلميح"])
@@ -626,9 +586,9 @@ class XOBoardsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("💡", hint.answer.await_args.args[0])
         cells = [b.text for r in hint.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[:6] for b in r]
         self.assertEqual(cells.count("💡"), 1)
-        # نخلص اللعبة: الإنسان يفوز بصف 4
-        await db.execute("UPDATE xo_games SET board=? WHERE id=?", ("XXX-" + "O" * 3 + "-" * 41, gid))
-        win = self._query(f"xo:m:{gid}:3", mid)
+        # نخلص اللعبة: الإنسان يفوز بصف 5
+        await db.execute("UPDATE xo_games SET board=? WHERE id=?", ("XXXX-" + "O" * 4 + "-" * 39, gid))
+        win = self._query(f"xo:m:{gid}:4", mid)
         await games.xo_callback(win)
         text = win.message.edit_text.await_args.args[0]
         self.assertIn('الفائز: <a href="tg://user?id=7">أحمد</a>', text)

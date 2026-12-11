@@ -328,12 +328,6 @@ CREATE TABLE IF NOT EXISTS game_sessions(
 );
 -- أكثر من سؤال بنفس القروب بنفس الوقت (كل واحد يطلب سؤاله): القيد القديم «سؤال واحد للقروب»
 -- ينشال في init_db (OBSOLETE_INDEXES)
-CREATE TABLE IF NOT EXISTS game_attempts(
- session_id INTEGER NOT NULL,
- user_id INTEGER NOT NULL,
- answered_at REAL NOT NULL,
- PRIMARY KEY(session_id,user_id)
-);
 CREATE INDEX IF NOT EXISTS idx_game_sessions_chat_status
  ON game_sessions(chat_id,status,expires_at);
 CREATE TABLE IF NOT EXISTS ai_quiz_sessions(

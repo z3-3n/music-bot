@@ -195,23 +195,13 @@ def is_correct_answer(user_answer: str, stored_answer: str) -> bool:
     return any(normalize_answer(user_answer) == normalize_answer(answer) for answer in accepted)
 
 
-GAME_MAX_ACTIVE_PER_CHAT = 15     # أسئلة شغالة بنفس الوقت بالقروب
-GAME_MAX_ACTIVE_PER_USER = 3      # لكل عضو
-_game_timers: dict[int, asyncio.Task] = {}
-_replay_locks: dict[tuple[int, int], asyncio.Lock] = {}
+# أكثر من سؤال بنفس الوقت لأكثر من شخص — ما فيه «فيه لعبة شغالة». لو كثرت مرة، الأقدم ينتهي بصمت.
+GAME_MAX_ACTIVE_PER_CHAT = 20
+GAME_MAX_ACTIVE_PER_USER = 3
 
 
 def _mention(user_id: int, name: str | None) -> str:
     return f'<a href="tg://user?id={user_id}">{html.escape(name or "لاعب")}</a>'
-
-
-def game_replay_keyboard(session_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🔁 العب مرة ثانية", callback_data=f"gamere:{session_id}")]])
-
-
-def _game_header(game_name: str, question: str) -> str:
-    return f"🎮 <b>لعبة {html.escape(game_name)}</b>\n{html.escape(question)}"
 
 
 class ActiveGameFilter(BaseFilter):
@@ -237,7 +227,7 @@ async def _active_text_games(chat_id: int):
 
 
 async def _create_session(chat_id: int, user_id: int, canonical: str):
-    """سؤال جديد ← (رقم الجلسة، النص، الأزرار، المدة) أو نص الرفض لو فيه أسئلة كثيرة شغالة."""
+    """سؤال جديد ← (رقم الجلسة، النص، الأزرار، المدة)."""
     questions = GAME_PACK[canonical]
     question, answer = pick_question(questions, await _recent_questions(chat_id, canonical))
     options = GENERAL_BUTTON_OPTIONS.get(question)
@@ -255,17 +245,13 @@ async def _create_session(chat_id: int, user_id: int, canonical: str):
             "AND status='active' AND expires_at<=?",
             (chat_id, now),
         )
-        mine = await (await db.execute(
-            "SELECT COUNT(*) FROM game_sessions WHERE chat_id=? AND created_by=? AND status='active'",
-            (chat_id, user_id))).fetchone()
-        if mine[0] >= GAME_MAX_ACTIVE_PER_USER:
-            await db.commit()
-            return f"⏳ عندك {mine[0]} أسئلة شغالة، جاوب عليها أو انتظر وقتها يخلص."
-        total = await (await db.execute(
-            "SELECT COUNT(*) FROM game_sessions WHERE chat_id=? AND status='active'", (chat_id,))).fetchone()
-        if total[0] >= GAME_MAX_ACTIVE_PER_CHAT:
-            await db.commit()
-            return "⏳ فيه أسئلة كثيرة شغالة الحين بالقروب، جاوبوا عليها أول."
+        for where, args, keep in (("created_by=?", (chat_id, user_id), GAME_MAX_ACTIVE_PER_USER),
+                                  ("1=1", (chat_id,), GAME_MAX_ACTIVE_PER_CHAT)):
+            await db.execute(                         # كثرت: الأقدم ينتهي (بدون رسالة)
+                f"UPDATE game_sessions SET status='expired' WHERE id IN (SELECT id FROM game_sessions "
+                f"WHERE chat_id=? AND {where} AND status='active' ORDER BY id DESC LIMIT -1 OFFSET ?)",
+                (*args, keep - 1),
+            )
         cursor = await db.execute(
             "INSERT INTO game_sessions(chat_id,game_name,question,answer,created_by,reward,expires_at,options_json) "
             "VALUES(?,?,?,?,?,?,?,?)",
@@ -275,7 +261,7 @@ async def _create_session(chat_id: int, user_id: int, canonical: str):
         await db.commit()
     text = format_game_prompt(canonical, question, REWARD_POINTS, duration_label, use_buttons=bool(options))
     markup = general_game_keyboard(session_id, options) if options else None
-    return session_id, text, markup, duration
+    return session_id, text, markup
 
 
 async def _bind_message(session_id: int, message_id) -> None:
@@ -293,48 +279,6 @@ async def _cancel_session(session_id: int) -> None:
         await db.commit()
 
 
-def _schedule_timeout(bot, session_id: int, duration: float) -> None:
-    if bot is None:
-        return
-    old = _game_timers.pop(session_id, None)
-    if old and not old.done():
-        old.cancel()
-    try:
-        _game_timers[session_id] = asyncio.get_running_loop().create_task(
-            _game_timeout(bot, session_id, duration))
-    except RuntimeError:
-        pass
-
-
-async def _game_timeout(bot, session_id: int, duration: float) -> None:
-    """خلص الوقت وما أحد جاوب صح ← الإجابة تنكشف وزر «العب مرة ثانية»."""
-    try:
-        await asyncio.sleep(duration + 1)
-        async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute("BEGIN IMMEDIATE")
-            row = await (await db.execute(
-                "SELECT chat_id,message_id,game_name,question,answer FROM game_sessions WHERE id=? AND status='active'",
-                (session_id,))).fetchone()
-            if not row:
-                await db.rollback()
-                return
-            await db.execute("UPDATE game_sessions SET status='expired' WHERE id=? AND status='active'", (session_id,))
-            await db.commit()
-        chat_id, message_id, game_name, question, answer = row
-        if message_id:
-            await bot.edit_message_text(
-                f"{_game_header(game_name, question)}\n\n⌛ انتهى الوقت وما أحد جاوب صح.\n"
-                f"✅ الإجابة الصحيحة: <b>{html.escape(answer.split('|')[0])}</b>",
-                chat_id=chat_id, message_id=message_id, reply_markup=game_replay_keyboard(session_id))
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001
-        logger.info("Could not close expired game %s", session_id, exc_info=True)
-    finally:
-        if _game_timers.get(session_id) is asyncio.current_task():
-            _game_timers.pop(session_id, None)
-
-
 async def start_game(m: Message, game_name: str):
     if m.chat.type == "private" or not m.from_user:
         await m.answer("الألعاب تعمل داخل المجموعات.")
@@ -346,11 +290,7 @@ async def start_game(m: Message, game_name: str):
     if not GAME_PACK.get(canonical):
         await m.answer("هذه اللعبة لم تُفعّل في حزمة الألعاب الحالية.")
         return
-    created = await _create_session(m.chat.id, m.from_user.id, canonical)
-    if isinstance(created, str):
-        await m.answer(created)
-        return
-    session_id, text, markup, duration = created
+    session_id, text, markup = await _create_session(m.chat.id, m.from_user.id, canonical)
     try:
         sent = await m.answer(text, reply_markup=markup)
     except TelegramAPIError:
@@ -359,7 +299,6 @@ async def start_game(m: Message, game_name: str):
         logger.exception("Telegram rejected game prompt for session %s", session_id)
         return
     await _bind_message(session_id, getattr(sent, "message_id", None))
-    _schedule_timeout(getattr(m, "bot", None), session_id, duration)
 
 
 SAFE_ENTERTAINMENT = {
@@ -423,7 +362,7 @@ async def games_list_command(m: Message):
         return
     names = "، ".join(GAME_PACK.keys())
     aliases = "، ".join(f"{alias} ← {target}" for alias, target in GAME_ALIASES.items())
-    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.\nلعبة <b>عامة/سؤال/س</b> تستخدم أربعة أزرار — لكل عضو محاولة وحدة وأول إجابة صحيحة تفوز، وكل واحد يقدر يطلب سؤاله بنفس الوقت. <b>اكس او</b>: لوحات 3×3 و5×6 و6×8. لعبة مستقلة: <b>سؤال ذكاء</b> — سؤال مولد بأزرار، وأول إجابة تحسمه.")
+    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.\nلعبة <b>عامة/سؤال/س</b> تستخدم أربعة أزرار، والإجابة الخاطئة تكشف الصحيح — وكل واحد يقدر يطلب سؤاله بنفس الوقت. <b>اكس او</b>: لوحات 3×3 و5×6 و6×8. لعبة مستقلة: <b>سؤال ذكاء</b> — سؤال مولد بأزرار، وأول إجابة تحسمه.")
 
 
 @router.message(F.text.regexp(
@@ -474,13 +413,9 @@ async def game_answer_handler(m: Message):
             f"الفوز بلعبة {session['game_name']}", f"game:{session['id']}:{m.from_user.id}",
         )
         await db.commit()
-    timer = _game_timers.pop(session["id"], None)
-    if timer and not timer.done():
-        timer.cancel()
     await m.reply(
         f"🎉 إجابة صحيحة! الفائز: {_mention(m.from_user.id, m.from_user.full_name)}\n"
-        f"أضيف إلى رصيدك {int(session['reward'])} نقاط في بنك زينا.",
-        reply_markup=game_replay_keyboard(session["id"]),
+        f"أضيف إلى رصيدك {int(session['reward'])} نقاط في بنك زينا."
     )
 
 
@@ -500,12 +435,13 @@ async def game_answer_button(query: CallbackQuery):
         return
 
     outcome = None
+    expired = False
     now = time.time()
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await db.execute("BEGIN IMMEDIATE")
         cursor = await db.execute(
-            "SELECT chat_id,message_id,game_name,question,answer,options_json,status,reward,expires_at "
+            "SELECT chat_id,message_id,answer,options_json,status,reward,expires_at "
             "FROM game_sessions WHERE id=?",
             (session_id,),
         )
@@ -528,7 +464,7 @@ async def game_answer_button(query: CallbackQuery):
                 (session_id,),
             )
             await db.commit()
-            outcome = "expired"
+            expired = True
         else:
             try:
                 options = json.loads(session["options_json"] or "[]")
@@ -538,26 +474,17 @@ async def game_answer_button(query: CallbackQuery):
                 await db.rollback()
                 await query.answer("الخيار المحدد غير صالح.", show_alert=True)
                 return
-            # مثل مسابقة الأسئلة: لكل عضو محاولة وحدة، وأول إجابة صحيحة تفوز
-            attempt = await db.execute(
-                "INSERT OR IGNORE INTO game_attempts(session_id,user_id,answered_at) VALUES(?,?,?)",
-                (session_id, query.from_user.id, now),
-            )
-            if attempt.rowcount != 1:
-                await db.rollback()
-                await query.answer("جاوبت على هذا السؤال قبل — لكل عضو محاولة وحدة 🙂", show_alert=True)
-                return
             correct = is_correct_answer(str(options[option_id]), session["answer"])
+            cursor = await db.execute(
+                "UPDATE game_sessions SET status='completed',winner_id=?,completed_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND status='active'",
+                (query.from_user.id if correct else None, session_id),
+            )
+            if cursor.rowcount != 1:
+                await db.rollback()
+                await query.answer("سبق أن حُسمت هذه اللعبة.", show_alert=True)
+                return
             if correct:
-                cursor = await db.execute(
-                    "UPDATE game_sessions SET status='completed',winner_id=?,completed_at=CURRENT_TIMESTAMP "
-                    "WHERE id=? AND status='active'",
-                    (query.from_user.id, session_id),
-                )
-                if cursor.rowcount != 1:
-                    await db.rollback()
-                    await query.answer("سبق أن حُسمت هذه اللعبة.", show_alert=True)
-                    return
                 await apply_points_in_transaction(
                     db,
                     session["chat_id"],
@@ -571,82 +498,38 @@ async def game_answer_button(query: CallbackQuery):
                 outcome = "wrong"
             await db.commit()
 
-    header = _game_header(session["game_name"], session["question"])
-    answer = html.escape(str(session["answer"]).split("|")[0])
-    if outcome == "expired":
+    if expired:
         try:
-            await query.message.edit_text(
-                f"{header}\n\n⌛ انتهى الوقت.\n✅ الإجابة الصحيحة: <b>{answer}</b>",
-                reply_markup=game_replay_keyboard(session_id))
+            await query.message.edit_text("⌛ انتهى وقت اللعبة. ابدأ لعبة جديدة.", reply_markup=None)
         except TelegramAPIError:
             logger.info("Could not mark expired button game %s", session_id)
         await query.answer("انتهى وقت اللعبة.", show_alert=True)
         return
     if outcome == "wrong":
-        await query.answer(f"❌ {WRONG_GENERAL_GAME_TEXT}", show_alert=True)
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except TelegramAPIError:
+            logger.info("Could not remove resolved game buttons %s", session_id)
+        await query.answer("تم تسجيل إجابتك.")
+        await query.message.answer(
+            f"{WRONG_GENERAL_GAME_TEXT}\n"
+            f"الإجابة الصحيحة هي: <b>{html.escape(session['answer'])}</b>"
+        )
         return
     if outcome == "correct":
-        timer = _game_timers.pop(session_id, None)
-        if timer and not timer.done():
-            timer.cancel()
         try:
             await query.message.edit_text(
-                f"{header}\n\n✅ الإجابة: <b>{answer}</b>\n"
-                f"🏆 الفائز: {_mention(query.from_user.id, query.from_user.full_name)} "
-                f"(+{int(session['reward'])} نقاط)",
-                reply_markup=game_replay_keyboard(session_id),
+                f"✅ صحيح! الفائز: {_mention(query.from_user.id, query.from_user.full_name)}\n"
+                f"أضيفت {int(session['reward'])} نقاط إلى بنكه.",
+                reply_markup=None,
             )
         except TelegramAPIError:
             logger.exception("Could not edit resolved button game %s", session_id)
         await query.answer("✅ إجابة صحيحة!")
 
 
-@router.callback_query(F.data.startswith("gamere:"))
-async def game_replay_button(query: CallbackQuery):
-    """«🔁 العب مرة ثانية»: سؤال جديد من نفس اللعبة بنفس الرسالة."""
-    try:
-        old_id = int((query.data or "").split(":", 1)[1])
-    except (ValueError, IndexError):
-        await query.answer("زر غير صالح.", show_alert=True)
-        return
-    message = query.message
-    if not message or message.chat.type == "private" or not query.from_user or query.from_user.is_bot:
-        await query.answer()
-        return
-    if not await is_feature_enabled(message.chat.id, "games_enabled"):
-        await query.answer("الألعاب متوقفة في هذه المجموعة.", show_alert=True)
-        return
-    old = await one("SELECT chat_id,game_name FROM game_sessions WHERE id=?", (old_id,))
-    if not old or old[0] != message.chat.id or old[1] not in GAME_PACK:
-        await query.answer("هذه اللعبة غير موجودة.", show_alert=True)
-        return
-    lock = _replay_locks.setdefault((message.chat.id, message.message_id), asyncio.Lock())
-    async with lock:
-        busy = await one(
-            "SELECT 1 FROM game_sessions WHERE chat_id=? AND message_id=? AND status='active' AND expires_at>?",
-            (message.chat.id, message.message_id, time.time()))
-        if busy:
-            await query.answer("فيه سؤال شغال بهذي الرسالة 🙂", show_alert=True)
-            return
-        created = await _create_session(message.chat.id, query.from_user.id, old[1])
-        if isinstance(created, str):
-            await query.answer(created, show_alert=True)
-            return
-        session_id, text, markup, duration = created
-        await _bind_message(session_id, message.message_id)
-    try:
-        await message.edit_text(text, reply_markup=markup)
-    except TelegramAPIError:
-        await _cancel_session(session_id)
-        logger.info("Could not replay game in message %s", message.message_id, exc_info=True)
-        await query.answer("ما قدرت أبدأ سؤال جديد، اكتب اسم اللعبة.", show_alert=True)
-        return
-    _schedule_timeout(getattr(query, "bot", None) or getattr(message, "bot", None), session_id, duration)
-    await query.answer("🔁 سؤال جديد")
-
-
 # Interactive two-player XO. No wagering or point stakes.
-# ثلاث لوحات: 3×3 (تصف 3) و5×6 و6×8 (تصف 4). أكثر من لعبة بنفس القروب بنفس الوقت.
+# ثلاث لوحات: 3×3 (تصف 3) و5×6 (تصف 4) و6×8 (تصف 5). أكثر من لعبة بنفس القروب بنفس الوقت.
 XO_WIN_LINES = (
     (0, 1, 2), (3, 4, 5), (6, 7, 8),
     (0, 3, 6), (1, 4, 7), (2, 5, 8),
@@ -658,8 +541,10 @@ XO_MAX_OPEN = 12                                        # ألعاب مفتوح�
 
 
 def xo_need(rows: int = 3, cols: int = 3) -> int:
-    """كم علامة ورا بعض عشان يفوز: 3 باللوحة الصغيرة و4 بالكبيرة."""
-    return 3 if rows * cols <= 9 else 4
+    """كم علامة ورا بعض عشان يفوز: 3×3 ← 3، و5×6 ← 4، و6×8 ← 5."""
+    if rows * cols <= 9:
+        return 3
+    return 5 if rows * cols >= 48 else 4
 
 
 @functools.lru_cache(maxsize=8)
@@ -727,8 +612,8 @@ def _xo_minimax(board: str, me: str, turn: str) -> int:
     return max(scores) if turn == me else min(scores)
 
 
-_XO_ATTACK = (1, 12, 150, 2000, 30000)
-_XO_DEFENSE = (1, 10, 120, 1600, 25000)
+_XO_ATTACK = (1, 12, 150, 2000, 30000, 400000)
+_XO_DEFENSE = (1, 10, 120, 1600, 25000, 300000)
 
 
 def _xo_scores(board: str, me: str, rows: int, cols: int) -> list[tuple[float, int]]:
@@ -814,8 +699,9 @@ def xo_help_text(rows: int = 3, cols: int = 3) -> str:
     if (rows, cols) == (3, 3):
         return ("❌⭕ كل لاعب يحط علامته بدوره بخانة فاضية. أول واحد يصف 3 علامات ورا بعض "
                 "(أفقي أو عمودي أو مائل) يفوز. نصيحة: ابدأ بالوسط وسدّ على خصمك.")
-    return ("❌⭕ نفس فكرة XO بس اللوحة أكبر: أول واحد يصف 4 علامات ورا بعض (أفقي أو عمودي أو مائل) يفوز. "
-            "نصيحة: لو خصمك صف 3 سدّ عليه، وابنِ خطين مع بعض.")
+    need = xo_need(rows, cols)
+    return (f"❌⭕ نفس فكرة XO بس اللوحة أكبر: أول واحد يصف {need} علامات ورا بعض (أفقي أو عمودي أو مائل) يفوز. "
+            f"نصيحة: لو خصمك صف {need - 1} سدّ عليه، وابنِ خطين مع بعض.")
 
 
 def _xo_help_button(game_id: int) -> InlineKeyboardButton:
