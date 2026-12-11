@@ -384,6 +384,26 @@ async def custom_emoji_id_command(message: Message):
     await message.reply("معرّف الإيموجي المميز:\n" + "\n".join(f"<code>{value}</code>" for value in unique_ids))
 
 
+ID_CARD_TEMPLATE = (
+    "𝙽𝙰𝙼𝙴 #الاسم\n"
+    "𝙺𝚂𝙴 #اليوزر\n"
+    "𝚂𝚃𝙰 #الرتبه\n"
+    "𝙼𝚂𝙶 #الرسائل\n"
+    "𝙸𝙳 #الايدي\n"
+    "𝚃𝙸𝚃𝙻𝙴 #اللقب\n"
+    "𝙱𝙸𝙾 #البايو ௸"
+)
+
+
+async def identity_card(bot, chat_id: int, user):
+    """بطاقة «ايدي» (النص + زر الاسم والإعجاب) — نفسها يستخدمها «نادهم»."""
+    card = await render_reply_template(bot, chat_id, user, ID_CARD_TEMPLATE)
+    mention = f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
+    card = f"{custom_emoji('🌟', 0)} <b>{mention}</b>\n{card}"
+    likes = await _profile_likes_count(user.id)
+    return card, _profile_keyboard(user.id, user.full_name, user.username, likes)
+
+
 @router.message(F.text.in_({".ايدي", "ايدي", ".ا", "ا"}))
 async def text_id_command(m: Message):
     if m.chat.type != "private" and not await is_feature_enabled(m.chat.id, "id_enabled"):
@@ -392,20 +412,7 @@ async def text_id_command(m: Message):
     user = await resolve_member_target(m) or m.from_user
     if not user:
         return
-    card_template = (
-        "𝙽𝙰𝙼𝙴 #الاسم\n"
-        "𝙺𝚂𝙴 #اليوزر\n"
-        "𝚂𝚃𝙰 #الرتبه\n"
-        "𝙼𝚂𝙶 #الرسائل\n"
-        "𝙸𝙳 #الايدي\n"
-        "𝚃𝙸𝚃𝙻𝙴 #اللقب\n"
-        "𝙱𝙸𝙾 #البايو ௸"
-    )
-    card = await render_reply_template(m.bot, m.chat.id, user, card_template)
-    mention = f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
-    card = f"{custom_emoji('🌟', 0)} <b>{mention}</b>\n{card}"
-    likes = await _profile_likes_count(user.id)
-    keyboard = _profile_keyboard(user.id, user.full_name, user.username, likes)
+    card, keyboard = await identity_card(m.bot, m.chat.id, user)
     photo_setting = await one(
         "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='id_with_photo'",
         (m.chat.id,),

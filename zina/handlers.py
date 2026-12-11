@@ -2342,3 +2342,10 @@ async def text_handler(m: Message):
 async def bot_added(event: ChatMemberUpdated, bot: Bot):
     if event.new_chat_member.status in ("administrator","member"):
         await ensure_group(event.chat.id)
+    # تنبيه خاص المالك: إضافة/إزالة/حظر زينا، أو حظرها في الخاص
+    from zina.owner_notify import notify_owner_membership
+
+    try:
+        await notify_owner_membership(event, bot)
+    except Exception:  # noqa: BLE001 — التنبيه ما يكسر تسجيل القروب
+        logger.exception("owner membership notice failed for %s", event.chat.id)
