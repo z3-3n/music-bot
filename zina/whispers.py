@@ -1035,16 +1035,8 @@ async def whisper_content_input(message: Message):
                 return
         await message.answer("الحد الأقصى للنص 500 حرف وللتعليق على الوسائط 1024 حرفاً.")
         return
-    expects_text = state in ("awaiting_text", "editing_text")
-    if (content[0] == "text") != expects_text:
-        if message.chat.type != "private":
-            try:
-                await message.delete()
-            except TelegramAPIError:
-                await message.answer("لم أستطع إخفاء المحتوى؛ تحقق من صلاحية حذف الرسائل. لم أحفظه.")
-                return
-        await message.answer("اخترت نوعاً مختلفاً للمحتوى؛ أرسل نصاً." if expects_text else "اخترت الوسائط؛ أرسل صورة أو فيديو أو صوتاً أو ملفاً.")
-        return
+    # النوع اللي انرسل هو اللي ينحفظ (نص أو وسائط) — ما نرفض لو اختلف عن الزر المختار،
+    # عشان التعديل ما يعلق ويطلب وسائط وهو كاتب نص (أو العكس).
     if message.chat.type != "private":
         try:
             await message.delete()
@@ -1302,6 +1294,62 @@ async def _reveal_whisper_content(bot, whisper_id: int, recipient_id: int):
         (time.time(), content_message.message_id, whisper_id),
     )
     return "read", whisper, content_message
+
+
+async def _edit_sent_in_place(bot, whisper) -> bool:
+    """تعديل همسة مرسلة: نفس بطاقتها بالقروب تتعدل (ما تنحذف وتنرسل جديدة).
+    يرجع False لو ما قدرنا نعدل البطاقة ← يكمل المسار القديم (سحب + إرسال من جديد)."""
+    whisper_id = whisper["id"]
+    card_id = whisper["group_notification_message_id"]
+    if not card_id:
+        return False
+    updated = {
+        **whisper,
+        "content_type": whisper["pending_content_type"], "text_content": whisper["pending_text"],
+        "media_file_id": whisper["pending_media_file_id"], "caption": whisper["pending_caption"],
+        "entities_json": whisper["pending_entities_json"], "read_at": None, "state": "sent",
+    }
+    public = await _public_info(whisper_id)
+    try:
+        username = (await bot.get_me()).username
+        await bot.edit_message_text(
+            chat_id=whisper["group_id"], message_id=card_id,
+            text=_group_card_body(updated, public, 0),
+            reply_markup=_group_recipient_keyboard(username, whisper_id, updated) if username else None,
+        )
+    except TelegramAPIError as error:
+        if "message is not modified" not in str(error).casefold():
+            logger.info("Could not edit whisper card %s in place: %s", whisper_id, error)
+            return False
+    if whisper["read_message_id"]:                     # المحتوى القديم اللي انفتح بالخاص ما يبقى
+        try:
+            await bot.delete_message(whisper["recipient_id"], whisper["read_message_id"])
+        except TelegramAPIError:
+            logger.info("Could not remove old revealed whisper content %s", whisper_id)
+    if public:
+        await execute("DELETE FROM whisper_public_views WHERE whisper_id=?", (whisper_id,))
+    await execute(
+        "UPDATE whispers SET state='sent',content_type=pending_content_type,"
+        "text_content=pending_text,media_file_id=pending_media_file_id,caption=pending_caption,"
+        "entities_json=pending_entities_json,pending_content_type=NULL,pending_text='',"
+        "pending_media_file_id=NULL,pending_caption='',pending_entities_json='[]',"
+        "read_message_id=NULL,read_at=NULL,expires_at=NULL,updated_at=CURRENT_TIMESTAMP "
+        "WHERE id=? AND sender_id=?",
+        (whisper_id, whisper["sender_id"]),
+    )
+    for key in [key for key in _PAGE_CURSOR if key[0] == whisper_id]:
+        _PAGE_CURSOR.pop(key, None)
+    if whisper["notification_message_id"]:
+        try:
+            await bot.edit_message_text(
+                chat_id=whisper["recipient_id"], message_id=whisper["notification_message_id"],
+                text=f"📩 <b>همسة من {html.escape(whisper['sender_name'])} (معدّلة)</b>\n"
+                     f"في مجموعة: {html.escape(whisper['group_name'] or '')}. اضغط «رؤية الهمسة» لعرضها.",
+                reply_markup=_recipient_keyboard(updated),
+            )
+        except TelegramAPIError:
+            logger.info("Could not edit private whisper notice %s", whisper_id)
+    return True
 
 
 async def _mark_group_card_read(bot, whisper) -> None:
@@ -1879,6 +1927,12 @@ async def whisper_callback(query: CallbackQuery):
             if was_sent and not await _whispers_enabled(whisper["group_id"]):
                 await query.answer("الهمسات معطلة؛ لم أغيّر النسخة المرسلة.", show_alert=True)
                 return
+            if was_sent and await _edit_sent_in_place(query.bot, whisper):
+                await query.answer("تم تعديل الهمسة.")
+                await _wipe_sender_trail(query.bot, whisper["sender_id"], whisper_id,
+                                         getattr(query.message, "message_id", None))
+                await _send_sent_card(query.bot, whisper, f"✅ تم تعديل همستك #{whisper_id} بنفس رسالتها.")
+                return
             if was_sent and not await _delete_delivery_messages(query.bot, whisper):
                 await query.answer("تعذر سحب النسخة القديمة؛ لم أغيّر الهمسة.", show_alert=True)
                 return
@@ -1921,7 +1975,9 @@ async def whisper_callback(query: CallbackQuery):
             and query.message.chat.id == whisper["group_id"]
             and query.message.message_id == whisper["group_notification_message_id"]
         )
-        if on_group_card and query.from_user.id == whisper["sender_id"]:
+        in_source_group = query.message is not None and query.message.chat.id == whisper["group_id"]
+        if query.from_user.id == whisper["sender_id"] and (on_group_card or in_source_group):
+            # المرسل يشوف همسته بس: ما تنحسب قراءة ولا تتغير البطاقة ولا يوصل إشعار لأحد
             await query.answer(_sender_popup(whisper, query.from_user.id), show_alert=True)
             return
         public = await _public_info(whisper_id)

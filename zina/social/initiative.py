@@ -1,9 +1,10 @@
-"""نايا تشغّل القروبات النايمة: لو سكت القروب 5 لين 10 دقايق، تفتح سالفة.
+"""نايا تشغّل القروبات النايمة: لو سكت القروب دقيقتين، تفتح سالفة.
 
 فكرتها الأساسية إحياء القروبات الميتة، فما تتوقف ولا تنتظر:
-- سكت القروب (لا أعضاء ولا هي) ← بعد 5–10 دقايق بالكثير تفتح سالفة
-  (نشيط 5–7 · متوسط 6–9 · هادئ 8–10 دقايق، عشوائي داخلها عشان ما تبان آلية).
-- فتحت سالفة وما أحد رد ← تكرر بعد نفس المدة بسالفة ثانية وأسلوب مختلف. ما فيه تراجع ولا توقف.
+- سكت القروب (لا أعضاء ولا هي) ← بعد دقيقتين تفتح سالفة (طلب المالك: تحكي كل دقيقتين).
+- فتحت سالفة وما أحد رد ← تكرر بعد دقيقتين بسالفة ثانية وأسلوب مختلف. ما فيه تراجع ولا توقف.
+- القروب يسولف بس فيه 1–3 أشخاص بس ← كل دقيقتين تنادي بالمنشن واحد أو اثنين تعرفهم (كتبوا بالقروب
+  آخر 30 يوم) وساكتين، تدخلهم بالسالفة. نفس الشخص ما تناديه مرة ثانية قبل ساعتين.
 - طول اليوم، بدون أوقات محددة.
 - لو الأعضاء يسولفون ← ما تقاطعهم (القروب أصلاً صاحي). ولو أحد كتب وهي «تكتب...» تلغي.
 - تتشغل مع تفعيل نايا من زينا (ما لها زر مستقل). SOCIAL_INITIATIVES=0 بـ .env إيقاف طوارئ بس.
@@ -20,6 +21,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -32,12 +34,19 @@ log = logging.getLogger("zina.social.initiative")
 
 TOPICS_PATH = Path(__file__).resolve().parent / "data" / "topics.json"
 
-# كم ثانية سكوت قبل ما تحكي (عشوائي بين الرقمين) — بالكثير 10 دقايق
+# كم ثانية سكوت قبل ما تحكي — دقيقتين لكل المستويات (طلب المالك)
 SILENCE = {
-    "active": (5 * 60, 7 * 60),
-    "medium": (6 * 60, 9 * 60),
-    "quiet": (8 * 60, 10 * 60),
+    "active": (2 * 60, 2 * 60),
+    "medium": (2 * 60, 2 * 60),
+    "quiet": (2 * 60, 2 * 60),
 }
+# القروب يسولف بس قليلين ← تنادي الساكتين اللي تعرفهم
+CALL_EVERY = 2 * 60                 # كل دقيقتين بالكثير
+FEW_WINDOW = 10 * 60                # «يسولفون دحين» = كتبوا آخر 10 دقايق
+FEW_MAX = 3                         # 3 أشخاص أو أقل
+CALL_PICK = 2                       # كم شخص تنادي بالمرة
+CALL_REPEAT = 2 * 3600              # نفس الشخص ما تناديه قبل ساعتين
+KNOWN_DAYS = 30                     # «تعرفهم» = كتبوا بالقروب آخر 30 يوم
 CHECK_SECONDS = 30
 AI_FAIL_RETRY = 3 * 60              # الذكاء أو الإرسال فشل ← تحاول بعد 3 دقايق
 AI_RESERVE = 0.25                   # ربع حد الذكاء اليومي محجوز لردودها على الناس
@@ -54,6 +63,7 @@ class State:
     today: int = 0
     unanswered: int = 0             # سوالف قبل الأخيرة ورا بعض وما أحد كتب بينها
     open_id: int = 0                # آخر سالفة لسا ما أحد كتب بعدها (رقمها بالقاعدة)
+    last_call: float = 0.0          # آخر مرة نادت فيها الساكتين
     used: dict[str, float] = field(default_factory=dict)       # موضوع ← آخر مرة
     recent_cats: list[str] = field(default_factory=list)
     stats: dict[str, list[int]] = field(default_factory=dict)  # نوع ← [مرات، تفاعل]
@@ -61,7 +71,8 @@ class State:
 
 _STATE: dict[int, State] = {}
 _RUNNING: set[int] = set()
-_EVENT_END: dict[int, float] = {}       # آخر فعالية خلصت بكل قروب (بعدها مدة سكوت جديدة 5–10 دقايق)
+_CALLED: dict[tuple[int, int], float] = {}   # (قروب، عضو) ← آخر مرة نادته
+_EVENT_END: dict[int, float] = {}       # آخر فعالية خلصت بكل قروب (بعدها مدة سكوت جديدة دقيقتين)
 _BACKGROUND: set[asyncio.Task] = set()
 _sleep = asyncio.sleep              # الاختبارات تبدّله
 
@@ -175,11 +186,20 @@ def decide(chat_id: int, group: settings.GroupSettings, now: float, *, ai_left: 
     if not st.target:
         st.target = rng.uniform(*silence_range(group.activity_level))
     last_human = activity.last_human(chat_id)
+    reserve_ok = ai_left >= max(1, int(ai_limit * AI_RESERVE))
     if now - max(last_human, st.last_at, _EVENT_END.get(chat_id, 0.0)) < st.target:
-        return "chatting" if last_human >= max(st.last_at, _EVENT_END.get(chat_id, 0.0)) else "waiting"
-    if ai_left < max(1, int(ai_limit * AI_RESERVE)):
+        chatting = last_human >= max(st.last_at, _EVENT_END.get(chat_id, 0.0))
+        if (chatting and reserve_ok and few_talkers(chat_id, now)
+                and now - max(st.last_at, st.last_call) >= CALL_EVERY):
+            return "call"                           # يسولفون 1–3 بس ← تنادي الساكتين
+        return "chatting" if chatting else "waiting"
+    if not reserve_ok:
         return "ai_reserve"
     return "go"
+
+
+def few_talkers(chat_id: int, now: float) -> bool:
+    return 1 <= len(activity.recent_speakers(chat_id, FEW_WINDOW, now)) <= FEW_MAX
 
 
 def pick_topic(chat_id: int, now: float, rng=random) -> dict | None:
@@ -228,7 +248,7 @@ def build_messages(chat_id: int, topic: dict, now: float, summary: str = "") -> 
 
 
 def note_event_end(chat_id: int, now: float | None = None) -> None:
-    """خلصت فعالية: تنتظر مدة سكوت جديدة (5–10 دقايق حسب المستوى) قبل ما تفتح سالفة."""
+    """خلصت فعالية: تنتظر مدة سكوت جديدة (دقيقتين) قبل ما تفتح سالفة."""
     _EVENT_END[chat_id] = time.time() if now is None else now
     st = _STATE.get(chat_id)
     if st is not None:
@@ -337,7 +357,12 @@ async def tick(now: float | None = None) -> int:
         chat_id = group.chat_id
         if chat_id not in _STATE:
             await load(chat_id, now)
-        if decide(chat_id, group, now, ai_left=ai.budget_left(), ai_limit=ai.daily_limit()) == "go":
+        verdict = decide(chat_id, group, now, ai_left=ai.budget_left(), ai_limit=ai.daily_limit())
+        if verdict == "call":
+            state(chat_id).last_call = now          # المحاولة الجاية بعد دقيقتين حتى لو ما لقت أحد
+            _spawn(run_call(chat_id, now))
+            started += 1
+        elif verdict == "go":
             from zina.social import events
 
             st = state(chat_id)
@@ -347,6 +372,124 @@ async def tick(now: float | None = None) -> int:
                 _spawn(run(chat_id, group, now))
             started += 1
     return started
+
+
+async def silent_people(chat_id: int, now: float, rng=random) -> list[tuple[int, str, str]]:
+    """[(عضو، اسم، يوزر)] ناس تعرفهم نايا بالقروب وساكتين دحين — ما نادتهم آخر ساعتين."""
+    active = activity.recent_speakers(chat_id, FEW_WINDOW, now)
+    from zina.social import names, stars
+
+    since = stars.local_day(now) - KNOWN_DAYS
+    # name مع MAX(day) بـ SQLite = الاسم من آخر يوم كتب فيه
+    rows = await db.all_rows(
+        "SELECT user_id, name, MAX(day) AS last_day, SUM(msgs) AS total FROM social_member_days "
+        "WHERE chat_id=? AND day>=? GROUP BY user_id ORDER BY last_day DESC, total DESC LIMIT 60",
+        (chat_id, since),
+    )
+    pool = []
+    for user_id, saved, _last_day, _total in rows:
+        user_id = int(user_id)
+        if user_id in active or user_id == service.ME_ID:
+            continue
+        if now - _CALLED.get((chat_id, user_id), float("-inf")) < CALL_REPEAT:
+            continue
+        name = names.known(user_id) or stars._NAMES.get((chat_id, user_id), "") or (saved or "")
+        if name:
+            pool.append((user_id, name))
+    if not pool:
+        return []
+    picked = rng.sample(pool[:15], min(CALL_PICK, len(pool[:15])))
+    usernames = await _usernames(chat_id, [uid for uid, _ in picked])
+    return [(uid, name, usernames.get(uid, "")) for uid, name in picked]
+
+
+async def _usernames(chat_id: int, user_ids: list[int]) -> dict[int, str]:
+    """اليوزرات من دليل زينا (user_group_directory) — قراءة بس."""
+    out = {uid: context.username_of(uid) for uid in user_ids if context.username_of(uid)}
+    missing = [uid for uid in user_ids if uid not in out]
+    if not missing:
+        return out
+    try:
+        from zina.db import all_rows as zina_rows
+
+        marks = ",".join("?" * len(missing))
+        for uid, username in await zina_rows(
+                f"SELECT user_id, username FROM user_group_directory WHERE chat_id=? AND user_id IN ({marks})",
+                (chat_id, *missing)):
+            if username:
+                out[int(uid)] = str(username).lstrip("@")
+    except Exception:  # noqa: BLE001
+        log.debug("naya usernames", exc_info=True)
+    return out
+
+
+def tag_people(text: str, people: list[tuple[int, str, str]]) -> str:
+    """الاسم ← @يوزر (أو منشن بالاسم لو ما عنده يوزر). اللي ما انذكر بالكلام ينضاف بالآخر."""
+    missing = []
+    for user_id, name, username in people:
+        safe = re.sub(r"[\[\]()*_`~|]", "", name).strip() or name
+        tag = f"@{username}" if username else f"[{safe}](tg://user?id={user_id})"
+        new_text, count = re.subn(rf"(?<![\w@\[]){re.escape(name)}(?!\w)", tag, text, count=1)
+        if count:
+            text = new_text
+        else:
+            missing.append(tag)
+    if missing:
+        text = f"{text.rstrip()} {' '.join(missing)}"
+    return text
+
+
+async def run_call(chat_id: int, now: float | None = None) -> bool:
+    """القروب يسولف بس قليلين: نايا تنادي بالمنشن ناس تعرفهم وساكتين وتدخلهم بالسالفة."""
+    now = time.time() if now is None else now
+    if chat_id in _RUNNING:
+        return False
+    _RUNNING.add(chat_id)
+    try:
+        people = await silent_people(chat_id, now)
+        if not people:
+            return False
+        lines = context.recent(chat_id, 8, now=now)
+        talkers = context.speakers(lines, limit=FEW_MAX)
+        try:
+            from zina.social import group_memory
+
+            summary = await group_memory.summary_for_prompt(chat_id)
+            raw = await ai.chat([
+                {"role": "system", "content": persona.system_prompt("normal", group_memory=summary)},
+                {"role": "user", "content": persona.call_quiet_prompt(
+                    transcript=context.transcript(lines), talkers=talkers, quiet=[p[1] for p in people])},
+            ], max_tokens=160)
+        except AIUnavailable as exc:
+            log.info("🌸 نايا ما نادت الساكتين (الذكاء مو متاح): %s", exc)
+            return False
+        text = style.clean_reply(raw, previous=context.naya_recent_texts(chat_id))
+        if not text:
+            return False
+        from zina.social.events import core as events
+
+        if events.running(chat_id) or not settings.is_enabled_cached(chat_id) or not activation_on(chat_id):
+            return False
+        await service.typing(chat_id)
+        from zina.social import talk
+
+        if talk.human_delay_enabled():
+            await _sleep(talk.typing_seconds(text))
+        if not await service.send(chat_id, tag_people(text, people), context_text=text):
+            return False
+        sent_at = time.time()
+        state(chat_id).last_call = sent_at
+        for user_id, _name, _username in people:
+            _CALLED[(chat_id, user_id)] = sent_at
+        if len(_CALLED) > 5000:
+            _CALLED.pop(next(iter(_CALLED)))
+        log.info("🌸 نايا نادت %s ساكتين في %s", len(people), chat_id)
+        return True
+    except Exception:  # noqa: BLE001
+        log.exception("🌸 نداء الساكتين فشل")
+        return False
+    finally:
+        _RUNNING.discard(chat_id)
 
 
 async def run_event(chat_id: int, now: float | None = None) -> bool:
@@ -406,9 +549,14 @@ async def status_line(chat_id: int, group: settings.GroupSettings, now: float | 
             log.debug("activation flags", exc_info=True)
     if not activation_on(chat_id):
         return "• تنشيط القروب: ⛔ معطّل (تسولف لو كلموها بس)"
-    return f"• تشغيل القروب: لو سكت {low // 60}–{high // 60} دقايق تفتح سالفة (اليوم فتحت {st.today})"
+    wait = "دقيقتين" if low == high == 120 else (
+        f"{low // 60} دقايق" if low == high else f"{low // 60}–{high // 60} دقايق")
+    return (f"• تشغيل القروب: لو سكت {wait} تفتح سالفة، ولو يسولفون 3 أو أقل تنادي الساكتين "
+            f"(اليوم فتحت {st.today})")
 
 
 def forget(chat_id: int) -> None:
     _STATE.pop(chat_id, None)
     _EVENT_END.pop(chat_id, None)
+    for key in [k for k in _CALLED if k[0] == chat_id]:
+        _CALLED.pop(key, None)

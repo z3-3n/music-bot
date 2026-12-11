@@ -21,6 +21,8 @@ RETENTION_HOURS = 60 * 24           # نحتفظ بآخر 60 يوم بس
 _COUNTS: dict[tuple[int, int], list[int]] = {}
 _SPEAKERS: dict[tuple[int, int], set[int]] = {}
 _LAST_PRUNE = {"hour": 0}
+_RECENT: dict[int, dict[int, float]] = {}   # قروب ← {عضو: آخر رسالة} (آخر ساعة بس) — مين يسولف دحين
+RECENT_KEEP = 3600
 LAST_HUMAN: dict[int, float] = {}       # آخر رسالة من عضو (مو بوت ولا نايا) بكل قروب — وقت حقيقي
 STARTED = {"at": time.time()}           # بعد إعادة التشغيل ما نعرف آخر رسالة: نعتبرها وقت التشغيل
 
@@ -54,6 +56,12 @@ def observe(message, *, naya_id: int = 0, now: float | None = None) -> None:
         return
     counts[0] += 1
     LAST_HUMAN[chat.id] = time.time() if now is None else now
+    recent = _RECENT.setdefault(chat.id, {})
+    recent[user.id] = LAST_HUMAN[chat.id]
+    if len(recent) > 50:
+        cutoff = LAST_HUMAN[chat.id] - RECENT_KEEP
+        for uid in [u for u, at in recent.items() if at < cutoff]:
+            recent.pop(uid, None)
     _SPEAKERS.setdefault(key, set()).add(user.id)
     reply = getattr(message, "reply_to_message", None)
     target = getattr(reply, "from_user", None) if reply else None
@@ -102,7 +110,14 @@ def forget(chat_id: int) -> None:
         _COUNTS.pop(key, None)
         _SPEAKERS.pop(key, None)
     LAST_HUMAN.pop(chat_id, None)
+    _RECENT.pop(chat_id, None)
     _HOURS_CACHE.pop(chat_id, None)
+
+
+def recent_speakers(chat_id: int, window: float, now: float | None = None) -> set[int]:
+    """الأعضاء اللي كتبوا آخر window ثانية."""
+    now = time.time() if now is None else now
+    return {uid for uid, at in _RECENT.get(chat_id, {}).items() if now - at <= window}
 
 
 def last_human(chat_id: int) -> float:

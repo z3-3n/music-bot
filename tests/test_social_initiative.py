@@ -1,4 +1,6 @@
-"""نايا تشغّل القروب النايم: لو سكت 5–10 دقايق تفتح سالفة، ولو ما أحد رد تكرر — طول اليوم."""
+"""نايا تشغّل القروب النايم: لو سكت دقيقتين تفتح سالفة، ولو ما أحد رد تكرر — طول اليوم.
+
+ولو يسولفون 3 أو أقل، كل دقيقتين تنادي بالمنشن ناس تعرفهم وساكتين."""
 import asyncio
 import os
 import random
@@ -49,7 +51,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
 
     def _clear(self):
         for store in (initiative._STATE, activity.LAST_HUMAN, activity._HOURS_CACHE, activity._COUNTS,
-                      activity._SPEAKERS, context._BUFFERS):
+                      activity._SPEAKERS, activity._RECENT, context._BUFFERS, initiative._CALLED):
             store.clear()
         initiative._RUNNING.clear()
         settings.ENABLED.clear()
@@ -116,35 +118,31 @@ class DecideTests(Base):
             initiative._STATE.clear()
             self.assertEqual(self.decide(now=NOW + hour * 3600), "go", hour)
 
-    def test_speaks_within_five_to_ten_minutes_of_silence(self):
-        for level, (low, high) in (("active", (5, 7)), ("medium", (6, 9)), ("quiet", (8, 10))):
-            self.assertEqual(initiative.silence_range(level), (low * 60, high * 60))
-            self.assertLessEqual(high, 10)
-            self.assertGreaterEqual(low, 5)
+    def test_speaks_after_two_minutes_of_silence(self):
+        for level in ("active", "medium", "quiet"):
+            self.assertEqual(initiative.silence_range(level), (120, 120))      # «تحكي كل دقيقتين»
+            high = 2
             initiative._STATE.clear()
             activity.LAST_HUMAN[CHAT] = NOW - high * 60 + 30
             self.assertEqual(self.decide(_group(level)), "chatting", level)        # لسا ما كملت المدة
             activity.LAST_HUMAN[CHAT] = NOW - high * 60
             self.assertEqual(self.decide(_group(level)), "go", level)
 
-    def test_random_target_inside_range_and_renewed(self):
+    def test_target_is_two_minutes_and_renewed(self):
         rng = random.Random(4)
         activity.LAST_HUMAN[CHAT] = NOW - 60
-        targets = set()
-        for _ in range(20):
+        for _ in range(5):
             initiative.decide(CHAT, _group(), NOW, ai_left=400, ai_limit=400, rng=rng)
             st = initiative.state(CHAT)
-            self.assertTrue(6 * 60 <= st.target <= 9 * 60)
-            targets.add(round(st.target))
+            self.assertEqual(st.target, 120)
             initiative.note_human(_msg(), now=NOW)                                  # أحد كتب ← مدة جديدة
             self.assertEqual(st.target, 0.0)
-        self.assertGreater(len(targets), 5)
 
     def test_unanswered_repeats_without_backoff_or_stopping(self):
         st = initiative.state(CHAT)
-        st.last_at, st.open_id, st.unanswered = NOW - 8 * 60, 9, 5                 # 6 سوالف ورا بعض بدون رد
-        self.assertEqual(self.decide(), "waiting")                                 # 8 دقايق من آخر سالفة
-        self.assertEqual(self.decide(now=NOW + 60), "go")                          # 9 دقايق ← تكرر
+        st.last_at, st.open_id, st.unanswered = NOW - 90, 9, 5                     # 6 سوالف ورا بعض بدون رد
+        self.assertEqual(self.decide(), "waiting")                                 # دقيقة ونص من آخر سالفة
+        self.assertEqual(self.decide(now=NOW + 30), "go")                          # دقيقتين ← تكرر
 
     def test_reasons(self):
         with patch.dict(os.environ, {"SOCIAL_INITIATIVES": "0"}):
@@ -282,7 +280,8 @@ class RunTests(Base):
         self.assertEqual(started, 1)
         self.assertEqual(self.send.await_args.args[0], CHAT)
         line = await initiative.status_line(CHAT, _group(), NOW)
-        self.assertIn("لو سكت 6–9 دقايق", line)
+        self.assertIn("لو سكت دقيقتين", line)
+        self.assertIn("تنادي الساكتين", line)
         self.assertIn("اليوم فتحت 1", line)
 
 
@@ -311,3 +310,99 @@ class PanelTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CallQuietTests(Base):
+    """القروب يسولف بس 1–3 أشخاص ← كل دقيقتين تنادي ناس تعرفهم وساكتين."""
+
+    def _talk(self, *users, at=NOW - 30):
+        for uid in users:
+            activity.observe(_msg(user_id=uid), now=at)
+
+    async def _known(self, *people, day_offset=0):
+        from zina.social import stars
+
+        day = stars.local_day(NOW) - day_offset
+        await sdb.executemany(
+            "INSERT INTO social_member_days(chat_id, user_id, day, msgs, replies, stars, name) VALUES(?,?,?,?,?,?,?)",
+            [(CHAT, uid, day, 5, 0, 0, name) for uid, name in people])
+
+    def test_recent_speakers_window(self):
+        self._talk(1, 2, at=NOW - 30)
+        self._talk(3, at=NOW - 20 * 60)
+        self.assertEqual(activity.recent_speakers(CHAT, 600, NOW), {1, 2})
+
+    def test_decide_call_when_few_talk(self):
+        self._talk(1, 2)
+        self.assertEqual(self.decide(), "call")
+        initiative.state(CHAT).last_call = NOW - 60                                # نادت قبل دقيقة
+        self.assertEqual(self.decide(), "chatting")
+        initiative.state(CHAT).last_call = NOW - 120
+        self.assertEqual(self.decide(), "call")
+
+    def test_no_call_when_many_talk(self):
+        self._talk(1, 2, 3, 4)
+        self.assertEqual(self.decide(), "chatting")                                # القروب حي ← ما تقاطع
+
+    def test_no_call_when_paused_or_ai_reserve(self):
+        self._talk(1, 2)
+        self.assertEqual(self.decide(ai_left=50), "chatting")
+        with patch.object(initiative, "ACTIVATION_OFF", {CHAT}):
+            self.assertEqual(self.decide(), "paused")                               # «تعطيل تنشيط القروب»
+
+    async def test_silent_people_excludes_talkers_and_recently_called(self):
+        self._talk(1, 2)
+        await self._known((1, "علي"), (2, "منى"), (3, "سامي"), (4, "ريم"), (5, "خالد"))
+        await self._known((6, "قديم"), day_offset=40)                             # آخر مرة كتب قبل 40 يوم
+        initiative._CALLED[(CHAT, 5)] = NOW - 600                                  # نادته قبل 10 دقايق
+        people = await initiative.silent_people(CHAT, NOW, rng=random.Random(1))
+        ids = {p[0] for p in people}
+        self.assertEqual(len(people), 2)
+        self.assertTrue(ids <= {3, 4})
+
+    async def test_usernames_from_zeena_directory(self):
+        await zina_db.execute("INSERT INTO user_group_directory(chat_id,user_id,username,display_name) "
+                              "VALUES(?,?,?,?)", (CHAT, 3, "sami_1", "سامي"))
+        self.assertEqual(await initiative._usernames(CHAT, [3, 4]), {3: "sami_1"})
+
+    def test_tag_people(self):
+        people = [(3, "سامي", "sami_1"), (4, "ريم", ""), (5, "خالد", "kh_5")]
+        text = initiative.tag_people("سامي وش رأيك؟ وريم بعد يا ريم", people)
+        self.assertTrue(text.startswith("@sami_1 وش رأيك؟"))
+        self.assertIn("يا [ريم](tg://user?id=4)", text)
+        self.assertTrue(text.endswith("@kh_5"))                                     # ما انذكر ← بالآخر
+
+    async def test_run_call_sends_mentions(self):
+        self._talk(1, 2)
+        context.add(CHAT, 1, "علي", "منو يتابع الدوري؟")
+        await self._known((1, "علي"), (3, "سامي"))
+        await zina_db.execute("INSERT INTO user_group_directory(chat_id,user_id,username,display_name) "
+                              "VALUES(?,?,?,?)", (CHAT, 3, "sami_1", "سامي"))
+        with patch.object(ai, "chat", new=AsyncMock(return_value="سامي انت مدريدي صح؟ قول رأيك")) as chat:
+            ok = await initiative.run_call(CHAT, NOW)
+        self.assertTrue(ok)
+        prompt = chat.await_args.args[0][1]["content"]
+        self.assertIn("سامي", prompt)
+        args, kwargs = self.send.await_args
+        self.assertEqual(args[1], "@sami_1 انت مدريدي صح؟ قول رأيك")
+        self.assertEqual(kwargs["context_text"], "سامي انت مدريدي صح؟ قول رأيك")
+        self.assertIn((CHAT, 3), initiative._CALLED)
+        self.assertEqual(initiative.state(CHAT).today, 0)                           # ما تنحسب سالفة
+
+    async def test_run_call_nobody_known(self):
+        self._talk(1, 2)
+        await self._known((1, "علي"), (2, "منى"))                                   # كلهم يسولفون
+        with patch.object(ai, "chat", new=AsyncMock()) as chat:
+            self.assertFalse(await initiative.run_call(CHAT, NOW))
+        chat.assert_not_awaited()
+        self.send.assert_not_awaited()
+
+    async def test_tick_spawns_call(self):
+        self._talk(1, 2)
+        await self._known((3, "سامي"))
+        with patch.object(ai, "chat", new=AsyncMock(return_value="سامي وينك من السالفة؟")):
+            started = await initiative.tick(NOW)
+            await asyncio.gather(*list(initiative._BACKGROUND))
+        self.assertEqual(started, 1)
+        self.assertIn("tg://user?id=3", self.send.await_args.args[1])
+        self.assertEqual(await initiative.tick(NOW + 30), 0)                         # قبل دقيقتين ما تعيد

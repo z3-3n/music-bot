@@ -146,7 +146,7 @@ def finish(ev: Event) -> None:
         ACTIVE.pop(ev.chat_id, None)
         from zina.social import initiative
 
-        initiative.note_event_end(ev.chat_id)          # بعد الفعالية تنتظر 5–10 دقايق قبل السالفة الجاية
+        initiative.note_event_end(ev.chat_id)          # بعد الفعالية تنتظر دقيقتين قبل السالفة الجاية
 
 
 def cancel(chat_id: int) -> bool:

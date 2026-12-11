@@ -153,8 +153,8 @@ class OwnerNotifyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("🚫", owner_notify.build_notice(_event("private", "member", "kicked")))
         self.assertIsNone(owner_notify.build_notice(_event("private", "kicked", "member")))
 
-    def test_promotion_is_ignored(self):
-        self.assertIsNone(owner_notify.build_notice(_event("supergroup", "member", "administrator")))
+    def test_demotion_is_ignored(self):
+        self.assertIsNone(owner_notify.build_notice(_event("supergroup", "administrator", "member")))
 
     async def test_sends_dm_to_owners(self):
         bot = SimpleNamespace(send_message=AsyncMock(), get_chat_member_count=AsyncMock(return_value=42))
@@ -178,3 +178,104 @@ class OwnerNotifyTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerNotifyRound8Tests(unittest.IsolatedAsyncioTestCase):
+    def _bot(self, invite=None, public=None):
+        return SimpleNamespace(
+            send_message=AsyncMock(),
+            get_chat_member_count=AsyncMock(return_value=10),
+            get_chat=AsyncMock(return_value=SimpleNamespace(invite_link=invite)),
+            create_chat_invite_link=AsyncMock(return_value=SimpleNamespace(invite_link="https://t.me/+NEW")),
+        )
+
+    async def test_private_group_gets_invite_link(self):
+        bot = self._bot(invite="https://t.me/+ABC")
+        event = _event("supergroup", "left", "administrator", username=None)
+        with patch.object(owner_notify, "OWNER_IDS", {111}):
+            await owner_notify.notify_owner_membership(event, bot)
+        self.assertIn("الرابط: https://t.me/+ABC", bot.send_message.await_args.args[1])
+
+    async def test_creates_link_when_none_and_public_uses_username(self):
+        bot = self._bot(invite=None)
+        with patch.object(owner_notify, "OWNER_IDS", {111}):
+            await owner_notify.notify_owner_membership(_event("channel", "left", "administrator", username=None), bot)
+            self.assertIn("https://t.me/+NEW", bot.send_message.await_args.args[1])
+            await owner_notify.notify_owner_membership(_event("channel", "left", "administrator"), bot)
+            self.assertIn("https://t.me/shella", bot.send_message.await_args.args[1])
+
+    async def test_member_without_rights_explains_link(self):
+        bot = self._bot()
+        bot.get_chat.side_effect = TelegramAPIError(method=SendPhoto(chat_id=1, photo="x"), message="no")
+        bot.create_chat_invite_link.side_effect = TelegramAPIError(method=SendPhoto(chat_id=1, photo="x"), message="no")
+        with patch.object(owner_notify, "OWNER_IDS", {111}):
+            await owner_notify.notify_owner_membership(_event("supergroup", "left", "member", username=None), bot)
+        self.assertIn("الرابط: خاص", bot.send_message.await_args.args[1])
+
+    def test_promotion_to_admin_notifies(self):
+        self.assertIn("⬆️", owner_notify.build_notice(_event("supergroup", "member", "administrator")))
+        self.assertIsNone(owner_notify.build_notice(_event("supergroup", "administrator", "administrator")))
+
+    async def test_new_subscriber_once(self):
+        import tempfile
+
+        import aiosqlite
+        import zina.db as db_module
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/s.sqlite3"
+            async with aiosqlite.connect(path) as conn:
+                await conn.executescript(db_module.SCHEMA)
+            bot = self._bot()
+            user = _user(55, "سارة", "sara")
+            with patch.object(db_module, "DB_PATH", path), patch.object(owner_notify, "OWNER_IDS", {111}):
+                self.assertTrue(await owner_notify.register_subscriber(bot, user))
+                self.assertFalse(await owner_notify.register_subscriber(bot, user))
+            bot.send_message.assert_awaited_once()
+            text = bot.send_message.await_args.args[1]
+            self.assertIn("مشترك جديد", text)
+            self.assertIn("@sara", text)
+            self.assertIn("عدد المشتركين: 1", text)
+
+    async def test_owner_start_not_reported(self):
+        bot = self._bot()
+        with patch.object(owner_notify, "one", new=AsyncMock(return_value=None)), \
+                patch.object(owner_notify, "execute", new=AsyncMock()), \
+                patch.object(owner_notify, "OWNER_IDS", {55}):
+            self.assertTrue(await owner_notify.register_subscriber(bot, _user(55)))
+        bot.send_message.assert_not_awaited()
+
+
+class FootballPinTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import zina.football as football
+
+        self.football = football
+        football.LAST_PIN.clear()
+        football.PIN_DENIED.clear()
+
+    async def test_pins_new_and_unpins_previous(self):
+        f = self.football
+        bot = SimpleNamespace(
+            send_message=AsyncMock(side_effect=[SimpleNamespace(message_id=10), SimpleNamespace(message_id=11)]),
+            pin_chat_message=AsyncMock(),
+            unpin_chat_message=AsyncMock(),
+        )
+        await f._send(bot, -5, "⚽ هدف")
+        await f._send(bot, -5, "⚽ هدف 2")
+        self.assertEqual(bot.pin_chat_message.await_args_list[0].args, (-5, 10))
+        self.assertTrue(bot.pin_chat_message.await_args.kwargs["disable_notification"])
+        bot.unpin_chat_message.assert_awaited_once_with(-5, message_id=10)
+        self.assertEqual(f.LAST_PIN[-5], 11)
+
+    async def test_no_pin_rights_waits_before_retry(self):
+        f = self.football
+        bot = SimpleNamespace(
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=10)),
+            pin_chat_message=AsyncMock(side_effect=RuntimeError("not enough rights")),
+            unpin_chat_message=AsyncMock(),
+        )
+        await f._send(bot, -6, "a")
+        await f._send(bot, -6, "b")
+        self.assertEqual(bot.send_message.await_count, 2)
+        bot.pin_chat_message.assert_awaited_once()

@@ -219,13 +219,17 @@ async def inspect_member(m: Message):
         parts = (m.text or "").split(maxsplit=1)
         if len(parts) == 2:
             raw = parts[1].strip().lstrip("@")
+            known = None if raw.isdigit() else await resolve_member_target(m)   # يوزر شافه البوت بالقروب
             if raw.isdigit():
                 target_id = int(raw)
+            elif known is not None:
+                target_user, target_id = known, known.id
             else:
                 try:
                     target = await m.bot.get_chat("@" + raw)
-                    target_id = target.id
-                    target_user = target
+                    if getattr(target, "id", None):
+                        target_id = target.id
+                        target_user = target
                 except TelegramAPIError:
                     logger.debug("Could not resolve inspected member %r", raw, exc_info=True)
     if not target_id:

@@ -33,6 +33,25 @@ class Line:
 
 
 _BUFFERS: dict[int, deque[Line]] = {}
+_USERNAMES: dict[int, str] = {}          # آيدي العضو ← يوزره (رام بس) — لمنشن نايا بـ @اليوزر
+MAX_USERNAMES = 5000
+
+
+def remember_username(user) -> None:
+    user_id = getattr(user, "id", 0)
+    username = getattr(user, "username", None)
+    if not user_id:
+        return
+    if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_]{4,32}", username):
+        _USERNAMES.pop(user_id, None)
+        return
+    if len(_USERNAMES) >= MAX_USERNAMES and user_id not in _USERNAMES:
+        _USERNAMES.pop(next(iter(_USERNAMES)))
+    _USERNAMES[user_id] = username
+
+
+def username_of(user_id: int) -> str:
+    return _USERNAMES.get(user_id, "")
 
 
 def clean_text(text: str) -> str:
@@ -74,6 +93,7 @@ def add_message(message, *, naya_id: int = 0) -> None:
         return
     reply = getattr(message, "reply_to_message", None)
     target = getattr(reply, "from_user", None) if reply else None
+    remember_username(user)
     reply_name = ""
     if target is not None:
         reply_name = "نايا" if naya_id and target.id == naya_id else clean_name(target)

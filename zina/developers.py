@@ -202,6 +202,9 @@ async def assign_developer_role(message: Message):
             (actor_id, target_id, "assign", old_role, role),
         )
         await db.commit()
+    from zina.roles import clear_developer_cache
+
+    clear_developer_cache(target_id)
     await message.answer(
         f"✅ تم تعيين رتبة <b>{html.escape(role)}</b> للعضو <code>{target_id}</code>."
         + (f"\nالرتبة السابقة: {html.escape(old_role)}" if old_role else "")
@@ -240,6 +243,9 @@ async def remove_developer_role(message: Message):
             (message.from_user.id, target_id, "remove", old_role),
         )
         await db.commit()
+    from zina.roles import clear_developer_cache
+
+    clear_developer_cache(target_id)
     await message.answer(f"🗑️ تم سحب رتبة <b>{html.escape(old_role)}</b> من <code>{target_id}</code>.")
 
 

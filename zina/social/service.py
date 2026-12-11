@@ -249,13 +249,23 @@ def _global_budget_ok(now: float) -> bool:
     return len(_SENT_TIMES) < config.MAX_MESSAGES_PER_MINUTE
 
 
-async def send(chat_id: int, text: str, reply_to: int | None = None) -> int | None:
-    """ترسل نايا رسالة. ترجّع رقم الرسالة، أو None لو انمنعت (حدود/خطأ)."""
+async def send(chat_id: int, text: str, reply_to: int | None = None, *, context_text: str = "") -> int | None:
+    """ترسل نايا رسالة. ترجّع رقم الرسالة، أو None لو انمنعت (حدود/خطأ).
+
+    context_text: النص اللي ينحفظ بسياقها (لو الرسالة فيها منشنات/روابط) — افتراضياً نفس النص.
+    """
     global PAUSED_UNTIL
     from pyrogram.errors import FloodWait
 
     if not READY or not text.strip():
         return None
+    original = context_text or text
+    try:  # تذكر المتفاعلين بـ @اليوزر عشان يوصلهم منشن
+        from zina.social import mentions
+
+        text = mentions.apply(chat_id, text)
+    except Exception:  # noqa: BLE001
+        log.debug("naya mentions", exc_info=True)     # النص يبقى مثل ما هو
     lock = _CHAT_LOCKS.setdefault(chat_id, asyncio.Lock())
     async with lock:
         now = time.monotonic()
@@ -285,7 +295,7 @@ async def send(chat_id: int, text: str, reply_to: int | None = None) -> int | No
             message_id = getattr(message, "id", None)
             from zina.social import context
 
-            context.add_naya(chat_id, text, message_id or 0)
+            context.add_naya(chat_id, original, message_id or 0)   # السياق يحفظ الأسماء مو المنشن
             return message_id
     return None
 

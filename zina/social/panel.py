@@ -77,8 +77,8 @@ def panel_markup(group: settings.GroupSettings, owner_id: int, *, confirm_wipe: 
     ])
 
 
-LEVEL_INFO = ("لو سكت القروب تفتح سالفة وتشغّله: نشيط بعد 5–7 دقايق · متوسط 6–9 · هادئ 8–10. "
-              "ولو ما أحد رد تكرر بسالفة ثانية. طول اليوم.")
+LEVEL_INFO = ("لو سكت القروب دقيقتين تفتح سالفة وتشغّله (نشيط · متوسط · هادئ — كلها دقيقتين)، "
+              "ولو ما أحد رد تكرر بسالفة ثانية. ولو يسولفون 3 أو أقل تنادي الساكتين اللي تعرفهم. طول اليوم.")
 
 
 async def memory_line(chat_id: int, group: settings.GroupSettings) -> str:

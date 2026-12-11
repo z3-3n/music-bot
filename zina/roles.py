@@ -82,6 +82,39 @@ async def is_group_creator(bot: Bot, chat_id: int, user_id: int) -> bool:
     return await _get_member_status(bot, chat_id, user_id) == "creator"
 
 
+# فريق مطوري زينا (developer_team) لهم صلاحية «مطور» بكل القروبات — حتى لو مو مشرفين فيها.
+# من «مطور ثانوي» بالفريق وفوق؛ الرتب الخدمية (دعم، إعلانات، VIP...) ما تاخذ صلاحيات بالقروبات.
+DEV_TEAM_MIN_POWER = 300
+_DEV_CACHE: dict[int, tuple[float, int]] = {}
+_DEV_CACHE_TTL = 60.0
+
+
+def clear_developer_cache(user_id: int | None = None) -> None:
+    if user_id is None:
+        _DEV_CACHE.clear()
+    else:
+        _DEV_CACHE.pop(user_id, None)
+
+
+async def developer_group_power(user_id: int) -> int:
+    """صلاحية عضو فريق المطورين داخل أي قروب (0 لو مو مطور)."""
+    now = time.monotonic()
+    cached = _DEV_CACHE.get(user_id)
+    if cached and now - cached[0] < _DEV_CACHE_TTL:
+        return cached[1]
+    try:
+        from zina.developers import get_developer_power
+
+        dev_power = await get_developer_power(user_id)
+    except Exception:  # noqa: BLE001 — مشكلة بالقاعدة ما توقف الأوامر
+        dev_power = 0
+    value = GLOBAL_DEVELOPER_POWER if dev_power >= DEV_TEAM_MIN_POWER else 0
+    if len(_DEV_CACHE) > 4096:
+        _DEV_CACHE.clear()
+    _DEV_CACHE[user_id] = (now, value)
+    return value
+
+
 async def power(bot: Bot, chat_id: int, user_id: int) -> int:
     if user_id in OWNER_IDS:
         return 1100
@@ -92,7 +125,7 @@ async def power(bot: Bot, chat_id: int, user_id: int) -> int:
         telegram_power = GROUP_OWNER_POWER
     elif status == "administrator":
         telegram_power = ROLE_POWER["مدير"]
-    return effective_power(telegram_power, role)
+    return max(effective_power(telegram_power, role), await developer_group_power(user_id))
 
 
 async def can_manage_group(bot: Bot, chat_id: int, user_id: int) -> bool:
