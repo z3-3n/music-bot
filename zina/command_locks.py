@@ -363,6 +363,10 @@ class CommandTextMiddleware(BaseMiddleware):
             cancelled = False
             for mapping in pending_maps:
                 cancelled = mapping.pop(key, None) is not None or cancelled
+            if event.chat.type == "private":
+                from zina.contests import cancel_private_wizard
+
+                cancelled = await cancel_private_wizard(event.from_user.id, event.bot) or cancelled
             await event.reply(
                 "تم إلغاء العملية الجارية." if cancelled
                 else "لا توجد عملية قابلة للإلغاء حالياً. المسابقات وأوامر الحماية لها تحكمها الخاص."

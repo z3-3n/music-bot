@@ -58,6 +58,51 @@ CATEGORIES = ("دينية", "ثقافية", "رياضيات", "علوم", "تا�
 LEVELS = ("سهل", "متوسط", "صعب")
 
 
+WIZARD_WAIT_STATES = ("question", "options", "delete_number", "ai_count_input")
+WIZARD_IDLE_SECONDS = 30 * 60
+# draft_id → (الخطوة, آخر حركة). ينحسب من جديد كل ما تتغير الخطوة — بدون تعديل بالقاعدة.
+_WIZARD_SEEN: dict[int, tuple[str, float]] = {}
+CANCEL_HINT = "\nلو تبغى توقف إضافة السؤال اكتب: الغاء"
+
+
+def _touch_wizard(draft_id: int, state: str) -> None:
+    _WIZARD_SEEN[draft_id] = (state, time.monotonic())
+
+
+async def _release_wizard(draft_id: int, state: str) -> None:
+    """يوقف انتظار الكتابة بالخاص: الأسئلة المحفوظة تبقى (مسودة جاهزة)، وبدون أسئلة تنلغي."""
+    _WIZARD_SEEN.pop(draft_id, None)
+    await execute(
+        "UPDATE contest_drafts SET pending_json=NULL, state=CASE WHEN EXISTS("
+        "SELECT 1 FROM contest_questions WHERE draft_id=contest_drafts.id) THEN 'ready' ELSE 'cancelled' END "
+        "WHERE id=? AND state=?",
+        (draft_id, state),
+    )
+
+
+async def cancel_private_wizard(user_id: int, bot=None) -> bool:
+    """«الغاء» بالخاص ← يوقف إدخال المسابقة اللي ينتظر كتابة."""
+    row = await _private_draft(user_id, bot)
+    if not row or row[5] not in WIZARD_WAIT_STATES:
+        return False
+    await _release_wizard(row[0], row[5])
+    return True
+
+
+async def _wizard_is_waiting(row) -> bool:
+    if not row or row[5] not in WIZARD_WAIT_STATES:
+        return False
+    seen = _WIZARD_SEEN.get(row[0])
+    now = time.monotonic()
+    if not seen or seen[0] != row[5]:
+        _touch_wizard(row[0], row[5])
+        return True
+    if now - seen[1] > WIZARD_IDLE_SECONDS:            # تركها معلقة ← الخاص يرجع طبيعي
+        await _release_wizard(row[0], row[5])
+        return False
+    return True
+
+
 class PrivateWizardFilter(BaseFilter):
     async def __call__(self, message: Message):
         if message.chat.type != "private" or not message.from_user:
@@ -77,7 +122,7 @@ class PrivateWizardFilter(BaseFilter):
         if whisper_input:
             return False
         row = await _private_draft(message.from_user.id, message.bot)
-        return bool(row and row[5] in ("question", "options", "delete_number", "ai_count_input"))
+        return await _wizard_is_waiting(row)
 
 
 class NumericContestFilter(BaseFilter):
@@ -1636,10 +1681,11 @@ async def private_contest_wizard(message:Message):
     if not d:
         return
     draft_id,chat_id,_creator,_mode,_answer_mode,state,pending_json,_duration,mute=d
+    _touch_wizard(draft_id, state)
     if state=="ai_count_input":
         raw = message.text.strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
         if not raw.isdigit() or not 1 <= int(raw) <= MAX_AI_QUESTIONS:
-            await message.answer(f"أرسل رقم فقط من 1 إلى {MAX_AI_QUESTIONS}.")
+            await message.answer(f"أرسل رقم فقط من 1 إلى {MAX_AI_QUESTIONS}." + CANCEL_HINT)
             return
         pending = json.loads(pending_json or "{}")
         pending["count"] = int(raw)
@@ -1678,7 +1724,7 @@ async def private_contest_wizard(message:Message):
     elif state=="options":
         options = _parse_option_lines(message.text)
         if len(options) != 4 or any(not x for x in options) or len({x.casefold() for x in options}) != 4:
-            await message.answer("أحتاج أربع إجابات مختلفة، كل إجابة في سطر مستقل ومرقمة من 1 إلى 4.")
+            await message.answer("أحتاج أربع إجابات مختلفة، كل إجابة في سطر مستقل ومرقمة من 1 إلى 4." + CANCEL_HINT)
             return
         if any(len(option) > 55 for option in options):
             await message.answer("كل إجابة يجب ألا تتجاوز 55 حرفاً حتى تظهر كاملة في أزرار تيليجرام.")
@@ -1692,7 +1738,7 @@ async def private_contest_wizard(message:Message):
         ]))
     elif state=="delete_number":
         if not message.text.strip().isdigit():
-            await message.answer("أرسل رقم السؤال فقط.")
+            await message.answer("أرسل رقم السؤال فقط." + CANCEL_HINT)
             return
         n=int(message.text.strip())
         await execute("DELETE FROM contest_questions WHERE draft_id=? AND question_no=?",(draft_id,n))
