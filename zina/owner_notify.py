@@ -3,17 +3,26 @@
 - انضافت لقروب/قناة.
 - انطردت/انحظرت/انشالت من قروب أو قناة.
 - أحد حظرها في الخاص.
+- انرفعت مشرفة (عشان يوصل رابط القروب/القناة الخاصة).
+- مشترك جديد ضغط Start في خاصها (أول مرة).
 """
 
+import asyncio
 import html
 import logging
 
+from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import ChatMemberUpdated
+from aiogram.filters import CommandStart
+from aiogram.types import ChatMemberUpdated, Message
 
 from zina.config import OWNER_IDS
+from zina.db import execute, one
 
 logger = logging.getLogger(__name__)
+router = Router(name="owner_notify")
+_tasks: set[asyncio.Task] = set()
 
 _PRESENT = {"member", "administrator", "creator"}
 _CHAT_KIND = {"group": "مجموعة", "supergroup": "مجموعة", "channel": "قناة"}
@@ -48,9 +57,24 @@ def _chat_lines(chat) -> str:
         f"الاسم: <b>{html.escape(chat.title or 'بدون اسم')}</b>",
         f"الآيدي: <code>{chat.id}</code>",
     ]
-    if getattr(chat, "username", None):
-        lines.append(f"الرابط: @{html.escape(chat.username)}")
     return "\n".join(lines)
+
+
+async def chat_link(bot, chat) -> str:
+    """رابط القروب/القناة: العام إن وجد، وإلا رابط الدعوة (لازم زينا مشرفة بصلاحية الدعوة)."""
+    if getattr(chat, "username", None):
+        return f"https://t.me/{chat.username}"
+    try:
+        full = await bot.get_chat(chat.id)
+        if getattr(full, "invite_link", None):
+            return full.invite_link
+    except TelegramAPIError:
+        pass
+    try:
+        link = await bot.create_chat_invite_link(chat.id, name="زينا")
+        return link.invite_link
+    except TelegramAPIError:
+        return ""
 
 
 def build_notice(event: ChatMemberUpdated) -> str | None:
@@ -71,6 +95,12 @@ def build_notice(event: ChatMemberUpdated) -> str | None:
             f"الرتبة: {role}\n"
             f"بواسطة: {_person(event.from_user)}"
         )
+    if was and now and new_status == "administrator" and _status(old) != "administrator":
+        return (
+            "⬆️ <b>رفعوا زينا مشرفة</b>\n"
+            f"{_chat_lines(chat)}\n"
+            f"بواسطة: {_person(event.from_user)}"
+        )
     if was and not now:
         title = "⛔ <b>تم حظر زينا</b>" if new_status == "kicked" else "➖ <b>تمت إزالة زينا</b>"
         return f"{title}\n{_chat_lines(chat)}\nبواسطة: {_person(event.from_user)}"
@@ -81,24 +111,70 @@ async def notify_owner_membership(event: ChatMemberUpdated, bot) -> bool:
     text = build_notice(event)
     if not text:
         return False
-    if now_count := await _member_count(event, bot):
-        text += f"\nعدد الأعضاء: {now_count}"
+    chat = event.chat
+    if str(getattr(chat.type, "value", chat.type)) != "private":
+        present = _present(event.new_chat_member)
+        link = await chat_link(bot, chat) if present else (
+            f"https://t.me/{chat.username}" if getattr(chat, "username", None) else ""
+        )
+        if link:
+            text += f"\nالرابط: {html.escape(link)}"
+        elif present:
+            text += "\nالرابط: خاص — ارفع زينا مشرفة بصلاحية «إضافة أعضاء» ويوصلك"
+        if present and (count := await _member_count(event, bot)):
+            text += f"\nعدد الأعضاء: {count}"
+    return await _dm_owners(bot, text, skip=chat.id)
+
+
+async def _dm_owners(bot, text: str, skip: int | None = None) -> bool:
     sent = False
     for owner_id in OWNER_IDS:
-        if owner_id == event.chat.id:  # المالك نفسه حظر البوت → ما نقدر نراسله أصلاً
+        if owner_id == skip:  # المالك نفسه هو صاحب الحدث → ما نراسله عن نفسه
             continue
         try:
             await bot.send_message(owner_id, text, disable_web_page_preview=True)
             sent = True
         except TelegramAPIError:
-            logger.info("Could not DM owner %s about bot membership change", owner_id)
+            logger.info("Could not DM owner %s", owner_id)
     return sent
 
 
 async def _member_count(event: ChatMemberUpdated, bot) -> int | None:
-    if not _present(event.new_chat_member):
-        return None
     try:
         return int(await bot.get_chat_member_count(event.chat.id))
     except (TelegramAPIError, TypeError, ValueError):
         return None
+
+
+async def register_subscriber(bot, user) -> bool:
+    """يسجل المشترك؛ لو أول مرة يبلغ المالك. يرجع True لو جديد."""
+    if not user or getattr(user, "is_bot", False):
+        return False
+    if await one("SELECT 1 FROM bot_subscribers WHERE user_id=?", (user.id,)):
+        return False
+    await execute(
+        "INSERT OR IGNORE INTO bot_subscribers(user_id,username,display_name) VALUES(?,?,?)",
+        (user.id, getattr(user, "username", None), getattr(user, "full_name", None)),
+    )
+    if user.id in OWNER_IDS:
+        return True
+    total = await one("SELECT COUNT(*) FROM bot_subscribers")
+    text = f"👤 <b>مشترك جديد بالبوت</b>\nالشخص: {_person(user)}"
+    if total:
+        text += f"\nعدد المشتركين: {total[0]}"
+    await _dm_owners(bot, text)
+    return True
+
+
+@router.message(CommandStart(), F.chat.type == "private")
+async def track_start(message: Message):
+    async def _run():
+        try:
+            await register_subscriber(message.bot, message.from_user)
+        except Exception:  # noqa: BLE001 — التنبيه ما يأخر ولا يكسر /start
+            logger.exception("subscriber notice failed")
+
+    task = asyncio.create_task(_run())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    raise SkipHandler

@@ -259,6 +259,12 @@ CREATE TABLE IF NOT EXISTS contact_additions(
  PRIMARY KEY(chat_id,added_user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_contact_additions_actor ON contact_additions(chat_id,added_by);
+CREATE TABLE IF NOT EXISTS bot_subscribers(
+ user_id INTEGER PRIMARY KEY,
+ username TEXT,
+ display_name TEXT,
+ started_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS user_group_directory(
  chat_id INTEGER NOT NULL,
  user_id INTEGER NOT NULL,

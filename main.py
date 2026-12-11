@@ -66,6 +66,7 @@ from zina.call_all import router as call_all_router
 from zina.whispers import router as whispers_router
 from zina.social import SocialObserverMiddleware, start_social, stop_social
 from zina.social import router as social_router
+from zina.owner_notify import router as owner_notify_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 logger = logging.getLogger(__name__)
@@ -142,6 +143,8 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(AutoCleanMiddleware())
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
+    # تسجيل المشتركين الجدد (/start بالخاص) ثم يكمل لباقي المعالجات
+    dp.include_router(owner_notify_router)
     dp.include_router(social_router)
     dp.include_router(welcome_router)
     # اسم قائمة المفضلة الجديدة لازم يوصل قبل ردود القروب والذكاء

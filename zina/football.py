@@ -478,10 +478,39 @@ def build_message(lines_by_league: dict[str, list[str]], leagues: tuple[str, ...
     return messages
 
 
+# 📌 آخر رسالة نتائج مثبتة لكل قروب (نشيل تثبيت اللي قبلها عشان ما تتكدس المثبتات)
+LAST_PIN: dict[int, int] = {}
+PIN_DENIED: dict[int, float] = {}
+PIN_RETRY = 3600.0  # زينا مو مشرفة/ما عندها صلاحية التثبيت → نجرب بعد ساعة
+
+
+async def _pin(bot, chat_id: int, message_id: int) -> None:
+    now = time.monotonic()
+    if now - PIN_DENIED.get(chat_id, float("-inf")) < PIN_RETRY:
+        return
+    try:
+        await bot.pin_chat_message(chat_id, message_id, disable_notification=True)
+    except Exception:  # noqa: BLE001 — التثبيت إضافة؛ الرسالة وصلت
+        PIN_DENIED[chat_id] = now
+        log.info("⚽ ما قدرت أثبت نتائج الكرة في %s (تحتاج زينا صلاحية التثبيت)", chat_id)
+        return
+    PIN_DENIED.pop(chat_id, None)
+    previous = LAST_PIN.get(chat_id)
+    LAST_PIN[chat_id] = message_id
+    if previous and previous != message_id:
+        try:
+            await bot.unpin_chat_message(chat_id, message_id=previous)
+        except Exception:  # noqa: BLE001
+            log.debug("⚽ unpin %s/%s failed", chat_id, previous, exc_info=True)
+
+
 async def _send(bot, chat_id: int, text: str) -> None:
     for _attempt in range(2):
         try:
-            await bot.send_message(chat_id, text, disable_web_page_preview=True)
+            sent = await bot.send_message(chat_id, text, disable_web_page_preview=True)
+            message_id = getattr(sent, "message_id", None)
+            if isinstance(message_id, int):
+                await _pin(bot, chat_id, message_id)
             return
         except TelegramRetryAfter as exc:
             await asyncio.sleep(min(float(exc.retry_after), 30.0))
