@@ -144,11 +144,16 @@ async def _exempt_list(m: Message):
 async def my_rank(m: Message):
     if not m.from_user:
         return
-    role = await get_role(m.chat.id, m.from_user.id) if m.chat.type != "private" else None
-    current = await power(m.bot, m.chat.id, m.from_user.id) if m.chat.type != "private" else 0
+    await send_rank_card(m, m.from_user)
+
+
+async def send_rank_card(m: Message, user):
+    """بطاقة الرتبة — لصاحب الأمر («رتبتي») أو لعضو ثاني («رتبته» بالرد/اليوزر)."""
+    role = await get_role(m.chat.id, user.id) if m.chat.type != "private" else None
+    current = await power(m.bot, m.chat.id, user.id) if m.chat.type != "private" else 0
     if m.chat.type != "private":
         try:
-            member = await m.bot.get_chat_member(m.chat.id, m.from_user.id)
+            member = await m.bot.get_chat_member(m.chat.id, user.id)
             if member.status == "creator":
                 role_label = "مالك المجموعة (من تيليجرام)"
             elif role:
@@ -161,7 +166,7 @@ async def my_rank(m: Message):
             role_label = role or "عضو"
     else:
         role_label = "لا توجد رتبة مجموعة في الخاص"
-    await m.reply(f"👤 {html.escape(m.from_user.full_name)}\n🆔 <code>{m.from_user.id}</code>\n👑 الرتبة: <b>{html.escape(role_label)}</b>\n⚖️ مستوى الصلاحية: <code>{current}</code>")
+    await m.reply(f"👤 {member_link(user.id, user.full_name)}\n🆔 <code>{user.id}</code>\n👑 الرتبة: <b>{html.escape(role_label)}</b>\n⚖️ مستوى الصلاحية: <code>{current}</code>")
 
 @router.message(F.text.in_({".تعديلاتي", "تعديلاتي"}))
 async def my_changes(m: Message):

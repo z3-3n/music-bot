@@ -90,6 +90,10 @@ def is_command(text: str) -> bool:
         return False
     if text.startswith(("/", ".", "!")):
         return True
+    from zina.member_lookup import is_lookup_command
+
+    if is_lookup_command(text):
+        return True
     if "list" not in _COMMANDS:
         try:
             from zina.command_locks import KNOWN_COMMANDS

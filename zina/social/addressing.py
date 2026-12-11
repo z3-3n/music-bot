@@ -44,6 +44,10 @@ def _looks_like_command(text: str) -> bool:
     stripped = text.strip()
     if stripped.startswith((".", "/", "!")):
         return True
+    from zina.member_lookup import is_lookup_command
+
+    if is_lookup_command(stripped):                       # «رتبته @x» / «رده» بالرد ← أمر لزينا
+        return True
     candidate = normalize_command(stripped)
     for command in (*KNOWN_COMMANDS, *BUILTIN_ALIASES):
         normalized = normalize_command(command)

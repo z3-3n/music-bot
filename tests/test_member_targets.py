@@ -38,11 +38,13 @@ class MemberTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_resolves_numeric_id_from_this_group_directory(self):
         message = self.message(".كتم 987654")
-        with patch("zina.member_targets.one", new=AsyncMock()) as one:
+        with patch("zina.member_targets.one", new=AsyncMock(return_value=None)):
             target = await resolve_member_target(message)
-        one.assert_not_awaited()
         self.assertEqual(target.id, 987654)
-        self.assertEqual(target.full_name, "ID 987654")
+        self.assertEqual(target.full_name, "عضو")                 # مش «ID 987654»
+        with patch("zina.member_targets.one", new=AsyncMock(return_value=("sam_1", "سامي"))):
+            target = await resolve_member_target(message)
+        self.assertEqual((target.id, target.full_name, target.username), (987654, "سامي", "sam_1"))
 
     def test_strips_explicit_username_or_numeric_target_from_role_arguments(self):
         username_target = User(id=987654, is_bot=False, first_name="Target", username="known_user")

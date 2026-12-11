@@ -49,17 +49,21 @@ async def resolve_member_target(message: Message) -> User | None:
         return None
     text = (getattr(message, "text", None) or getattr(message, "caption", None) or "")
     # Accept an explicit numeric Telegram user ID after the command as a target.
-    id_match = re.search(r"(?<!\w)([1-9][0-9]{4,14})(?!\w)", text)
-    if id_match:
-        return User(
-            id=int(id_match.group(1)),
-            is_bot=False,
-            first_name=f"ID {id_match.group(1)}",
-        )
+    # الاسم من دليل الأعضاء — عشان الردود تذكره باسمه مش بالآيدي.
     id_match = _USER_ID_PATTERN.search(text)
     if id_match:
         user_id = int(id_match.group(1))
-        return User(id=user_id, is_bot=False, first_name=f"ID {user_id}")
+        row = await one(
+            "SELECT username,display_name FROM user_group_directory WHERE user_id=? "
+            "ORDER BY chat_id=? DESC, updated_at DESC LIMIT 1",
+            (user_id, message.chat.id),
+        )
+        return User(
+            id=user_id,
+            is_bot=False,
+            first_name=(row[1] if row and row[1] else "عضو"),
+            username=(row[0] if row and row[0] else None),
+        )
 
     usernames = _USERNAME_PATTERN.findall(text)
     for username in usernames:
