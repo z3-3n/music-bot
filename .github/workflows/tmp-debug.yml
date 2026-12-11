@@ -1,0 +1,16 @@
+name: tmp-debug
+on: push
+jobs:
+  dbg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -r requirements.txt
+      - run: |
+          python -m unittest discover -s tests > out.txt 2>&1 || true
+          grep -nE "^(FAIL|ERROR):" out.txt | head -10 | while read -r l; do echo "::warning::$l"; done
+          awk '/^(FAIL|ERROR):/{c=40} c&&c--' out.txt | grep -vE "^\s+File \"/opt|^\s+\^+$" | tail -60 | while IFS= read -r l; do echo "::warning::$l"; done
+          tail -3 out.txt | while IFS= read -r l; do echo "::warning::$l"; done
