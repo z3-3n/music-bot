@@ -38,7 +38,7 @@ from zina.db import all_rows, ensure_group, execute, one
 from zina.developer_alerts import notify_group_event
 from zina.developers import is_developer
 from zina.group_controls import is_feature_enabled, set_feature_enabled
-from zina.member_names import linked_member_names
+from zina.member_names import linked_member_names, member_label
 from zina.member_targets import resolve_member_target, strip_target_reference
 from zina.protection import apply_protection_punishment, protection_is_enabled
 from zina.reply_templates import render_reply_template
@@ -1591,15 +1591,12 @@ async def _send_member_tags(m: Message, user_ids, extra_text="", title="نداء
         "SELECT user_id,username,display_name FROM user_group_directory WHERE chat_id=?",
         (m.chat.id,),
     )
-    member_labels = {
-        int(uid): (f"@{username}" if username else (display_name or f"عضو {uid}"))
-        for uid, username, display_name in rows
-    }
+    member_labels = {int(uid): member_label(display_name) for uid, _username, display_name in rows}
     chunks = [unique_ids[i:i + 5] for i in range(0, len(unique_ids), 5)]
     for index, chunk in enumerate(chunks):
         mentions = []
         for uid in chunk:
-            label = member_labels.get(uid, f"عضو {uid}")
+            label = member_labels.get(uid, member_label())
             mentions.append(f'<a href="tg://user?id={uid}">{html.escape(label)}</a>')
         body = html.escape(extra_text.strip()) if extra_text and extra_text.strip() else f"📢 {title}"
         await m.answer(body + "\n\n" + "، ".join(mentions))

@@ -53,8 +53,7 @@ def link(bot_username: str, code: str) -> str:
 
 def display_name(user) -> str:
     name = getattr(user, "full_name", None) or getattr(user, "first_name", None) or ""
-    username = getattr(user, "username", None)
-    return (name or (f"@{username}" if username else str(user.id)))[:64]
+    return (name.strip() or "عضو")[:64]                # الاسم بس — مش @يوزر ولا آيدي
 
 
 async def code_for(campaign_id: int, candidate_id: int) -> str:
@@ -142,7 +141,7 @@ async def stats(campaign_id: int) -> list[dict]:
 
 
 def _mention(user_id: int, name: str) -> str:
-    return f'<a href="tg://user?id={user_id}">{html.escape(name or str(user_id))}</a>'
+    return f'<a href="tg://user?id={user_id}">{html.escape(name or "عضو")}</a>'
 
 
 def stats_text(campaign_id: int, rows: list[dict], *, with_names: bool = True) -> str:

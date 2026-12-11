@@ -231,8 +231,11 @@ async def _member_replies_page(bot, chat_id: int, page: int, owner_id: int):
         (chat_id, page_size, page * page_size),
     )
     lines = [f"👥 <b>ردود الأعضاء</b> ({total}) · صفحة {page + 1}/{page_count}"]
-    lines.extend(
-        f'• <a href="tg://user?id={user_id}">{user_id}</a> — <code>{html.escape(keyword)}</code>'
+    from zina.member_names import linked_member_names
+
+    names = await linked_member_names([int(user_id) for user_id, _keyword in records])
+    lines.extend(                                   # الاسم كرابط — مش الآيدي
+        f"• {names[int(user_id)]} — <code>{html.escape(keyword)}</code>"
         for user_id, keyword in records
     )
     buttons = []

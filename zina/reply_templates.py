@@ -53,7 +53,7 @@ async def render_reply_template(bot, chat_id: int, user, answer: str, markdown: 
     if not needed:
         return rendered
 
-    full_name = user.full_name or user.first_name or str(user.id)
+    full_name = user.full_name or user.first_name or "عضو"
     username = f"@{user.username}" if user.username else "لا يوجد"
     clickable_name = f'<a href="tg://user?id={user.id}">{html.escape(full_name)}</a>'
     group_chat = chat_id < 0

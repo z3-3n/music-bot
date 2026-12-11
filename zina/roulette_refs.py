@@ -82,8 +82,7 @@ async def can_manage(bot, chat_id: int, user_id: int) -> bool:
 
 def _display_name(user) -> str:
     name = getattr(user, "full_name", None) or getattr(user, "first_name", None) or ""
-    username = getattr(user, "username", None)
-    return (name or (f"@{username}" if username else str(user.id)))[:64]
+    return (name.strip() or "عضو")[:64]                # الاسم بس — مش @يوزر ولا آيدي
 
 
 async def _bot_username(bot) -> str | None:
@@ -178,7 +177,7 @@ async def standings_text(roulette_id: int) -> str:
     total = 0
     for index, (user_id, name, visits, new) in enumerate(rows, 1):
         badge = medals[index - 1] if index <= 3 and visits else f"{index}."
-        linked = f'<a href="tg://user?id={user_id}">{html.escape(name or str(user_id))}</a>'
+        linked = f'<a href="tg://user?id={user_id}">{html.escape(name or "عضو")}</a>'
         lines.append(f"{badge} {linked} — {visits} داخل عبر رابطه (جدد على البوت: {new})")
         total += visits
     lines += ["", f"👥 المشاركون: {len(rows)}", f"🔗 مجموع الداخلين عبر الروابط: {total}"]

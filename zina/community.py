@@ -52,7 +52,7 @@ async def shout_to_member(message: Message):
     if target.is_bot or target.id == message.from_user.id:
         await message.answer("اختر عضواً آخر بالرد على رسالته.")
         return
-    sender_name = f"@{message.from_user.username}" if message.from_user.username else message.from_user.full_name
+    sender_name = message.from_user.full_name or "عضو"         # الاسم كرابط — مش @يوزر
     actor = f'<a href="tg://user?id={message.from_user.id}">{html.escape(sender_name)}</a>'
     link = ""
     if message.chat.username:

@@ -1381,7 +1381,7 @@ async def _record_answer(event, session_id, qno, option):
         await _cleanup_numeric_message(event, bool(session[5]))
         return False
 
-    name = user.full_name or str(user.id)
+    name = user.full_name or "عضو"
     won = await _close_question(
         event.bot, session_id, qno, user.id, name,
         answer_event=event if isinstance(event, CallbackQuery) else None,
@@ -1429,7 +1429,7 @@ async def delegate_contest_control(message: Message):
         (session_id, target.id, message.from_user.id)
     )
     await message.reply(
-        f"✅ تم توكيل {html.escape(target.full_name or str(target.id))} "
+        f"✅ تم توكيل {html.escape(target.full_name or 'عضو')} "
         "للتحكم بالمسابقة: إرسال الأسئلة، التخطي، الإيقاف المؤقت، الاستكمال، الإنهاء، وإضافة أسئلة."
     )
 

@@ -89,7 +89,7 @@ async def _bot_username(bot) -> str | None:
 
 
 def _mention(user_id: int, name: str) -> str:
-    return f'<a href="tg://user?id={user_id}">{html.escape(name or str(user_id))}</a>'
+    return f'<a href="tg://user?id={user_id}">{html.escape(name or "عضو")}</a>'
 
 
 # ═══════════════════════ 1) زر الاشتراك تحت الإعلان ═══════════════════════
@@ -235,7 +235,7 @@ async def publish_self(bot, campaign, user, name: str, *, profile: bool):
     """ينشر العضو كمتسابق. يرجع (candidate_id أو None، رسالة خطأ)."""
     hub = _hub()
     campaign_id = campaign["id"]
-    name = " ".join((name or "").split())[:64] or str(user.id)
+    name = " ".join((name or "").split())[:64] or "عضو"
     try:
         result = await execute(
             "INSERT INTO vote_candidates(campaign_id,display_name,created_at,status,user_id) VALUES(?,?,?,'publishing',?)",
@@ -393,7 +393,7 @@ async def join_callbacks(query: CallbackQuery):
         if query.message:
             await query.message.edit_text("✍️ أرسل الاسم اللي تبيه يظهر بمنشورك:")
         return
-    name = getattr(user, "full_name", None) or getattr(user, "first_name", None) or str(user.id)
+    name = getattr(user, "full_name", None) or getattr(user, "first_name", None) or "عضو"
     await query.answer("جاري النشر…")
     candidate_id, error = await publish_self(query.bot, campaign, user, name, profile=True)
     if not candidate_id:
@@ -564,7 +564,7 @@ async def _try_enter(bot, roulette_id: int, user, *, is_new: bool = False):
                 "خلك على صوتك لين السحب؛ لو سحبته تطلع من السحب."), None, True
     campaign = await hub._campaign(r["campaign_id"])
     if await _has_vote(r["campaign_id"], r["candidate_id"], user.id):
-        name = getattr(user, "full_name", None) or getattr(user, "first_name", None) or str(user.id)
+        name = getattr(user, "full_name", None) or getattr(user, "first_name", None) or "عضو"
         await execute(
             "INSERT OR IGNORE INTO vote_roulette_entries(roulette_id,user_id,display_name,joined_at) VALUES(?,?,?,?)",
             (roulette_id, user.id, name[:64], time.time()),
