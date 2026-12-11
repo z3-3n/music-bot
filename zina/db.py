@@ -155,6 +155,31 @@ CREATE TABLE IF NOT EXISTS whisper_input_sessions(
  whisper_id INTEGER NOT NULL,
  created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS whisper_rate_settings(
+ chat_id INTEGER PRIMARY KEY,
+ per_minute INTEGER NOT NULL,
+ updated_by INTEGER,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS whisper_public(
+ whisper_id INTEGER PRIMARY KEY,
+ max_viewers INTEGER,
+ chosen INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS whisper_public_views(
+ whisper_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ created_at REAL NOT NULL,
+ PRIMARY KEY(whisper_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS whisper_rate_exempt(
+ chat_id INTEGER NOT NULL,
+ user_id INTEGER NOT NULL,
+ user_name TEXT,
+ added_by INTEGER,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(chat_id,user_id)
+);
 CREATE TABLE IF NOT EXISTS giveaways(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id INTEGER NOT NULL,
@@ -301,8 +326,8 @@ CREATE TABLE IF NOT EXISTS game_sessions(
  options_json TEXT NOT NULL DEFAULT '[]',
  message_id INTEGER
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_game_per_group
- ON game_sessions(chat_id) WHERE status='active';
+-- أكثر من سؤال بنفس القروب بنفس الوقت (كل واحد يطلب سؤاله): القيد القديم «سؤال واحد للقروب»
+-- ينشال في init_db (OBSOLETE_INDEXES)
 CREATE INDEX IF NOT EXISTS idx_game_sessions_chat_status
  ON game_sessions(chat_id,status,expires_at);
 CREATE TABLE IF NOT EXISTS ai_quiz_sessions(
@@ -341,10 +366,15 @@ CREATE TABLE IF NOT EXISTS xo_games(
  player_x INTEGER,
  player_o INTEGER,
  turn_user_id INTEGER,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ rows INTEGER NOT NULL DEFAULT 3,
+ cols INTEGER NOT NULL DEFAULT 3,
+ name_x TEXT,
+ name_o TEXT,
+ created_by INTEGER
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_xo_game_per_group
- ON xo_games(chat_id) WHERE status IN ('waiting','active');
+-- أكثر من لعبة XO بنفس القروب بنفس الوقت: القيد القديم «لعبة وحدة للقروب» ينشال في init_db
+CREATE INDEX IF NOT EXISTS idx_xo_games_chat_status ON xo_games(chat_id,status);
 CREATE TABLE IF NOT EXISTS member_gender(
  user_id INTEGER PRIMARY KEY,
  gender TEXT NOT NULL CHECK(gender IN ('m','f')),
@@ -353,6 +383,8 @@ CREATE TABLE IF NOT EXISTS member_gender(
 """
 
 _ENSURED_GROUPS: set[tuple[str, int]] = set()
+# قيود قديمة انشالت (فهارس بس — ما تمس أي بيانات): سؤال واحد/لعبة XO وحدة لكل قروب
+OBSOLETE_INDEXES = ("idx_one_active_game_per_group", "idx_one_open_xo_game_per_group")
 
 
 @asynccontextmanager
@@ -407,6 +439,13 @@ async def init_db():
                 "options_json": "TEXT NOT NULL DEFAULT '[]'",
                 "message_id": "INTEGER",
             },
+            "xo_games": {
+                "rows": "INTEGER NOT NULL DEFAULT 3",
+                "cols": "INTEGER NOT NULL DEFAULT 3",
+                "name_x": "TEXT",
+                "name_o": "TEXT",
+                "created_by": "INTEGER",
+            },
         }
         for table, columns in migrations.items():
             cursor = await db.execute(f"PRAGMA table_info({table})")
@@ -451,6 +490,12 @@ async def init_db():
             )
             await db.execute("INSERT INTO app_migrations(name) VALUES('exemptions_v1')")
         await db.execute("DELETE FROM ai_messages WHERE created_at < (strftime('%s','now') - 604800)")
+        await db.commit()
+    # اتصال جديد بدون أوامر مفتوحة (DROP ما يمشي وفيه استعلام شغال على نفس الاتصال)
+    async with aiosqlite.connect(DB_PATH, timeout=5) as db:
+        await db.execute("PRAGMA busy_timeout=5000")
+        for index in OBSOLETE_INDEXES:
+            await (await db.execute(f"DROP INDEX IF EXISTS {index}")).close()
         await db.commit()
 
 async def execute(query, args=()):

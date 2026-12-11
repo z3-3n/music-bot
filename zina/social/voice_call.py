@@ -1220,7 +1220,7 @@ async def _worker(session: Session) -> None:
                 if now - _STT_FULL_LOGGED.get(session.chat_id, float("-inf")) > 60:
                     _STT_FULL_LOGGED[session.chat_id] = now
                     log.warning("🎙 حد تحويل الصوت بالدقيقة خلص بمكالمة %s — مقاطع ما انسمعت (ولا انفحصت للسب). "
-                                "زيدوا مفاتيح GROQ عشان تسمع أكثر", session.chat_id)
+                                "زيدوا مفاتيح GROQ أو GEMINI عشان تسمع أكثر", session.chat_id)
                 continue
             if session.speaking and not guard_on(session.chat_id):
                 continue                        # وهي تتكلم ما نسمع — إلا لو المراقبة شغالة (السب ينمسك دايم)

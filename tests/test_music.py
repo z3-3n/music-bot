@@ -247,6 +247,31 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
         finally:
             E.STATES.pop(GROUP.id, None)
 
+    async def test_seek_buttons_announce_who_moved_the_song(self):
+        st = E.get_state(GROUP.id)
+        st.current = track("Seek Song", requester_id=777)
+        try:
+            for action, verb, toast in (("fwd", "تم تقديم 10 ثواني", "⏩ تم التقديم"),
+                                        ("back", "تم تأخير 10 ثواني", "⏪ تم التأخير")):
+                with patch.object(R, "power", new=AsyncMock(return_value=300)), \
+                     patch.object(E, "control", new=AsyncMock(return_value=("⏩ الموضع الحالي: 0:20", False))), \
+                     patch.object(E, "send", new=AsyncMock()) as send:
+                    await R.music_callback(self.cq(f"mu:c:{action}", user_id=55), bot=None)
+                self.assertEqual(R.answer.await_args.args[1], toast)
+                send.assert_awaited_once()
+                announcement = send.await_args.args[1]
+                self.assertIn(verb, announcement)
+                self.assertIn("Seek Song", announcement)
+                self.assertIn("tg://user?id=55", announcement)
+            # فشل التقديم (قربنا من النهاية): تنبيه للضاغط بس، بدون إعلان
+            with patch.object(R, "power", new=AsyncMock(return_value=300)), \
+                 patch.object(E, "control", new=AsyncMock(return_value=("⏩ قربنا من النهاية", True))), \
+                 patch.object(E, "send", new=AsyncMock()) as send:
+                await R.music_callback(self.cq("mu:c:fwd", user_id=55), bot=None)
+            send.assert_not_awaited()
+        finally:
+            E.STATES.pop(GROUP.id, None)
+
     async def test_failed_skip_does_not_announce(self):
         st = E.get_state(GROUP.id)
         st.current = track("Mine", requester_id=777)

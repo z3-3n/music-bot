@@ -245,7 +245,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
     async def test_transcribe_uses_accurate_model_and_dialect_hint(self):
         from zina import ai_pool
 
-        with patch.object(voice, "stt_ready", return_value=True), \
+        with patch.object(voice, "_groq_stt", return_value=True), patch.object(voice, "_gemini_stt", return_value=False), \
                 patch.object(ai_pool.POOL, "transcribe", new=AsyncMock(return_value=" نايا  كيف حالش ")) as tr:
             self.assertEqual(await voice.transcribe(b"wav"), "نايا كيف حالش")
             self.assertEqual(tr.await_args.kwargs["prefer"], ["whisper-large-v3"])
@@ -450,7 +450,8 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
     async def test_stt_daily_limit(self):
         from zina import ai_pool
 
-        with patch.dict(os.environ, {"SOCIAL_STT_DAILY_LIMIT": "1"}), patch.object(voice, "stt_ready", return_value=True), \
+        with patch.dict(os.environ, {"SOCIAL_STT_DAILY_LIMIT": "1"}), patch.object(voice, "_groq_stt", return_value=True), \
+                patch.object(voice, "_gemini_stt", return_value=False), \
                 patch.object(ai_pool.POOL, "transcribe", new=AsyncMock(return_value="هلا")) as tr:
             self.assertEqual(await voice.transcribe(b"wav"), "هلا")
             self.assertEqual(await voice.transcribe(b"wav"), "")

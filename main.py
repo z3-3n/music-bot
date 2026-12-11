@@ -62,6 +62,7 @@ from zina.owner_commands import router as owner_router
 from zina.polls import router as polls_router
 from zina.profile_commands import router as profile_router
 from zina.rank_commands import router as rank_router
+from zina.call_all import router as call_all_router
 from zina.whispers import router as whispers_router
 from zina.social import SocialObserverMiddleware, start_social, stop_social
 from zina.social import router as social_router
@@ -154,6 +155,8 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(auto_clean_router)
     # ⚽ نتائج الكرة: أوامرها محددة (تفعيل/تعطيل نتائج الكرة، دوريات الكرة، مباريات اليوم...)
     dp.include_router(football_router)
+    # 📣 «نادهم/ناديهم»: نص مطابق بالضبط، فما يمسك غيره
+    dp.include_router(call_all_router)
     dp.include_router(group_controls_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)

@@ -1530,15 +1530,22 @@ async def _contest_results_text(session_id: int, draft_id: int) -> str:
     )
     lines=["🏁 <b>انتهت المسابقة!</b>",""]
     if rows:
-        winner_id, winner_name, _rank, winner_points = rows[0]
-        lines.append(
-            f'🏆 <b>الفائز:</b> <a href="tg://user?id={winner_id}">{html.escape(winner_name or "لاعب")}</a>'
-            f" — {winner_points} نقطة"
-        )
+        def linked(user_id, name):
+            return f'<a href="tg://user?id={user_id}">{html.escape(name or "لاعب")}</a>'
+        top_points = rows[0][3]
+        leaders = [row for row in rows if row[3] == top_points]
+        if len(leaders) > 1:                          # نفس النقاط: تعادل، ما نختار واحد منهم
+            names = " و ".join(linked(row[0], row[1]) for row in leaders)
+            lines.append(f"🤝 <b>تعادل على المركز الأول:</b> {names} — {top_points} نقطة لكل واحد")
+        else:
+            lines.append(f"🏆 <b>الفائز:</b> {linked(rows[0][0], rows[0][1])} — {top_points} نقطة")
         lines += ["", "<b>ترتيب النقاط:</b>"]
         medals=("🥇","🥈","🥉")
+        place, previous = 0, None
         for i,(user_id,name,rank_label,points) in enumerate(rows,1):
-            medal = medals[i-1] if i<=3 else f"{i}."
+            if points != previous:                    # المتعادلين ياخذون نفس المركز
+                place, previous = i, points
+            medal = medals[place-1] if place<=3 else f"{place}."
             linked_name = f'<a href="tg://user?id={user_id}">{html.escape(name or "لاعب")}</a>'
             lines.append(
                 f"{medal} {linked_name} — {points} نقطة "

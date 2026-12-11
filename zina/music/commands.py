@@ -489,6 +489,15 @@ def skip_announcement(title: str, user_id: int, name: str) -> str:
     )
 
 
+def seek_announcement(action: str, title: str, user_id: int, name: str) -> str:
+    """يظهر للقروب كله مين قدّم/أخّر الأغنية."""
+    verb = "⏩ تم تقديم" if action == "fwd" else "⏪ تم تأخير"
+    return (
+        f"{verb} {E.SEEK_STEP} ثواني من الأغنية: <b>{E.esc(E.short(title, 60))}</b>\n"
+        f"👤 بواسطة: {E.mention(user_id, name)}"
+    )
+
+
 async def control_action(bot: Bot, chat_id: int, user_id: int, action: str, actor=None) -> tuple[str, bool]:
     st = E.STATES.get(chat_id)
     if not st or not st.current:
@@ -503,6 +512,8 @@ async def control_action(bot: Bot, chat_id: int, user_id: int, action: str, acto
         return f"❌ خطأ: {str(exc)[:150]}", True
     if action == "skip" and not alert and actor is not None:
         text = skip_announcement(skipped_title, user_id, E.user_name(actor))
+    if action in ("fwd", "back") and not alert and actor is not None:
+        text = seek_announcement(action, skipped_title, user_id, E.user_name(actor))
     return text, alert
 
 
@@ -555,6 +566,11 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
             if parts[1] == "skip" and not alert:
                 # إشعار الزر يظهر للضاغط بس، فنعلن بالقروب مين تخطى
                 await answer(cq, "⏭ تم التخطي")
+                await E.send(chat_id, text)
+                return
+            if parts[1] in ("fwd", "back") and not alert:
+                # نعلن بالقروب مين قدّم/أخّر عشان يعرفون الأعضاء
+                await answer(cq, "⏩ تم التقديم" if parts[1] == "fwd" else "⏪ تم التأخير")
                 await E.send(chat_id, text)
                 return
             await answer(cq, text, alert)

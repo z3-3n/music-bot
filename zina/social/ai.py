@@ -5,6 +5,8 @@
                    النموذج: GEMINI_MODEL (أو SOCIAL_GEMINI_MODELS)، وبعده gemini-flash-lite-latest احتياطي
   2. OpenRouter  — OPENROUTER_API_KEY, OPENROUTER_API_KEY_2 ... (نماذج :free)
   3. Groq        — نفس مفاتيح زينا (GROQ_API_KEY ...) — آخر شي، عشان ما ناخذ حصة ألعاب زينا
+- كل نموذج له حده اليومي لحاله: لما واحد يخلص (429 حد اليوم) يتبرّد ساعة وننتقل للي بعده على طول.
+- Gemini كمان احتياطي لتحويل الصوت لنص (transcribe) لما Groq Whisper يخلص أو يتعطل.
 
 - نستخدم مجمّع زينا (zina/ai_pool.py) نفسه بدون أي تعديل عليه: نفس التبريد ومعالجة الأخطاء.
 - حد يومي لكل نايا (SOCIAL_AI_DAILY_LIMIT) عشان نبقى داخل الحدود المجانية بدون تحايل.
@@ -27,11 +29,13 @@ log = logging.getLogger("zina.social.ai")
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_GEMINI_MODELS = "gemini-flash-lite-latest,gemini-flash-latest"
+# كل نموذج له حده اليومي المجاني لحاله: لما واحد يخلص ننتقل للي بعده على طول
+DEFAULT_GEMINI_MODELS = ("gemini-flash-lite-latest,gemini-flash-latest,"
+                         "gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.8-flash")
 DEFAULT_OPENROUTER_MODELS = "openrouter/free"
-DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b"
+DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b"
 DEFAULT_ORDER = "gemini,openrouter,groq"
-DEFAULT_DAILY_LIMIT = 400
+DEFAULT_DAILY_LIMIT = 1500
 NO_REASONING: set[str] = set()                 # نماذج Gemini رفضت reasoning_effort (نرسل لها بدونه)
 CALL_HEDGE_AFTER = 2.0                         # بالمكالمة: Gemini ما رد خلال كذا ← نبدأ الاحتياطي معه وناخذ الأسرع
 _SKIP_GEMINI: contextvars.ContextVar[bool] = contextvars.ContextVar("naya_skip_gemini", default=False)
@@ -97,6 +101,11 @@ class SocialPool(Pool):
             NO_REASONING.add(model)                 # النموذج ما يقبل مستوى التفكير: نكمل بدونه (بدون تبريد)
             log.info("🌸 %s ما يقبل reasoning_effort — نرسل بدونه", model)
             return
+        if status == 429 and _daily_exhausted(body):
+            # خلص حد اليوم لهالنموذج (Groq: TPD/RPD، Gemini: PerDay): نتركه ساعة ونكمل بغيره على طول
+            self._cool(provider, model, DAILY_COOLDOWN, "خلص حد اليوم")
+            log.info("🌸 %s / %s خلص حده اليومي — ننتقل للنموذج اللي بعده", provider.name.split("#")[0], model)
+            return
         super()._handle_error(provider, model, status, body, headers)
 
     def has_backup(self) -> bool:
@@ -113,6 +122,16 @@ class SocialPool(Pool):
             counts[name] = counts.get(name, 0) + 1
         labels = {"gemini": "Gemini", "openrouter": "OpenRouter", "groq": "Groq"}
         return " ← ".join(f"{labels.get(name, name)} ({count})" for name, count in counts.items())
+
+
+DAILY_COOLDOWN = 3600.0
+
+
+def _daily_exhausted(body: str) -> bool:
+    low = (body or "").lower()
+    squashed = low.replace(" ", "").replace("_", "")
+    return ("per day" in low or "perday" in squashed or "(tpd)" in low or "(rpd)" in low
+            or "tokens per day" in low or "requests per day" in low)
 
 
 def build_pool(env=None) -> SocialPool:
@@ -298,3 +317,53 @@ async def chat(messages: list[dict], *, max_tokens: int = 220, temperature: floa
                 current._cool(provider, result.model, 120, "رد فاضي")
                 break
     raise AIUnavailable("الردود طلعت فاضية")
+
+
+# ═══════════════ صوت ← نص بـGemini (احتياطي لما Groq Whisper يخلص أو يتعطل) ═══════════════
+GEMINI_STT_PROMPT = (
+    "اكتب الكلام اللي بالتسجيل حرفياً مثل ما انقال بالضبط (لهجة يمنية صنعانية، وممكن فيه اسم «نايا»). "
+    "اكتب الكلام بس، بدون شرح ولا ترجمة ولا تصحيح. لو ما فيه كلام واضح اكتب - بس."
+)
+GEMINI_STT_ATTEMPTS = 3
+
+
+def gemini_ready() -> bool:
+    return any(p.name.startswith("gemini") for p, _m in pool().routes)
+
+
+async def transcribe(wav: bytes, *, timeout: float = 10.0) -> str:
+    """صوت WAV ← نص بنماذج Gemini (الأخف أول). يرمي AIUnavailable لو كلها فشلت."""
+    import httpx
+
+    current = pool()
+    attempts = [(p, m) for p, m in current.candidates() if p.name.startswith("gemini")]
+    attempts.sort(key=lambda attempt: 0 if "lite" in attempt[1] else 1)
+    if not attempts:
+        raise AIUnavailable("ما فيه Gemini متاح لتحويل الصوت")
+    audio = base64.b64encode(wav).decode()
+    last = "no attempt"
+    for provider, model in attempts[:GEMINI_STT_ATTEMPTS]:
+        payload = {
+            "model": model, "temperature": 0, "max_tokens": 400,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": GEMINI_STT_PROMPT},
+                {"type": "input_audio", "input_audio": {"data": audio, "format": "wav"}},
+            ]}],
+        }
+        if model not in NO_REASONING:
+            payload["reasoning_effort"] = "none" if "2.5" in model else "low"
+        try:
+            resp = await current._post(provider, "/chat/completions", timeout, json=payload)
+        except httpx.HTTPError as exc:
+            last = f"{provider.name}/{model}: {exc.__class__.__name__}"
+            continue
+        if resp.status_code == 200:
+            try:
+                text = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+            except (ValueError, KeyError, IndexError, TypeError):
+                last = f"{provider.name}/{model}: bad json"
+                continue
+            return "" if text.strip(" -.\n") == "" else text
+        current._handle_error(provider, model, resp.status_code, resp.text[:500], resp.headers)
+        last = f"{provider.name}/{model}: HTTP {resp.status_code}"
+    raise AIUnavailable(f"فشل تحويل الصوت بـGemini ({last})")

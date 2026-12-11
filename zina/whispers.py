@@ -35,7 +35,7 @@ _RANDOM_WHISPER_FALLBACKS = (
     "عادك من الناس اللي يخلّوا المكان أونس بمجرد ما يدخلوا.",
     "لو كان للراحة صوت، كان يشبه سلامك.",
 )
-_whisper_rate = defaultdict(lambda: deque(maxlen=4))
+_whisper_rate = defaultdict(deque)
 _INPUT_STATES = ("awaiting_text", "awaiting_media", "editing_text", "editing_media")
 
 # Message ids in the sender's private chat that reveal a whisper's content
@@ -159,22 +159,70 @@ POPUP_MAX = 200
 
 
 def _reads_in_group(whisper) -> bool:
-    """الهمسة النصية (لين 200 حرف) تنقرا بالقروب نفسه بصندوق ما يشوفه إلا المستلم. الوسائط والأطول ← الخاص."""
+    """الهمسة النصية تنقرا بالقروب نفسه بصندوق ما يشوفه إلا المستلم (الطويلة صفحات). الوسائط ← الخاص."""
     text = (whisper.get("text_content") if hasattr(whisper, "get") else whisper["text_content"]) or ""
-    return whisper["content_type"] == "text" and 0 < len(text) <= POPUP_MAX
+    return whisper["content_type"] == "text" and bool(text.strip())
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _pages(text: str, limit: int = POPUP_MAX) -> list[str]:
+    """يقسم النص لصفحات كل وحدة تدخل صندوق تلجرام (200) — يقص عند المسافة/السطر لو قدر، والنص نفسه ما يتغير."""
+    text = text or ""
+    pages = []
+    while _utf16_len(text) > limit:
+        cut = 0
+        for i in range(1, len(text) + 1):
+            if _utf16_len(text[:i]) > limit:
+                break
+            cut = i
+        head = text[:cut]
+        space = max(head.rfind("\n"), head.rfind(" "))
+        if space >= cut // 2:
+            cut = space + 1
+        pages.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    if text or not pages:
+        pages.append(text)
+    return pages
+
+
+_PAGE_CURSOR: dict[tuple[int, int], int] = {}
+
+
+def _next_page(whisper, user_id: int) -> str:
+    """كل ضغطة تفتح الصفحة اللي بعدها، وبعد الأخيرة ترجع للأولى."""
+    pages = _pages(whisper["text_content"] or "")
+    key = (whisper["id"], user_id)
+    index = _PAGE_CURSOR.get(key, 0) % len(pages)
+    _PAGE_CURSOR[key] = (index + 1) % len(pages)
+    if len(_PAGE_CURSOR) > 5000:
+        _PAGE_CURSOR.pop(next(iter(_PAGE_CURSOR)))
+    return pages[index]
+
+
+def _read_button_text(whisper) -> str:
+    count = len(_pages(whisper["text_content"] or "")) if _reads_in_group(whisper) else 1
+    return "👁️ رؤية الهمسة" if count <= 1 else f"👁️ رؤية الهمسة ({count} صفحات)"
+
+
+def _back_label(whisper) -> str:
+    """زر الرد يبين اسم المرسل (مو اليوزر)."""
+    name = " ".join(str(whisper["sender_name"] or "").split()) or "المرسل"
+    return f"💌 اهمس لـ {name}"[:64]
 
 
 def _whisper_back_button(bot_username: str, whisper):
     """«💌 اهمس لـ المرسل»: يودّي لخاص البوت ويبدأ همسة جديدة للمرسل."""
-    username = whisper["sender_username"]
-    label = f"💌 اهمس لـ @{username}" if username else f"💌 اهمس لـ {whisper['sender_name']}"
-    return InlineKeyboardButton(text=label[:64], url=f"https://t.me/{bot_username}?start=whisper_to_{whisper['id']}")
+    return InlineKeyboardButton(text=_back_label(whisper), url=f"https://t.me/{bot_username}?start=whisper_to_{whisper['id']}")
 
 
 def _group_recipient_keyboard(bot_username: str, whisper_id: int, whisper=None, *, read=False):
     rows = []
     if whisper is not None and _reads_in_group(whisper):
-        rows.append([InlineKeyboardButton(text="👁️ رؤية الهمسة", callback_data=f"wh:read:{whisper_id}")])
+        rows.append([InlineKeyboardButton(text=_read_button_text(whisper), callback_data=f"wh:read:{whisper_id}")])
     elif not read:
         rows.append([InlineKeyboardButton(
             text="👁️ رؤية الهمسة",
@@ -186,10 +234,8 @@ def _group_recipient_keyboard(bot_username: str, whisper_id: int, whisper=None, 
 
 
 def _after_read_keyboard(whisper):
-    username = whisper["sender_username"]
-    label = f"💌 اهمس لـ @{username}" if username else f"💌 اهمس لـ {whisper['sender_name']}"
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=label[:64], callback_data=f"wh:reply:{whisper['id']}")
+        InlineKeyboardButton(text=_back_label(whisper), callback_data=f"wh:reply:{whisper['id']}")
     ]])
 
 
@@ -439,6 +485,80 @@ async def disable_whispers(message: Message):
     await message.answer("⛔ تم تعطيل الهمسات في هذه المجموعة.")
 
 
+# ═══════════ «حد الهمسات N» + «استثناء همسات» — للمدير والرتب الأعلى ═══════════
+_RATE_CMD = re.compile(r"^\.?حد\s+(?:الهمسات|الهمس)(?:\s+(\S+))?\s*$")
+_EXEMPT_CMD = re.compile(r"^\.?(الغاء\s+|إلغاء\s+)?استثناء\s+(?:الهمسات|همسات|من\s+حد\s+الهمسات)(?:\s+.*)?$")
+_EXEMPT_LIST = {"المستثنين من الهمسات", "المستثنين من حد الهمسات", "مستثنين الهمسات"}
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+async def _can_manage_whispers(message: Message) -> bool:
+    return bool(message.from_user) and message.chat.type != "private" and await power(
+        message.bot, message.chat.id, message.from_user.id
+    ) >= ROLE_POWER["مدير"]
+
+
+@router.message(F.text.regexp(_RATE_CMD))
+async def whisper_rate_command(message: Message):
+    if not await _can_manage_whispers(message):
+        await message.answer("حد الهمسات متاح للمدير والرتب الأعلى داخل المجموعة.")
+        return
+    raw = (_RATE_CMD.match(message.text.strip()).group(1) or "").translate(_ARABIC_DIGITS)
+    if not raw:
+        await message.reply(f"حد الهمسات الحالي: {await _rate_limit(message.chat.id)} في الدقيقة لكل عضو.")
+        return
+    if not raw.isdigit() or not 1 <= int(raw) <= MAX_RATE_PER_MINUTE:
+        await message.reply(f"⚠️ اكتب رقم من 1 إلى {MAX_RATE_PER_MINUTE}، مثل: حد الهمسات 10")
+        return
+    await execute(
+        "INSERT INTO whisper_rate_settings(chat_id,per_minute,updated_by) VALUES(?,?,?) "
+        "ON CONFLICT(chat_id) DO UPDATE SET per_minute=excluded.per_minute,"
+        "updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP",
+        (message.chat.id, int(raw), message.from_user.id),
+    )
+    await message.reply(f"✅ تم تعديل حد الهمسات إلى {int(raw)} في الدقيقة")
+
+
+@router.message(F.text.regexp(_EXEMPT_CMD))
+async def whisper_exempt_command(message: Message):
+    if not await _can_manage_whispers(message):
+        await message.answer("استثناء الهمسات متاح للمدير والرتب الأعلى داخل المجموعة.")
+        return
+    target = await resolve_member_target(message)
+    if not target:
+        await message.reply("رد على رسالة العضو أو اكتب يوزره أو الآيدي بعد الأمر.")
+        return
+    removing = bool(_EXEMPT_CMD.match(message.text.strip()).group(1))
+    name = html.escape(" ".join((target.full_name or "").split()) or "العضو")
+    if removing:
+        await execute("DELETE FROM whisper_rate_exempt WHERE chat_id=? AND user_id=?", (message.chat.id, target.id))
+        await message.reply(f"⛔ تم إلغاء استثناء {name} من حد الهمسات")
+        return
+    await execute(
+        "INSERT INTO whisper_rate_exempt(chat_id,user_id,user_name,added_by) VALUES(?,?,?,?) "
+        "ON CONFLICT(chat_id,user_id) DO UPDATE SET user_name=excluded.user_name,added_by=excluded.added_by",
+        (message.chat.id, target.id, target.full_name, message.from_user.id),
+    )
+    _whisper_rate.pop((message.chat.id, target.id), None)
+    await message.reply(f"✅ تم استثناء {name} من حد الهمسات")
+
+
+@router.message(F.text.func(lambda t: (t or "").strip().lstrip(".") in _EXEMPT_LIST))
+async def whisper_exempt_list(message: Message):
+    if not await _can_manage_whispers(message):
+        await message.answer("القائمة متاحة للمدير والرتب الأعلى داخل المجموعة.")
+        return
+    rows = await all_rows(
+        "SELECT user_id,user_name FROM whisper_rate_exempt WHERE chat_id=? ORDER BY created_at",
+        (message.chat.id,),
+    )
+    if not rows:
+        await message.reply("ما فيه أحد مستثنى من حد الهمسات.")
+        return
+    lines = [f"{i}. {_user_link(uid, name)}" for i, (uid, name) in enumerate(rows, 1)]
+    await message.reply("🔓 <b>المستثنين من حد الهمسات</b>\n" + "\n".join(lines))
+
+
 # ═══════════ «قفل همستي» / «فتح همستي» / «حذف همستي» — على آخر همسة سواها صاحب الأمر بهالقروب ═══════════
 LOCK_MY_WHISPER = {"قفل همستي"}
 UNLOCK_MY_WHISPER = {"فتح همستي"}
@@ -466,11 +586,12 @@ async def _refresh_group_card(bot, whisper) -> None:
     """يحدّث بطاقة الهمسة بالقروب (يبين 🔒 لو مقفولة) — لو لسا ما انقرت."""
     if not whisper["group_notification_message_id"] or whisper["read_at"]:
         return
+    public = await _public_info(whisper["id"])
     try:
         username = (await bot.get_me()).username
         await bot.edit_message_text(
             chat_id=whisper["group_id"], message_id=whisper["group_notification_message_id"],
-            text=_group_card_body(whisper),
+            text=_group_card_body(whisper, public, await _public_views(whisper["id"]) if public else 0),
             reply_markup=_group_recipient_keyboard(username, whisper["id"], whisper) if username else None,
         )
     except TelegramAPIError:
@@ -595,20 +716,43 @@ async def send_random_whisper(message: Message):
     )
 
 
-async def _rate_allowed(chat_id: int, sender_id: int) -> bool:
+DEFAULT_RATE_PER_MINUTE = 3
+MAX_RATE_PER_MINUTE = 100
+
+
+async def _rate_limit(chat_id: int) -> int:
+    row = await one("SELECT per_minute FROM whisper_rate_settings WHERE chat_id=?", (chat_id,))
+    return int(row[0]) if row and row[0] else DEFAULT_RATE_PER_MINUTE
+
+
+async def _rate_exempt(chat_id: int, user_id: int) -> bool:
+    return bool(await one(
+        "SELECT 1 FROM whisper_rate_exempt WHERE chat_id=? AND user_id=?", (chat_id, user_id)
+    ))
+
+
+async def _rate_allowed(chat_id: int, sender_id: int, *, consume: bool = True) -> bool:
+    if await _rate_exempt(chat_id, sender_id):
+        return True
+    limit = await _rate_limit(chat_id)
     now = time.monotonic()
     entries = _whisper_rate[(chat_id, sender_id)]
     while entries and now - entries[0] > 60:
         entries.popleft()
-    if len(entries) >= 3:
+    if len(entries) >= limit:
         return False
-    entries.append(now)
+    if consume:
+        entries.append(now)
     return True
+
+
+async def _rate_text(chat_id: int) -> str:
+    return f"وصلت إلى الحد المؤقت: {await _rate_limit(chat_id)} همسات في الدقيقة."
 
 
 async def _create_whisper(message: Message, target, payload: str = ""):
     if not await _rate_allowed(message.chat.id, message.from_user.id):
-        await message.answer("وصلت إلى الحد المؤقت: 3 همسات في الدقيقة.")
+        await message.answer(await _rate_text(message.chat.id))
         return
     cur = await execute(
         "INSERT INTO whispers(group_id,group_name,sender_id,recipient_id,sender_name,sender_username,"
@@ -648,6 +792,86 @@ def _user_link(user_id: int, name: str | None) -> str:
     return f'<a href="tg://user?id={user_id}">{html.escape(name or "عضو")}</a>'
 
 
+# ═══════════ همسة للجميع: «ه» لحالها ← المرسل يختار للجميع أو لأول عدد ═══════════
+PUBLIC_NAME = "الجميع"
+PUBLIC_MAX_VIEWERS = 1000
+_AUDIENCE_CHOICES = (1, 2, 3, 5, 10, 20)
+_AUDIENCE_WAIT: dict[int, int] = {}          # المرسل ← الهمسة اللي ينتظر يكتب عددها
+
+
+async def _public_info(whisper_id: int):
+    """(max_viewers, chosen) لو الهمسة للجميع، وإلا None."""
+    return await one("SELECT max_viewers,chosen FROM whisper_public WHERE whisper_id=?", (whisper_id,))
+
+
+async def _public_views(whisper_id: int) -> int:
+    row = await one("SELECT COUNT(*) FROM whisper_public_views WHERE whisper_id=?", (whisper_id,))
+    return int(row[0]) if row else 0
+
+
+def _audience_keyboard(whisper_id: int):
+    numbers = [InlineKeyboardButton(text=f"أول {n}", callback_data=f"wh:aud:{whisper_id}:{n}")
+               for n in _AUDIENCE_CHOICES]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👥 للجميع", callback_data=f"wh:aud:{whisper_id}:0")],
+        numbers[:3], numbers[3:],
+        [InlineKeyboardButton(text="✍️ عدد ثاني", callback_data=f"wh:audn:{whisper_id}")],
+    ])
+
+
+async def _create_public_whisper(message: Message) -> None:
+    if not await _rate_allowed(message.chat.id, message.from_user.id):
+        await message.answer(await _rate_text(message.chat.id))
+        return
+    cur = await execute(
+        "INSERT INTO whispers(group_id,group_name,sender_id,recipient_id,sender_name,sender_username,"
+        "recipient_name,recipient_username,state,content_type,text_content) "
+        "VALUES(?,?,?,0,?,?,?,NULL,'choosing_type',NULL,'')",
+        (message.chat.id, message.chat.title or "", message.from_user.id,
+         message.from_user.full_name, message.from_user.username, PUBLIC_NAME),
+    )
+    await execute("INSERT OR REPLACE INTO whisper_public(whisper_id,max_viewers,chosen) VALUES(?,NULL,0)",
+                  (cur.lastrowid,))
+    await message.answer(
+        f"💌 همسة للجميع من {_user_link(message.from_user.id, message.from_user.full_name)}",
+        reply_markup=_type_keyboard(cur.lastrowid),
+    )
+
+
+async def _public_read(query: CallbackQuery, whisper, limit) -> None:
+    """أي عضو يفتحها؛ لو محددة بعدد: أول N بس (اللي شافها يقدر يرجع يفتحها)."""
+    if whisper["state"] != "sent":
+        await query.answer("الهمسة غير متاحة حالياً.", show_alert=True)
+        return
+    if whisper.get("locked"):
+        await query.answer(LOCKED_TEXT, show_alert=True)
+        return
+    claim = await _claim_public_view(whisper, query.from_user.id, limit)
+    if not claim:
+        await query.answer("👀 اكتمل عدد اللي يشوفون الهمسة.", show_alert=True)
+        return
+    if _reads_in_group(whisper):
+        await query.answer(_next_page(whisper, query.from_user.id), show_alert=True)
+    else:
+        await query.answer("افتحها من زر «👁️ رؤية الهمسة».", show_alert=True)
+    if claim == "new":
+        await _refresh_group_card(query.bot, await _get_whisper(whisper["id"]) or whisper)
+
+
+async def _claim_public_view(whisper, user_id: int, limit) -> str:
+    """"" = اكتمل العدد، "old" = مسموح (شافها قبل/المرسل/للجميع)، "new" = انحسب الحين."""
+    if user_id == whisper["sender_id"] or not limit:
+        return "old"
+    if await one("SELECT 1 FROM whisper_public_views WHERE whisper_id=? AND user_id=?", (whisper["id"], user_id)):
+        return "old"
+    claim = await execute(
+        "INSERT OR IGNORE INTO whisper_public_views(whisper_id,user_id,created_at) "
+        "SELECT ?,?,? WHERE (SELECT COUNT(*) FROM whisper_public_views WHERE whisper_id=?) < ?",
+        (whisper["id"], user_id, time.time(), whisper["id"], int(limit)),
+    )
+    return "new" if claim.rowcount == 1 else ""
+
+
 @router.message(F.text.regexp(re.compile(r"^\.?((?:همس|همسة|همسه|اهمس|ه))(?:\s|$)")))
 async def whisper_start(message: Message):
     if message.chat.type == "private" or not message.from_user or message.from_user.is_bot:
@@ -674,6 +898,9 @@ async def whisper_start(message: Message):
         return
     if not await _whispers_enabled(message.chat.id):
         await message.answer("الهمسات معطلة في هذه المجموعة حالياً.")
+        return
+    if not target and not payload:
+        await _create_public_whisper(message)
         return
     if not target:
         await message.answer(
@@ -912,7 +1139,15 @@ async def _send_whisper_notice(bot, whisper):
     )
 
 
-def _group_card_body(whisper) -> str:
+def _group_card_body(whisper, public=None, views: int = 0) -> str:
+    sender_link = _user_link(whisper["sender_id"], whisper["sender_name"])
+    locked = "\n🔒 مقفولة من المرسل" if whisper.get("locked") else ""
+    if public is not None:
+        body = f"📩 <b>همسة للجميع</b>\nمن: {sender_link}"
+        if public[0]:
+            body += (f"\n👥 اكتمل العدد ({public[0]})" if views >= public[0]
+                     else f"\n👥 لأول {public[0]} · شافها {views}")
+        return body + locked
     recipient = (
         f'<a href="tg://user?id={whisper["recipient_id"]}">'
         f'{html.escape(whisper["recipient_name"])}</a>'
@@ -926,7 +1161,8 @@ def _group_card_body(whisper) -> str:
 
 
 async def _send_group_whisper_card(bot, whisper, bot_username: str):
-    body = _group_card_body(whisper)
+    public = await _public_info(whisper["id"])
+    body = _group_card_body(whisper, public, await _public_views(whisper["id"]) if public else 0)
     return await bot.send_message(
         whisper["group_id"], body,
         reply_markup=_group_recipient_keyboard(bot_username, whisper["id"], whisper),
@@ -948,6 +1184,9 @@ async def _deliver_whisper(bot, whisper_id: int, sender_id: int) -> bool:
     )
     if claimed.rowcount != 1:
         return False
+    public = await _public_info(whisper_id)
+    if public:                                   # نسخة جديدة (أو تعديل) ← العدّ يبدأ من الصفر
+        await execute("DELETE FROM whisper_public_views WHERE whisper_id=?", (whisper_id,))
     try:
         bot_username = (await bot.get_me()).username
         if not bot_username:
@@ -965,10 +1204,11 @@ async def _deliver_whisper(bot, whisper_id: int, sender_id: int) -> bool:
     # started the bot can open its deep link from that card; a private notice is
     # an additional convenience, not a prerequisite for publishing the card.
     private_notice = None
-    try:
-        private_notice = await _send_whisper_notice(bot, whisper)
-    except TelegramAPIError:
-        logger.info("Recipient %s has not opened ZEENA privately yet", whisper["recipient_id"])
+    if not public:
+        try:
+            private_notice = await _send_whisper_notice(bot, whisper)
+        except TelegramAPIError:
+            logger.info("Recipient %s has not opened ZEENA privately yet", whisper["recipient_id"])
     await execute(
         "UPDATE whispers SET state='sent',notification_message_id=?,"
         "group_notification_message_id=?,sent_at=?,updated_at=CURRENT_TIMESTAMP "
@@ -1104,6 +1344,14 @@ async def whisper_read_private_start(message: Message):
     if not match:
         return
     whisper_id = int(match.group(1))
+    own = await _get_whisper(whisper_id)
+    if own and own["sender_id"] == message.from_user.id and own["recipient_id"] != message.from_user.id:
+        await _show_sender_copy(message, own)
+        return
+    public = await _public_info(whisper_id) if own else None
+    if public:
+        await _public_private_read(message, own, public[0])
+        return
     status, whisper, _content = await _reveal_whisper_content(
         message.bot, whisper_id, message.from_user.id
     )
@@ -1136,6 +1384,33 @@ async def whisper_read_private_start(message: Message):
         await message.answer("👁️ عُرضت الهمسة في هذه المحادثة الخاصة فقط.")
 
 
+def _sender_popup(whisper, user_id: int | None = None) -> str:
+    """المرسل يشوف همسته عشان يتأكد منها (مثل ما كتبها) — بدون ما تنحسب قراءة ولا يوصل إشعار لأحد."""
+    if whisper["state"] not in ("sent", "reading") or not whisper["content_type"]:
+        return "الهمسة غير متاحة حالياً."
+    if _reads_in_group(whisper):
+        return _next_page(whisper, whisper["sender_id"] if user_id is None else user_id)
+    return "همستك فيها وسائط — اضغط «👁️ رؤية الهمسة» وتنفتح لك نسختك بخاص البوت."[:POPUP_MAX]
+
+
+async def _show_sender_copy(message: Message, whisper) -> None:
+    """المرسل فتح رابط «رؤية الهمسة» حق همسته: نرسل له نسخته بالخاص بدون ما تنحسب قراءة."""
+    if whisper["state"] not in ("sent", "reading") or not whisper["content_type"]:
+        await message.answer("الهمسة غير متاحة حالياً.")
+        return
+    await message.answer(
+        f"📝 هذي همستك لـ {_user_link(whisper['recipient_id'], whisper['recipient_name'])} "
+        "(نسختك أنت — ما تنحسب قراءة):"
+    )
+    try:
+        await _send_content(
+            message.bot, message.from_user.id, whisper["content_type"], whisper["text_content"],
+            whisper["media_file_id"], whisper["caption"], whisper["entities_json"],
+        )
+    except (TelegramAPIError, ValueError):
+        await message.answer("تعذر عرض محتوى الهمسة. حاول مرة أخرى.")
+
+
 async def _read_in_group(query: CallbackQuery, whisper) -> None:
     """الهمسة النصية تنفتح بالقروب نفسه بصندوق ما يشوفه إلا المستلم (ويقدر يفتحه مرة ثانية)."""
     whisper_id = whisper["id"]
@@ -1153,7 +1428,7 @@ async def _read_in_group(query: CallbackQuery, whisper) -> None:
             (time.time(), whisper_id, query.from_user.id),
         )
         first = claim.rowcount == 1
-    await query.answer(whisper["text_content"][:POPUP_MAX], show_alert=True)
+    await query.answer(_next_page(whisper, query.from_user.id), show_alert=True)
     if first:
         updated = await _get_whisper(whisper_id) or whisper
         await _mark_group_card_read(query.bot, updated)
@@ -1182,7 +1457,7 @@ async def whisper_back_start(message: Message):
         await message.answer("الهمسات معطلة في هذه المجموعة حالياً.")
         return
     if not await _rate_allowed(original["group_id"], message.from_user.id):
-        await message.answer("وصلت إلى الحد المؤقت: 3 همسات في الدقيقة.")
+        await message.answer(await _rate_text(original["group_id"]))
         return
     cur = await execute(
         "INSERT INTO whispers(group_id,group_name,sender_id,recipient_id,sender_name,sender_username,"
@@ -1220,6 +1495,79 @@ async def resume_pending_whisper_start(message: Message):
     )
     prompt = "أرسل نص الهمسة الآن." if state.endswith("text") else "أرسل صورة أو فيديو أو ملفاً أو صوتاً أو بصمة صوتية/فيديو الآن."
     await message.answer(prompt, reply_markup=_input_keyboard(whisper_id))
+
+
+async def _publish_public(bot, whisper, limit, prompt_message=None) -> None:
+    """المرسل اختار مين يشوفها ← تنرسل البطاقة للقروب على طول."""
+    whisper_id = whisper["id"]
+    await execute("UPDATE whisper_public SET max_viewers=?,chosen=1 WHERE whisper_id=?", (limit, whisper_id))
+    if not await _deliver_whisper(bot, whisper_id, whisper["sender_id"]):
+        await execute("UPDATE whisper_public SET chosen=0 WHERE whisper_id=?", (whisper_id,))
+        await bot.send_message(
+            whisper["sender_id"],
+            "تعذر نشر بطاقة الهمسة. تأكد من صلاحية زينا لإرسال الرسائل في المجموعة ثم أعد المحاولة.",
+        )
+        return
+    await _wipe_sender_trail(bot, whisper["sender_id"], whisper_id,
+                             getattr(prompt_message, "message_id", None))
+    audience = f"لأول {limit}" if limit else "للجميع"
+    try:
+        await bot.send_message(
+            whisper["sender_id"],
+            f"✅ تم إرسال همستك #{whisper_id} {audience}.\nحُذف محتواها من هنا للخصوصية.",
+            reply_markup=_owner_keyboard({**whisper, "state": "sent"}),
+        )
+    except TelegramAPIError:
+        logger.info("Could not confirm public whisper %s", whisper_id)
+
+
+async def _public_private_read(message: Message, whisper, limit) -> None:
+    """همسة وسائط للجميع: تنفتح بالخاص لأي عضو (أو لأول N)."""
+    if whisper["state"] not in ("sent", "reading") or not whisper["content_type"]:
+        await message.answer("الهمسة غير متاحة حالياً.")
+        return
+    if whisper.get("locked"):
+        await message.answer(LOCKED_TEXT)
+        return
+    claim = await _claim_public_view(whisper, message.from_user.id, limit)
+    if not claim:
+        await message.answer("👀 اكتمل عدد اللي يشوفون الهمسة.")
+        return
+    try:
+        await _send_content(
+            message.bot, message.from_user.id, whisper["content_type"], whisper["text_content"],
+            whisper["media_file_id"], whisper["caption"], whisper["entities_json"],
+        )
+    except (TelegramAPIError, ValueError):
+        await message.answer("تعذر عرض محتوى الهمسة. حاول مرة أخرى.")
+        return
+    if claim == "new":
+        await _refresh_group_card(message.bot, whisper)
+
+
+class AudienceNumberFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        return bool(
+            message.chat.type == "private" and message.from_user
+            and message.from_user.id in _AUDIENCE_WAIT and message.text
+            and re.fullmatch(r"\s*[0-9٠-٩]{1,4}\s*", message.text)
+        )
+
+
+@router.message(AudienceNumberFilter())
+async def whisper_audience_number(message: Message):
+    whisper_id = _AUDIENCE_WAIT.get(message.from_user.id)
+    whisper = await _get_whisper(whisper_id) if whisper_id else None
+    if not whisper or whisper["state"] != "draft_ready" or whisper["sender_id"] != message.from_user.id:
+        _AUDIENCE_WAIT.pop(message.from_user.id, None)
+        await message.answer("الهمسة انرسلت أو ما عادت جاهزة.")
+        return
+    count = int(message.text.strip().translate(_ARABIC_DIGITS))
+    if not 1 <= count <= PUBLIC_MAX_VIEWERS:
+        await message.answer(f"⚠️ اكتب رقم من 1 إلى {PUBLIC_MAX_VIEWERS}.")
+        return
+    _AUDIENCE_WAIT.pop(message.from_user.id, None)
+    await _publish_public(message.bot, whisper, count)
 
 
 @router.callback_query(F.data.startswith("wh:"))
@@ -1327,6 +1675,33 @@ async def whisper_callback(query: CallbackQuery):
         await query.answer()
         return
 
+    if action in ("aud", "audn"):
+        if (
+            query.from_user.id != whisper["sender_id"] or not query.message
+            or query.message.chat.type != "private" or not await _public_info(whisper_id)
+        ):
+            await query.answer("هذه الهمسة ليست لك.", show_alert=True)
+            return
+        if whisper["state"] != "draft_ready":
+            await query.answer("الهمسة انرسلت أو ما عادت جاهزة.", show_alert=True)
+            return
+        if action == "audn":
+            _AUDIENCE_WAIT[query.from_user.id] = whisper_id
+            await query.message.edit_text("✍️ اكتب العدد (رقم من 1 إلى 1000):", reply_markup=None)
+            await query.answer()
+            return
+        try:
+            count = int(parts[3]) if len(parts) == 4 else -1
+        except ValueError:
+            count = -1
+        if not 0 <= count <= PUBLIC_MAX_VIEWERS:
+            await query.answer("اختيار غير صالح.", show_alert=True)
+            return
+        _AUDIENCE_WAIT.pop(query.from_user.id, None)
+        await _publish_public(query.bot, whisper, count or None, query.message)
+        await query.answer()
+        return
+
     if action in ("send", "edit", "delete", "confirm_edit", "cancel_edit", "cancel_input", "delete_yes", "delete_no", "manage"):
         is_private_owner_chat = (
             query.message is not None and query.message.chat.type == "private"
@@ -1342,6 +1717,13 @@ async def whisper_callback(query: CallbackQuery):
         if action == "send":
             if not await _whispers_enabled(whisper["group_id"]):
                 await query.answer("الهمسات معطلة في هذه المجموعة حالياً.", show_alert=True)
+                return
+            public = await _public_info(whisper_id)
+            if public and not public[1] and whisper["state"] == "draft_ready":
+                await query.bot.send_message(
+                    query.from_user.id, "👥 مين يشوف الهمسة؟", reply_markup=_audience_keyboard(whisper_id),
+                )
+                await query.answer()
                 return
             sent = await _deliver_whisper(query.bot, whisper_id, query.from_user.id)
             if not sent:
@@ -1540,8 +1922,14 @@ async def whisper_callback(query: CallbackQuery):
             and query.message.message_id == whisper["group_notification_message_id"]
         )
         if on_group_card and query.from_user.id == whisper["sender_id"]:
-            await query.answer(f"هذي همستك أنت 🙂 ما يفتحها إلا {whisper['recipient_name']}"[:POPUP_MAX],
-                               show_alert=True)
+            await query.answer(_sender_popup(whisper, query.from_user.id), show_alert=True)
+            return
+        public = await _public_info(whisper_id)
+        if public:
+            if on_group_card:
+                await _public_read(query, whisper, public[0])
+            else:
+                await query.answer("افتح الهمسة من بطاقتها بالقروب.", show_alert=True)
             return
         if not is_recipient or not (in_recipient_private or on_group_card):
             await query.answer("الهمسة لا تخصك.", show_alert=True)
@@ -1600,7 +1988,7 @@ async def whisper_callback(query: CallbackQuery):
             await query.answer("الهمسات معطلة في هذه المجموعة حالياً.", show_alert=True)
             return
         if not await _rate_allowed(whisper["group_id"], query.from_user.id):
-            await query.answer("وصلت إلى الحد المؤقت: 3 همسات في الدقيقة.", show_alert=True)
+            await query.answer(await _rate_text(whisper["group_id"]), show_alert=True)
             return
         cur = await execute(
             "INSERT INTO whispers(group_id,group_name,sender_id,recipient_id,sender_name,sender_username,"
