@@ -256,6 +256,14 @@ async def send(chat_id: int, text: str, reply_to: int | None = None) -> int | No
 
     if not READY or not text.strip():
         return None
+    original = text
+    try:  # تذكر المتفاعلين بـ @اليوزر عشان يوصلهم منشن
+        from zina.social import mentions
+
+        text = mentions.apply(chat_id, text)
+    except Exception:  # noqa: BLE001
+        log.debug("naya mentions", exc_info=True)
+        text = original
     lock = _CHAT_LOCKS.setdefault(chat_id, asyncio.Lock())
     async with lock:
         now = time.monotonic()
@@ -285,7 +293,7 @@ async def send(chat_id: int, text: str, reply_to: int | None = None) -> int | No
             message_id = getattr(message, "id", None)
             from zina.social import context
 
-            context.add_naya(chat_id, text, message_id or 0)
+            context.add_naya(chat_id, original, message_id or 0)   # السياق يحفظ الأسماء مو المنشن
             return message_id
     return None
 
