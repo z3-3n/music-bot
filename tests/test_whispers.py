@@ -802,6 +802,76 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         state, content = await db.one("SELECT state,text_content FROM whispers WHERE id=?", (whisper_id,))
         self.assertEqual((state, content), ("draft_ready", "replacement"))
 
+    async def test_edit_accepts_text_even_if_media_button_was_chosen(self):
+        whisper_id = await self.make_whisper(state="editing_media", content="old")
+        await db.execute("UPDATE whispers SET expires_at=9999999999,sent_at=1 WHERE id=?", (whisper_id,))
+        await whispers._set_input_session(11, whisper_id)
+        message = self.input_message(text="نص جديد")
+        with patch.object(whispers, "_present_whisper", new=AsyncMock(return_value=True)):
+            await whispers.whisper_content_input(message)
+        row = await db.one("SELECT state,pending_content_type,pending_text FROM whispers WHERE id=?", (whisper_id,))
+        self.assertEqual(row, ("confirm_edit", "text", "نص جديد"))
+        for call in message.answer.await_args_list:
+            self.assertNotIn("صورة", call.args[0])
+
+    async def test_confirmed_edit_of_sent_whisper_edits_same_group_card(self):
+        whisper_id = await self.make_whisper(state="confirm_edit", content="old")
+        await db.execute(
+            "UPDATE whispers SET pending_content_type='text',pending_text='الجديد',sent_at=5,read_at=6,"
+            "group_notification_message_id=701,notification_message_id=801 WHERE id=?",
+            (whisper_id,),
+        )
+        query, bot = self.callback_fixture(whisper_id, user_id=11, chat_id=11, action="confirm_edit")
+        bot.get_me = AsyncMock(return_value=SimpleNamespace(username="zeena_bot"))
+        bot.delete_message = AsyncMock()
+        with patch.object(whispers, "_wipe_sender_trail", new=AsyncMock()), \
+                patch.object(whispers, "_deliver_whisper", new=AsyncMock()) as deliver:
+            await whispers.whisper_callback(query)
+        deliver.assert_not_awaited()
+        bot.delete_message.assert_not_awaited()                     # البطاقة ما تنحذف
+        card = bot.edit_message_text.await_args_list[0].kwargs
+        self.assertEqual((card["chat_id"], card["message_id"]), (99, 701))
+        self.assertIn("غير مقروءة", card["text"])
+        row = await db.one(
+            "SELECT state,text_content,read_at,group_notification_message_id,sent_at FROM whispers WHERE id=?",
+            (whisper_id,),
+        )
+        self.assertEqual(row, ("sent", "الجديد", None, 701, 5))
+        self.assertIn("بنفس رسالتها", bot.send_message.await_args.args[1])
+
+    async def test_confirmed_edit_falls_back_when_card_cannot_be_edited(self):
+        from aiogram.exceptions import TelegramAPIError
+        from aiogram.methods import EditMessageText
+
+        whisper_id = await self.make_whisper(state="confirm_edit", content="old")
+        await db.execute(
+            "UPDATE whispers SET pending_content_type='text',pending_text='new',sent_at=5,"
+            "group_notification_message_id=701 WHERE id=?",
+            (whisper_id,),
+        )
+        query, bot = self.callback_fixture(whisper_id, user_id=11, chat_id=11, action="confirm_edit")
+        bot.get_me = AsyncMock(return_value=SimpleNamespace(username="zeena_bot"))
+        bot.edit_message_text.side_effect = TelegramAPIError(
+            method=EditMessageText(text="x"), message="message to edit not found",
+        )
+        bot.delete_message = AsyncMock()
+        with patch.object(whispers, "_wipe_sender_trail", new=AsyncMock()), \
+                patch.object(whispers, "_deliver_whisper", new=AsyncMock(return_value=True)) as deliver:
+            await whispers.whisper_callback(query)
+        deliver.assert_awaited_once()
+
+    async def test_sender_on_any_card_in_group_only_sees_popup(self):
+        whisper_id = await self.make_whisper(state="sent")
+        await db.execute("UPDATE whispers SET group_notification_message_id=701 WHERE id=?", (whisper_id,))
+        query, bot = self.callback_fixture(
+            whisper_id, user_id=11, chat_id=99, action="read", chat_type="supergroup", message_id=650,
+        )
+        await whispers.whisper_callback(query)
+        self.assertEqual(query.answer.await_args.args[0], "secret")
+        bot.send_message.assert_not_awaited()                      # لا فضح ولا إشعار قراءة
+        bot.edit_message_text.assert_not_awaited()
+        self.assertIsNone((await db.one("SELECT read_at FROM whispers WHERE id=?", (whisper_id,)))[0])
+
     async def test_expired_input_is_not_saved_and_reopens_type_selection(self):
         whisper_id = await self.make_whisper(state="awaiting_text")
         await db.execute("UPDATE whispers SET expires_at=1 WHERE id=?", (whisper_id,))
