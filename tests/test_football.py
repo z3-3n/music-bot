@@ -449,11 +449,15 @@ class MatchCommandTests(unittest.IsolatedAsyncioTestCase):
         football.SUMMARIES.clear()
         football._OFF.clear()
         now = datetime.now(timezone.utc)
+        # الجاية لازم تكون «اليوم» بتوقيت اليمن — بعد 19:00 UTC ساعتين زيادة تطيح باليوم الثاني
+        local = now.astimezone(football.YEMEN)
+        day_end = local.replace(hour=23, minute=59, second=0, microsecond=0).astimezone(timezone.utc)
+        upcoming = max(now + timedelta(seconds=30), min(now + timedelta(hours=2), day_end))
         self.board = football.parse_scoreboard({"events": [
             _event(home=("21833", "Al Hilal", "1"), away=("21965", "Al Nassr", "0"), clock="67'", start=now),
             _event(eid="2", state="post", status="STATUS_FULL_TIME", completed=True, start=now,
                    home=("5", "Al Ittihad", "2"), away=("6", "Al Ahli", "2")),
-            _event(eid="3", state="pre", status="STATUS_SCHEDULED", start=now + timedelta(hours=2),
+            _event(eid="3", state="pre", status="STATUS_SCHEDULED", start=upcoming,
                    home=("7", "Al Shabab", "0"), away=("8", "Al Fateh", "0"))]}, "ksa.1")
         self.patches = [
             patch.object(football, "power", new=AsyncMock(return_value=0)),
