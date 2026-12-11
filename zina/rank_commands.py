@@ -148,25 +148,14 @@ async def my_rank(m: Message):
 
 
 async def send_rank_card(m: Message, user):
-    """بطاقة الرتبة — لصاحب الأمر («رتبتي») أو لعضو ثاني («رتبته» بالرد/اليوزر)."""
-    role = await get_role(m.chat.id, user.id) if m.chat.type != "private" else None
-    current = await power(m.bot, m.chat.id, user.id) if m.chat.type != "private" else 0
-    if m.chat.type != "private":
-        try:
-            member = await m.bot.get_chat_member(m.chat.id, user.id)
-            if member.status == "creator":
-                role_label = "مالك المجموعة (من تيليجرام)"
-            elif role:
-                role_label = role
-            elif member.status == "administrator":
-                role_label = "مدير (مشرف تيليجرام)"
-            else:
-                role_label = "عضو"
-        except TelegramAPIError:
-            role_label = role or "عضو"
+    """الرتبة طوالي — «رتبتي» لصاحب الأمر أو «رتبته» لعضو ثاني."""
+    from zina.roles import rank_label
+
+    label = html.escape(await rank_label(m.bot, m.chat.id, user.id))
+    if m.from_user and user.id == m.from_user.id:
+        await m.reply(f"👑 رتبتك: <b>{label}</b>")
     else:
-        role_label = "لا توجد رتبة مجموعة في الخاص"
-    await m.reply(f"👤 {member_link(user.id, user.full_name)}\n🆔 <code>{user.id}</code>\n👑 الرتبة: <b>{html.escape(role_label)}</b>\n⚖️ مستوى الصلاحية: <code>{current}</code>")
+        await m.reply(f"👑 رتبة {member_link(user.id, user.full_name)}: <b>{label}</b>")
 
 @router.message(F.text.in_({".تعديلاتي", "تعديلاتي"}))
 async def my_changes(m: Message):
@@ -524,7 +513,8 @@ async def active_members_list(m: Message):
 @router.message(F.text.in_({".الاختصارات", "الاختصارات"}))
 async def shortcuts_list(m: Message):
     custom = await all_rows(
-        "SELECT alias,command FROM command_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE",
+        "SELECT CASE WHEN chat_id=0 THEN '🌐 ' || alias ELSE alias END,command FROM command_aliases "
+        "WHERE chat_id IN (?,0) ORDER BY chat_id=0, alias COLLATE NOCASE",
         (m.chat.id,),
     ) if m.chat.type != "private" else []
     lines = [

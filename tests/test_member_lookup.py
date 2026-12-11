@@ -29,8 +29,7 @@ class MemberLookupFlowTests(DispatcherHarness):
         for text, reply in (("رتبته", True), ("رتبته @badr_x", False), (".رتبته @badr_x", False)):
             out = await self.ask(text, reply)
             self.assertEqual(len(out), 1, text)
-            self.assertIn(LINK, out[0])
-            self.assertIn("الرتبة: <b>عضو</b>", out[0])
+            self.assertEqual(out[0], f"👑 رتبة {LINK}: <b>عضو</b>")
             self.assertNotIn("@badr_x", out[0])
 
     async def test_interaction_points_balance_reputation_name(self):

@@ -228,7 +228,8 @@ async def _shortcut_pages(chat_id):
         for alias, command in BUILTIN_ALIASES.items()
     ]
     custom = await all_rows(
-        "SELECT alias,command FROM command_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE",
+        "SELECT CASE WHEN chat_id=0 THEN '🌐 ' || alias ELSE alias END,command FROM command_aliases "
+        "WHERE chat_id IN (?,0) ORDER BY chat_id=0, alias COLLATE NOCASE",
         (chat_id,),
     ) if chat_id is not None else []
     page_size = 8
@@ -770,10 +771,19 @@ async def delete_custom_alias(message: Message):
         await message.reply("الصيغة: مسح امر اسم_الاختصار")
         return
     alias = parts[2].strip()
+    alias = alias.removeprefix("🌐").strip()
     cur = await execute(
         "DELETE FROM command_aliases WHERE chat_id=? AND alias=?",
         (message.chat.id, alias),
     )
+    if not cur.rowcount and await power(message.bot, message.chat.id, message.from_user.id) >= ROLE_POWER["مطور"]:
+        cur = await execute("DELETE FROM command_aliases WHERE chat_id=0 AND alias=?", (alias,))
+        if cur.rowcount:
+            from zina.command_locks import clear_alias_caches
+
+            clear_alias_caches()
+            await message.reply("🗑 تم حذف الاختصار العام من كل القروبات.")
+            return
     await message.reply("🗑 تم حذف الاختصار." if cur.rowcount else "لم أجد هذا الاختصار.")
 
 
@@ -787,12 +797,22 @@ async def list_custom_aliases(message: Message):
     await show_command_menu(message, "custom")
 
 
+async def _require_reply_admin(message: Message, general: bool) -> bool:
+    """بالقروب: المالك الأساسي وفوق. بالخاص: الرد العام بس، للمطورين (يشتغل بكل القروبات)."""
+    if message.from_user and message.chat.type == "private":
+        if general and await power(message.bot, message.chat.id, message.from_user.id) >= GLOBAL_REPLY_POWER:
+            return True
+        await message.reply("بالخاص تقدر تضيف/تحذف الرد العام بس (للمطورين): اضف رد عام")
+        return False
+    return await require_owner_basic(message)
+
+
 @router.message(F.text.regexp(NORMAL_REPLY_ADD_PATTERN))
 async def add_normal_reply(message: Message):
-    if not await require_owner_basic(message):
-        return
     payload = (message.text or "").lstrip(".").split(maxsplit=2)
     general = len(payload) >= 3 and _is_general_reply_mode(payload[2])
+    if not await _require_reply_admin(message, general):
+        return
     target, scope_note = await _reply_scope(message, general)
     response_spec = _strip_general_reply_mode(payload[2]) if len(payload) >= 3 else ""
     if response_spec and "=" in response_spec:
@@ -816,11 +836,13 @@ async def add_normal_reply(message: Message):
 
 class PendingNormalReplyFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
-        if not message.from_user or message.chat.type == "private":
+        if not message.from_user:
             return False
         key = (message.chat.id, message.from_user.id)
         state = pending_normal_replies.get(key)
         if not state:
+            return False
+        if message.chat.type == "private" and state.get("target") != GLOBAL_REPLY_CHAT_ID:
             return False
         if time.monotonic() > state["expires"]:
             pending_normal_replies.pop(key, None)
@@ -871,9 +893,9 @@ async def continue_normal_reply(message: Message):
 
 @router.message(F.text.regexp(NORMAL_REPLY_DELETE_PATTERN))
 async def delete_normal_reply(message: Message):
-    if not await require_owner_basic(message):
-        return
     parts = (message.text or "").split(maxsplit=2)
+    if not await _require_reply_admin(message, len(parts) >= 3 and _is_general_reply_mode(parts[2])):
+        return
     if len(parts) < 3 or not parts[2].strip():
         await message.reply("الصيغة: حذف رد الكلمة")
         return

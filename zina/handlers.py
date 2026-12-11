@@ -44,6 +44,9 @@ from zina.protection import apply_protection_punishment, protection_is_enabled
 from zina.reply_templates import render_reply_template
 from zina.roles import (
     BASIC_POWER,
+    GROUP_DEVELOPER_ROLES,
+    clear_developer_cache,
+    developer_group_power,
     ROLE_NAMES,
     ROLE_POWER,
     can_change_group_role,
@@ -112,6 +115,7 @@ async def _can_manage_word_reactions(bot, chat_id: int, user_id: int) -> bool:
     return (
         user_id in OWNER_IDS
         or await is_developer(user_id)
+        or bool(await developer_group_power(user_id))
         or await is_group_creator(bot, chat_id, user_id)
     )
 
@@ -133,8 +137,8 @@ async def _word_reactions_for_chat(chat_id: int):
         "INSERT OR IGNORE INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES " + defaults,
         values,
     )
-    rows = await all_rows(
-        "SELECT keyword,emoji FROM word_reactions WHERE chat_id=?", (chat_id,)
+    rows = await all_rows(          # تفاعلات القروب أولاً ثم العامة (chat_id=0) لكل القروبات
+        "SELECT keyword,emoji FROM word_reactions WHERE chat_id IN (?,0) ORDER BY chat_id=0", (chat_id,)
     )
     if len(_word_reaction_cache) > 1024:
         _word_reaction_cache.clear()
@@ -508,7 +512,7 @@ def _command_lock_keyboard(user_id, session_token):
 
 
 async def _command_catalog(chat_id: int, user_id: int, mode: str):
-    developer = user_id in OWNER_IDS or await is_developer(user_id)
+    developer = user_id in OWNER_IDS or await is_developer(user_id) or bool(await developer_group_power(user_id))
     locked_rows = await all_rows(
         "SELECT command,min_role FROM command_locks WHERE chat_id=? ORDER BY command",
         (chat_id,),
@@ -517,7 +521,7 @@ async def _command_catalog(chat_id: int, user_id: int, mode: str):
     if mode == "unlock":
         candidates = [command for command, _role in locked_rows]
     else:
-        aliases = await all_rows("SELECT alias FROM command_aliases WHERE chat_id=?", (chat_id,))
+        aliases = await all_rows("SELECT alias FROM command_aliases WHERE chat_id IN (?,0)", (chat_id,))
         candidates = [*KNOWN_COMMANDS, *BUILTIN_ALIASES.keys(), *(row[0] for row in aliases)]
         candidates.extend(("start", "help", "commands", "panel", "stats", "id"))
     unique = {}
@@ -1756,7 +1760,7 @@ async def text_handler(m: Message):
 
     alias_state = pending_custom_command.get((chat_id, uid))
     if alias_state:
-        stage, old_command, expires_at = alias_state
+        stage, old_command, expires_at, general = (*alias_state, False)[:4]
         if time.monotonic() > expires_at:
             pending_custom_command.pop((chat_id, uid), None)
             await m.reply("انتهت مهلة إضافة الأمر. ابدأ من جديد بكتابة: اضف امر")
@@ -1769,7 +1773,7 @@ async def text_handler(m: Message):
             if not old_command or len(old_command) > 100:
                 await m.reply("أرسل اسم أمر موجود وصحيح.")
                 return
-            pending_custom_command[(chat_id, uid)] = ("new", old_command, time.monotonic() + 300)
+            pending_custom_command[(chat_id, uid)] = ("new", old_command, time.monotonic() + 300, general)
             await m.reply("أرسل الاسم الجديد الذي تريد استخدامه لهذا الأمر.")
             return
         alias = text.strip()
@@ -1779,7 +1783,7 @@ async def text_handler(m: Message):
         await execute(
             "INSERT INTO command_aliases(chat_id,alias,command,created_by) VALUES(?,?,?,?) "
             "ON CONFLICT(chat_id,alias) DO UPDATE SET command=excluded.command,created_by=excluded.created_by",
-            (chat_id, alias, old_command, uid),
+            (0 if general else chat_id, alias, old_command, uid),
         )
         pending_custom_command.pop((chat_id, uid), None)
         await m.reply(f"تم اعتماد الاسم البديل «{html.escape(alias)}» للأمر «{html.escape(old_command)}».")
@@ -1794,15 +1798,21 @@ async def text_handler(m: Message):
             pending_word_reaction.pop((chat_id, uid), None)
             await m.reply("إعداد تفاعلات الكلمات لصاحب المجموعة والمطورين فقط.")
             return
-        keyword, expires_at = reaction_state
+        keyword, expires_at, general = (*reaction_state, False)[:3]
         if time.monotonic() > expires_at:
             pending_word_reaction.pop((chat_id, uid), None)
             await m.reply("انتهت مهلة اختيار التفاعل. ابدأ من جديد.")
             return
-        if await power(m.bot, chat_id, uid) < BASIC_POWER:
+        actor_power = await power(m.bot, chat_id, uid)
+        if actor_power < BASIC_POWER:
             pending_word_reaction.pop((chat_id, uid), None)
             await m.reply("لم تعد تملك صلاحية تعديل التفاعلات لهذه المجموعة.")
             return
+        target_chat, scope_note = chat_id, ""
+        if general and actor_power >= ROLE_POWER["مطور"]:
+            target_chat, scope_note = 0, " 🌐 بكل القروبات"          # العام: chat_id=0
+        elif general:
+            scope_note = "\nملاحظة: التفاعل العام للمطورين بس، فحفظته لهذه المجموعة."
         emoji = text.strip()
         if not emoji or len(emoji) > 16:
             await m.reply("أرسل إيموجي واحداً فقط.")
@@ -1821,11 +1831,14 @@ async def text_handler(m: Message):
         await execute(
             "INSERT INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES(?,?,?,?) "
             "ON CONFLICT(chat_id,keyword) DO UPDATE SET emoji=excluded.emoji,created_by=excluded.created_by",
-            (chat_id, keyword, emoji, uid),
+            (target_chat, keyword, emoji, uid),
         )
-        _word_reaction_cache.pop((id(asyncio.get_running_loop()), chat_id), None)
+        if target_chat == 0:
+            _word_reaction_cache.clear()
+        else:
+            _word_reaction_cache.pop((id(asyncio.get_running_loop()), chat_id), None)
         pending_word_reaction.pop((chat_id, uid), None)
-        await m.reply(f"تم ضبط التفاعل {emoji} للكلمة «{html.escape(keyword)}».")
+        await m.reply(f"تم ضبط التفاعل {emoji} للكلمة «{html.escape(keyword)}».{scope_note}")
         return
 
     pending_state = pending_panel_input.pop((chat_id, uid), None)
@@ -2004,23 +2017,33 @@ async def text_handler(m: Message):
     if text in {".اضف امر", ".اضف امر عام"}:
         if not await require_owner_basic(m):
             return
-        pending_custom_command[(chat_id, uid)] = ("old", "", time.monotonic() + 300)
-        await m.reply("أرسل الأمر القديم الذي تريد إنشاء اسم بديل له.")
+        general = text == ".اضف امر عام"
+        note = ""
+        if general and await power(m.bot, chat_id, uid) < ROLE_POWER["مطور"]:
+            general, note = False, "\nملاحظة: الأمر العام لكل القروبات للمطورين بس، فبينحفظ لهذه المجموعة."
+        pending_custom_command[(chat_id, uid)] = ("old", "", time.monotonic() + 300, general)
+        await m.reply("أرسل الأمر القديم الذي تريد إنشاء اسم بديل له." + (" 🌐 (عام لكل القروبات)" if general else "") + note)
         return
 
+    if m.chat.type == "private" and text.startswith("ضع تفاعل عام"):
+        text = "." + text                     # بالخاص ما تنضاف النقطة تلقائي
     if text.startswith(".ضع تفاعل "):
         if not m.from_user or not await _can_manage_word_reactions(m.bot, chat_id, uid):
             await m.reply("إعداد تفاعلات الكلمات لصاحب المجموعة والمطورين فقط.")
             return
         keyword = after(text, ".ضع تفاعل").strip()
         mode = keyword.split(maxsplit=1)
-        if mode and mode[0].casefold() == "عام":
+        general = bool(mode and mode[0].casefold() == "عام")
+        if general:
             keyword = mode[1] if len(mode) > 1 else ""
         keyword = keyword.lstrip("#").strip()
         if not keyword or len(keyword) > 50:
             await m.reply("الصيغة: ضع تفاعل #الكلمة أو ضع تفاعل عام #الكلمة")
             return
-        pending_word_reaction[(chat_id, uid)] = (keyword, time.monotonic() + 300)
+        if m.chat.type == "private" and not general:
+            await m.reply("بالخاص اكتب: ضع تفاعل عام #الكلمة (يشتغل بكل القروبات).")
+            return
+        pending_word_reaction[(chat_id, uid)] = (keyword, time.monotonic() + 300, general)
         await m.reply(f"أرسل الإيموجي المتاح الذي تريد وضعه كتفاعل للكلمة «{html.escape(keyword)}».")
         return
 
@@ -2058,11 +2081,12 @@ async def text_handler(m: Message):
         actor_power = await power(m.bot, chat_id, uid)
         target_power = await power(m.bot, chat_id, target.id)
         actor_is_creator = await is_group_creator(m.bot, chat_id, uid)
-        if role_name == "اساسي" and uid in OWNER_IDS:
+        bot_owner = uid in OWNER_IDS          # مالك البوت: يرفع/ينزّل أي أحد بأي رتبة — حتى نفسه
+        if role_name == "اساسي" and bot_owner:
             actor_is_creator = True        # مالك البوت يرفع/ينزّل «اساسي» بأي قروب (مثل مالك القروب)
         target_role = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, target.id))
         target_is_basic = bool(target_role and target_role[0] in ("اساسي", "أساسي"))
-        if not can_change_group_role(
+        if not bot_owner and not can_change_group_role(
             actor_power, target_power, role_name,
             actor_is_group_creator=actor_is_creator,
             target_is_basic=target_is_basic,
@@ -2074,16 +2098,28 @@ async def text_handler(m: Message):
                 await m.reply("تعيين رتبة أساسي محصور بمالك المجموعة الأصلي.")
                 return
             count_row = await one("SELECT COUNT(*) FROM roles WHERE chat_id=? AND role IN ('اساسي','أساسي')", (chat_id,))
-            if raising and not target_is_basic and count_row[0] >= 2:
+            if raising and not bot_owner and not target_is_basic and count_row[0] >= 2:
                 await m.reply("لا يمكن تعيين رتبة أساسي لأكثر من شخصين في المجموعة.")
                 return
         if raising:
             await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET role=excluded.role", (chat_id,target.id,role_name))
+            clear_developer_cache(target.id)
             await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,"رفع رتبة " + role_name,target.id))
             await notify_group_event(m.bot, m.chat, m.from_user, target, "رفع رتبة داخل زينا", f"الرتبة الجديدة: {role_name}")
             await m.reply(f"تم تعيين رتبة <b>{html.escape(role_name)}</b> للعضو.")
         else:
             current = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id,target.id))
+            if role_name in GROUP_DEVELOPER_ROLES:
+                # رتبة المطور عامة لكل القروبات ← تنزيلها من أي قروب يشيلها من الكل
+                cur = await execute("DELETE FROM roles WHERE user_id=? AND role=?", (target.id, role_name))
+                clear_developer_cache(target.id)
+                if not cur.rowcount:
+                    await m.reply(f"العضو ما عنده رتبة {html.escape(role_name)}.")
+                    return
+                await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,"تنزيل رتبة " + role_name,target.id))
+                await notify_group_event(m.bot, m.chat, m.from_user, target, "تنزيل رتبة داخل زينا", f"الرتبة التي أزيلت: {role_name}")
+                await m.reply(f"تمت إزالة رتبة {html.escape(role_name)} عن العضو من كل القروبات.")
+                return
             if not current:
                 await m.reply("هذا العضو لا يملك رتبة مخصصة من زينا.")
                 return

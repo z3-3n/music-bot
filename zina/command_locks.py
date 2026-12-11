@@ -309,10 +309,21 @@ def strip_zeena_command_prefix(text: str) -> str | None:
     return None
 
 
+_TEXT_MIDDLEWARES: list = []
+
+
+def clear_alias_caches() -> None:
+    """بعد حذف/إضافة اختصار عام: كل القروبات تقرا الجديد فوراً."""
+    for middleware in _TEXT_MIDDLEWARES:
+        for key in [k for k in middleware._query_cache if k[0] == "aliases"]:
+            middleware._query_cache.pop(key, None)
+
+
 class CommandTextMiddleware(BaseMiddleware):
     def __init__(self):
         super().__init__()
         self._query_cache = {}
+        _TEXT_MIDDLEWARES.append(self)
 
     async def __call__(self, handler, event, data):
         if not isinstance(event, Message):
@@ -378,7 +389,7 @@ class CommandTextMiddleware(BaseMiddleware):
             key = (event.chat.id, event.from_user.id)
             state = pending_custom_command.get(key)
             if state:
-                stage, old_command, expires_at = state
+                stage, old_command, expires_at, general = (*state, False)[:4]
                 if time.monotonic() >= expires_at:
                     pending_custom_command.pop(key, None)
                     await event.reply("انتهت مهلة إضافة الأمر. ابدأ من جديد بكتابة: اضف امر")
@@ -396,7 +407,7 @@ class CommandTextMiddleware(BaseMiddleware):
                     if not old_command or len(old_command) > 100:
                         await event.reply("أرسل اسم أمر موجود وصحيح.")
                         return
-                    pending_custom_command[key] = ("new", old_command, time.monotonic() + 300)
+                    pending_custom_command[key] = ("new", old_command, time.monotonic() + 300, general)
                     await event.reply(
                         f"تم استلام الأمر «{html.escape(old_command)}» دون تنفيذه. "
                         "أرسل الآن الاسم الجديد الذي تريد استخدامه له."
@@ -409,12 +420,15 @@ class CommandTextMiddleware(BaseMiddleware):
                 await execute(
                     "INSERT INTO command_aliases(chat_id,alias,command,created_by) VALUES(?,?,?,?) "
                     "ON CONFLICT(chat_id,alias) DO UPDATE SET command=excluded.command,created_by=excluded.created_by",
-                    (event.chat.id, alias, old_command, event.from_user.id),
+                    (0 if general else event.chat.id, alias, old_command, event.from_user.id),
                 )
-                self._query_cache.pop(("aliases", event.chat.id), None)
+                for cache_key in [k for k in self._query_cache if k[0] == "aliases"]:
+                    if general or cache_key == ("aliases", event.chat.id):
+                        self._query_cache.pop(cache_key, None)
                 pending_custom_command.pop(key, None)
                 await event.reply(
-                    f"✅ تم حفظ «{html.escape(alias)}» كاختصار للأمر «{html.escape(old_command)}». "
+                    f"✅ تم حفظ «{html.escape(alias)}» كاختصار للأمر «{html.escape(old_command)}»"
+                    + (" 🌐 بكل القروبات" if general else "") + ". "
                     f"اكتب «{html.escape(alias)}» لاحقاً لتنفيذ الأمر."
                 )
                 from zina.owner_commands import show_updated_shortcuts
@@ -455,7 +469,8 @@ class CommandTextMiddleware(BaseMiddleware):
         rows = await _cached_rows(
             self._query_cache,
             ("aliases", event.chat.id),
-            "SELECT alias,command FROM command_aliases WHERE chat_id=?",
+            # اختصارات القروب أولاً، ثم العامة (chat_id=0) اللي تشتغل بكل القروبات
+            "SELECT alias,command FROM command_aliases WHERE chat_id IN (?,0) ORDER BY chat_id=0",
             (event.chat.id,),
         )
         for alias, command in sorted(rows, key=lambda row: len(row[0]), reverse=True):

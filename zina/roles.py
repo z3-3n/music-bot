@@ -85,6 +85,8 @@ async def is_group_creator(bot: Bot, chat_id: int, user_id: int) -> bool:
 # فريق مطوري زينا (developer_team) لهم صلاحية «مطور» بكل القروبات — حتى لو مو مشرفين فيها.
 # من «مطور ثانوي» بالفريق وفوق؛ الرتب الخدمية (دعم، إعلانات، VIP...) ما تاخذ صلاحيات بالقروبات.
 DEV_TEAM_MIN_POWER = 300
+# «رفع مطور / رفع مطور ثانوي» بأي قروب = رتبة عامة لكل القروبات (حتى اللي دخلها بعدين).
+GROUP_DEVELOPER_ROLES = ("مطور", "مطور ثانوي")
 _DEV_CACHE: dict[int, tuple[float, int]] = {}
 _DEV_CACHE_TTL = 60.0
 
@@ -109,10 +111,45 @@ async def developer_group_power(user_id: int) -> int:
     except Exception:  # noqa: BLE001 — مشكلة بالقاعدة ما توقف الأوامر
         dev_power = 0
     value = GLOBAL_DEVELOPER_POWER if dev_power >= DEV_TEAM_MIN_POWER else 0
+    value = max(value, ROLE_POWER.get(await group_developer_role(user_id) or "", 0))
     if len(_DEV_CACHE) > 4096:
         _DEV_CACHE.clear()
     _DEV_CACHE[user_id] = (now, value)
     return value
+
+
+async def group_developer_role(user_id: int) -> str | None:
+    """أعلى رتبة مطور انرفع لها العضو بأي قروب (مطور ثانوي > مطور)."""
+    try:
+        row = await one(
+            "SELECT role FROM roles WHERE user_id=? AND role IN (?,?) "
+            "ORDER BY CASE role WHEN 'مطور ثانوي' THEN 0 ELSE 1 END LIMIT 1",
+            (user_id, *GROUP_DEVELOPER_ROLES),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    return row[0] if row else None
+
+
+async def rank_label(bot: Bot, chat_id: int, user_id: int) -> str:
+    """الرتبة بكلمة وحدة: الرتبة المرفوع لها بالقروب أولاً، وإلا المطور / مالك المجموعة / مشرف / عضو."""
+    role = await get_role(chat_id, user_id) if chat_id < 0 else None
+    if role:
+        return "اساسي" if role == "أساسي" else role
+    if user_id in OWNER_IDS:
+        return "المطور"
+    dev_role = await group_developer_role(user_id)
+    if dev_role:
+        return dev_role
+    if await developer_group_power(user_id):
+        return "مطور"
+    if chat_id < 0:
+        status = await _get_member_status(bot, chat_id, user_id)
+        if status == "creator":
+            return "مالك المجموعة"
+        if status == "administrator":
+            return "مشرف"
+    return "عضو"
 
 
 async def power(bot: Bot, chat_id: int, user_id: int) -> int:
