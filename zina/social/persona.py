@@ -116,6 +116,23 @@ def user_prompt(transcript: str, speaker: str, text: str, *, gender_note: str = 
     return "\n\n".join(parts)
 
 
+def call_quiet_prompt(*, transcript: str = "", talkers: list[str] | None = None,
+                      quiet: list[str] | None = None) -> str:
+    """القروب يسولف بس قليلين: تنادي ناس ساكتين تعرفهم وتدخلهم بالسالفة."""
+    parts = []
+    if transcript:
+        parts.append(f"آخر الكلام اللي بالقروب:\n{transcript}")
+    if talkers:
+        parts.append("اللي يسولفون دحين قليلين: " + "، ".join(talkers) + ".")
+    names_text = " و".join(quiet or [])
+    parts.append(
+        f"نادي {names_text} (ساكتين من زمان وأنتِ تعرفيهم) بالاسم وخليهم يدخلوا بالسالفة اللي شغالة: "
+        "اسأليهم رأيهم فيها أو علّقي عليهم بخفة دم. اكتبي أسماءهم مثل ما هي بالضبط، ومش في أول الكلام."
+    )
+    parts.append("رسالة وحدة قصيرة (جملة أو جملتين)، بدون عتاب على سكوتهم ولا «وينكم» ناشفة ولا قوائم.")
+    return "\n\n".join(parts)
+
+
 def initiative_prompt(idea: str, *, transcript: str = "", present: list[str] | None = None,
                       quiet_for: str = "", part_of_day: str = "", ignored: int = 0) -> str:
     """تفتح سالفة لحالها لما يهدأ القروب (مش رد على أحد)."""

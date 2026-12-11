@@ -16,7 +16,7 @@ _SKIP = {"نايا", context.NO_NAME}
 
 
 def _pattern(name: str) -> re.Pattern:
-    return re.compile(rf"(?<![\w@]){re.escape(name)}(?!\w)")
+    return re.compile(rf"(?<![\w@\[]){re.escape(name)}(?!\w)")
 
 
 def apply(chat_id: int, text: str) -> str:
