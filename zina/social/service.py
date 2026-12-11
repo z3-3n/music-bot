@@ -249,6 +249,60 @@ def _global_budget_ok(now: float) -> bool:
     return len(_SENT_TIMES) < config.MAX_MESSAGES_PER_MINUTE
 
 
+_PEERS_OK: set[int] = set()
+
+
+async def _ensure_peers(chat_id: int, text: str) -> None:
+    """رابط الاسم (tg://user?id=) يحتاج نايا تعرف حساب الشخص، وإلا تلجرام يشيل الرابط ويبقى الاسم عادي.
+
+    لو ما تعرفه: نجيبه باليوزر (لو معروف) أو ندوّر عليه بأعضاء القروب باسمه.
+    """
+    from pyrogram.errors import RPCError
+
+    from zina.social import context, mentions
+
+    for user_id, name in mentions.linked_ids(text)[:5]:
+        if user_id in _PEERS_OK:
+            continue
+        try:
+            await CLIENT.resolve_peer(user_id)
+            _PEERS_OK.add(user_id)
+            continue
+        except (RPCError, KeyError, ValueError):
+            pass
+        username = context.username_of(user_id) or await _directory_username(chat_id, user_id)
+        if username:
+            try:
+                await CLIENT.resolve_peer(username)
+            except (RPCError, KeyError, ValueError):
+                pass
+        if user_id not in _PEERS_OK:
+            try:
+                async for member in CLIENT.get_chat_members(chat_id, query=name[:30], limit=20):
+                    if getattr(getattr(member, "user", None), "id", None) == user_id:
+                        break
+            except (RPCError, KeyError, ValueError):
+                pass
+        try:
+            await CLIENT.resolve_peer(user_id)
+            _PEERS_OK.add(user_id)
+        except (RPCError, KeyError, ValueError):
+            log.debug("🌸 ما قدرت أعرف حساب %s للمنشن", user_id)
+    if len(_PEERS_OK) > 20000:
+        _PEERS_OK.clear()
+
+
+async def _directory_username(chat_id: int, user_id: int) -> str:
+    try:
+        from zina.db import one as zina_one
+
+        row = await zina_one("SELECT username FROM user_group_directory WHERE chat_id=? AND user_id=?",
+                             (chat_id, user_id))
+        return str(row[0]).lstrip("@") if row and row[0] else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 async def send(chat_id: int, text: str, reply_to: int | None = None, *, context_text: str = "") -> int | None:
     """ترسل نايا رسالة. ترجّع رقم الرسالة، أو None لو انمنعت (حدود/خطأ).
 
@@ -266,6 +320,11 @@ async def send(chat_id: int, text: str, reply_to: int | None = None, *, context_
         text = mentions.apply(chat_id, text)
     except Exception:  # noqa: BLE001
         log.debug("naya mentions", exc_info=True)     # النص يبقى مثل ما هو
+    if "tg://user?id=" in text:
+        try:
+            await asyncio.wait_for(_ensure_peers(chat_id, text), timeout=8)
+        except Exception:  # noqa: BLE001 — لو ما قدرنا يطلع الاسم عادي بدون رابط
+            log.debug("naya peers", exc_info=True)
     lock = _CHAT_LOCKS.setdefault(chat_id, asyncio.Lock())
     async with lock:
         now = time.monotonic()

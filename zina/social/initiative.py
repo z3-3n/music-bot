@@ -5,6 +5,9 @@
 - فتحت سالفة وما أحد رد ← تكرر بعد دقيقتين بسالفة ثانية وأسلوب مختلف. ما فيه تراجع ولا توقف.
 - القروب يسولف بس فيه 1–3 أشخاص بس ← كل دقيقتين تنادي بالمنشن واحد أو اثنين تعرفهم (كتبوا بالقروب
   آخر 30 يوم) وساكتين، تدخلهم بالسالفة. نفس الشخص ما تناديه مرة ثانية قبل ساعتين.
+- المنشن دايماً بالاسم كرابط لحسابه (مش يوزر ولا آيدي).
+- وهو ساكت: 9 رسايل قصيرة كأنها بنت تسأل («وين الناس؟»، «من فاتح دحين؟»...) بدون ذكاء،
+  والعاشرة سالفة أو تنادي واحد تعرفه باسمه وتسأله — وبعدها تعيد الدورة.
 - طول اليوم، بدون أوقات محددة.
 - لو الأعضاء يسولفون ← ما تقاطعهم (القروب أصلاً صاحي). ولو أحد كتب وهي «تكتب...» تلغي.
 - تتشغل مع تفعيل نايا من زينا (ما لها زر مستقل). SOCIAL_INITIATIVES=0 بـ .env إيقاف طوارئ بس.
@@ -21,7 +24,6 @@ import asyncio
 import json
 import logging
 import random
-import re
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -47,6 +49,14 @@ FEW_MAX = 3                         # 3 أشخاص أو أقل
 CALL_PICK = 2                       # كم شخص تنادي بالمرة
 CALL_REPEAT = 2 * 3600              # نفس الشخص ما تناديه قبل ساعتين
 KNOWN_DAYS = 30                     # «تعرفهم» = كتبوا بالقروب آخر 30 يوم
+PINGS_BEFORE_TOPIC = 9              # 9 رسايل قصيرة… والعاشرة سالفة/سؤال لشخص
+ASK_CHANCE = 0.5                    # العاشرة: نص المرات تسأل شخص باسمه (لو فيه أحد تعرفه)، والباقي سالفة
+PINGS = (
+    "وين الناس؟", "من اللي فاتح دحين؟", "وينكم؟ 🥲", "في حد موجود؟", "وينك؟ 👀",
+    "حد صاحي؟", "قدكم رقدتوا؟ 😴", "يا ناس فينكم؟", "مين هنا؟ 🙋‍♀️", "ليش ساكتين؟",
+    "طفشت 😩 حد يسولف؟", "القروب نايم؟", "هلا… فيه أحد؟", "أنا لحالي هنا؟ 😶", "يا جماعة 🥺",
+    "حد يرد عليّ 🙄", "وين راحوا الكل؟", "ما في أحد؟ 🥺", "اشتقت لسوالفكم 🥹", "هييه وينكم 👋",
+)
 CHECK_SECONDS = 30
 AI_FAIL_RETRY = 3 * 60              # الذكاء أو الإرسال فشل ← تحاول بعد 3 دقايق
 AI_RESERVE = 0.25                   # ربع حد الذكاء اليومي محجوز لردودها على الناس
@@ -64,6 +74,8 @@ class State:
     unanswered: int = 0             # سوالف قبل الأخيرة ورا بعض وما أحد كتب بينها
     open_id: int = 0                # آخر سالفة لسا ما أحد كتب بعدها (رقمها بالقاعدة)
     last_call: float = 0.0          # آخر مرة نادت فيها الساكتين
+    pings: int = 0                  # كم رسالة قصيرة («وين الناس؟») من بعد آخر سالفة/سؤال
+    recent_pings: list[str] = field(default_factory=list)
     used: dict[str, float] = field(default_factory=dict)       # موضوع ← آخر مرة
     recent_cats: list[str] = field(default_factory=list)
     stats: dict[str, list[int]] = field(default_factory=dict)  # نوع ← [مرات، تفاعل]
@@ -326,7 +338,7 @@ async def run(chat_id: int, group: settings.GroupSettings, now: float | None = N
         if st.open_id:                             # ما أحد كتب من بعد اللي قبلها
             st.unanswered += 1
         st.open_id = int(row[0]) if row and row[0] else 0
-        st.last_at, st.target = sent_at, 0.0
+        st.last_at, st.target, st.pings = sent_at, 0.0, 0
         st.today += 1
         st.used[topic["id"]] = sent_at
         st.recent_cats = (st.recent_cats + [topic["cat"]])[-2:]
@@ -368,8 +380,10 @@ async def tick(now: float | None = None) -> int:
             st = state(chat_id)
             if await events.auto_due(chat_id, st.unanswered + (1 if st.open_id else 0), now):
                 _spawn(run_event(chat_id, now))     # القروب ميت: فعالية بدل سالفة
+            elif st.pings < PINGS_BEFORE_TOPIC:
+                _spawn(run_ping(chat_id, now))      # «وين الناس؟» وأخواتها
             else:
-                _spawn(run(chat_id, group, now))
+                _spawn(run_tenth(chat_id, group, now))
             started += 1
     return started
 
@@ -424,41 +438,52 @@ async def _usernames(chat_id: int, user_ids: list[int]) -> dict[int, str]:
 
 
 def tag_people(text: str, people: list[tuple[int, str, str]]) -> str:
-    """الاسم ← @يوزر (أو منشن بالاسم لو ما عنده يوزر). اللي ما انذكر بالكلام ينضاف بالآخر."""
+    """الاسم ← رابط لحسابه (مش يوزر ولا آيدي). اللي ما انذكر بالكلام ينضاف بالآخر."""
+    from zina.social import mentions
+
     missing = []
-    for user_id, name, username in people:
-        safe = re.sub(r"[\[\]()*_`~|]", "", name).strip() or name
-        tag = f"@{username}" if username else f"[{safe}](tg://user?id={user_id})"
-        new_text, count = re.subn(rf"(?<![\w@\[]){re.escape(name)}(?!\w)", tag, text, count=1)
-        if count:
-            text = new_text
-        else:
+    for user_id, name, _username in people:
+        tag = mentions.link(user_id, name)
+        text, count = mentions.replace_outside_links(text, name, tag)
+        if not count:
             missing.append(tag)
     if missing:
         text = f"{text.rstrip()} {' '.join(missing)}"
     return text
 
 
-async def run_call(chat_id: int, now: float | None = None) -> bool:
-    """القروب يسولف بس قليلين: نايا تنادي بالمنشن ناس تعرفهم وساكتين وتدخلهم بالسالفة."""
+async def run_call(chat_id: int, now: float | None = None, *, ask: bool = False) -> bool:
+    """القروب يسولف بس قليلين: نايا تنادي بالمنشن ناس تعرفهم وساكتين وتدخلهم بالسالفة.
+
+    ask=True (العاشرة والقروب ساكت): تنادي شخص واحد باسمه وتسأله سؤال.
+    """
     now = time.time() if now is None else now
     if chat_id in _RUNNING:
         return False
     _RUNNING.add(chat_id)
+    clock = time.monotonic()
     try:
         people = await silent_people(chat_id, now)
+        if ask:
+            people = people[:1]
         if not people:
             return False
         lines = context.recent(chat_id, 8, now=now)
         talkers = context.speakers(lines, limit=FEW_MAX)
+        if ask:
+            prompt = persona.ask_member_prompt(
+                people[0][1], transcript=context.transcript(lines),
+                part_of_day=PART_LABELS[part_of_day(activity.local_hour(now))])
+        else:
+            prompt = persona.call_quiet_prompt(
+                transcript=context.transcript(lines), talkers=talkers, quiet=[p[1] for p in people])
         try:
             from zina.social import group_memory
 
             summary = await group_memory.summary_for_prompt(chat_id)
             raw = await ai.chat([
                 {"role": "system", "content": persona.system_prompt("normal", group_memory=summary)},
-                {"role": "user", "content": persona.call_quiet_prompt(
-                    transcript=context.transcript(lines), talkers=talkers, quiet=[p[1] for p in people])},
+                {"role": "user", "content": prompt},
             ], max_tokens=160)
         except AIUnavailable as exc:
             log.info("🌸 نايا ما نادت الساكتين (الذكاء مو متاح): %s", exc)
@@ -478,7 +503,10 @@ async def run_call(chat_id: int, now: float | None = None) -> bool:
         if not await service.send(chat_id, tag_people(text, people), context_text=text):
             return False
         sent_at = time.time()
-        state(chat_id).last_call = sent_at
+        st = state(chat_id)
+        st.last_call = sent_at
+        if ask:
+            st.last_at, st.target, st.pings = now + (time.monotonic() - clock), 0.0, 0
         for user_id, _name, _username in people:
             _CALLED[(chat_id, user_id)] = sent_at
         if len(_CALLED) > 5000:
@@ -490,6 +518,56 @@ async def run_call(chat_id: int, now: float | None = None) -> bool:
         return False
     finally:
         _RUNNING.discard(chat_id)
+
+
+def pick_ping(chat_id: int, rng=random) -> str:
+    st = state(chat_id)
+    choices = [p for p in PINGS if p not in st.recent_pings] or list(PINGS)
+    return rng.choice(choices)
+
+
+async def run_ping(chat_id: int, now: float | None = None) -> bool:
+    """رسالة قصيرة كأنها بنت تسأل («وين الناس؟»...) — بدون ذكاء."""
+    now = time.time() if now is None else now
+    if chat_id in _RUNNING:
+        return False
+    _RUNNING.add(chat_id)
+    st = state(chat_id)
+    try:
+        text = pick_ping(chat_id)
+        before = activity.last_human(chat_id)
+        await service.typing(chat_id)
+        from zina.social import talk
+
+        if talk.human_delay_enabled():
+            await _sleep(min(2.5, talk.typing_seconds(text)))
+        from zina.social.events import core as events
+
+        if activity.last_human(chat_id) != before or not settings.is_enabled_cached(chat_id) \
+                or events.running(chat_id) or not activation_on(chat_id):
+            return False                           # أحد تكلم وهي تكتب ← خلاص القروب صحي
+        if not await service.send(chat_id, text):
+            st.retry_at = now + AI_FAIL_RETRY
+            return False
+        st.last_at, st.target = now, 0.0           # وقت الفحص ← الجاية بالضبط بعد دقيقتين
+        st.pings += 1
+        st.recent_pings = (st.recent_pings + [text])[-8:]
+        log.info("🌸 نايا: %s (%s/%s) في %s", text, st.pings, PINGS_BEFORE_TOPIC, chat_id)
+        return True
+    except Exception:  # noqa: BLE001
+        log.exception("🌸 رسالة نايا القصيرة فشلت")
+        st.retry_at = now + AI_FAIL_RETRY
+        return False
+    finally:
+        _RUNNING.discard(chat_id)
+
+
+async def run_tenth(chat_id: int, group: settings.GroupSettings, now: float | None = None, rng=random) -> bool:
+    """العاشرة: تسأل واحد تعرفه باسمه (رابط لحسابه)، أو تفتح سالفة."""
+    now = time.time() if now is None else now
+    if rng.random() < ASK_CHANCE and await run_call(chat_id, now, ask=True):
+        return True
+    return await run(chat_id, group, now)
 
 
 async def run_event(chat_id: int, now: float | None = None) -> bool:
@@ -551,8 +629,8 @@ async def status_line(chat_id: int, group: settings.GroupSettings, now: float | 
         return "• تنشيط القروب: ⛔ معطّل (تسولف لو كلموها بس)"
     wait = "دقيقتين" if low == high == 120 else (
         f"{low // 60} دقايق" if low == high else f"{low // 60}–{high // 60} دقايق")
-    return (f"• تشغيل القروب: لو سكت {wait} تفتح سالفة، ولو يسولفون 3 أو أقل تنادي الساكتين "
-            f"(اليوم فتحت {st.today})")
+    return (f"• تشغيل القروب: لو سكت كل {wait} رسالة قصيرة («وين الناس؟»)، والعاشرة سالفة أو تسأل أحد باسمه، "
+            f"ولو يسولفون 3 أو أقل تنادي الساكتين (اليوم فتحت {st.today})")
 
 
 def forget(chat_id: int) -> None:
