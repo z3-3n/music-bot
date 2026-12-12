@@ -640,8 +640,8 @@ async def _allowed(message: Message) -> bool:
 
 @router.message(F.text.func(_is_football))
 async def football_command(message: Message):
-    if not message.from_user or message.chat.type not in ("group", "supergroup"):
-        await message.reply("⚽ نتائج الكرة تشتغل داخل المجموعات.")
+    if not message.from_user or message.chat.type not in ("group", "supergroup", "channel"):
+        await message.reply("⚽ نتائج الكرة تشتغل داخل المجموعات والقنوات.")
         return
     command = _command(message.text)
     chat_id = message.chat.id

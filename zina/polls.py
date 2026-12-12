@@ -57,15 +57,15 @@ def format_poll_results(question, options, poll_type, correct_option_id, tally, 
 
 
 async def _publish_poll(message: Message, question: str, options: list[str], poll_type: str):
-    if message.chat.type not in ("group", "supergroup"):
-        await message.reply("هذه الميزة متاحة داخل المجموعات فقط.")
+    if message.chat.type not in ("group", "supergroup", "channel"):
+        await message.reply("هذه الميزة متاحة داخل المجموعات والقنوات فقط.")
         return
     kwargs = {
         "chat_id": message.chat.id,
         "question": question,
         "options": options,
         "type": poll_type,
-        "is_anonymous": False,
+        "is_anonymous": message.chat.type == "channel",  # تيليجرام يمنع التصويت المكشوف بالقنوات
     }
     correct_option_id = 0 if poll_type == "quiz" else None
     if poll_type == "quiz":

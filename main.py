@@ -198,6 +198,7 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(core_router)
     # 📢 أوامر بالقناة: منشور القناة اللي هو أمر معروف يمشي كأنه رسالة من مالك القناة (غيره ما ينلمس)
     channel_bridge.DISPATCHER = dp
+    dp.callback_query.outer_middleware(channel_bridge.ChannelCallbackMiddleware())
     dp.include_router(channel_bridge_router)
     return dp
 

@@ -52,6 +52,34 @@ async def _get_member_status(bot: Bot, chat_id: int, user_id: int) -> str | None
     return status
 
 
+# القنوات: ما فيها أعضاء يتكلمون، بس مشرفين ينشرون ← مشرف القناة = مالكها في البوت.
+CHANNEL_IDS: set[int] = set()
+_NOT_CHANNEL_IDS: set[int] = set()
+
+
+def remember_channel(chat_id: int) -> None:
+    CHANNEL_IDS.add(chat_id)
+    _NOT_CHANNEL_IDS.discard(chat_id)
+
+
+async def is_channel(bot: Bot, chat_id: int) -> bool:
+    if chat_id in CHANNEL_IDS:
+        return True
+    if chat_id in _NOT_CHANNEL_IDS or chat_id > 0:
+        return False
+    try:
+        chat_type = getattr(await bot.get_chat(chat_id), "type", None)
+    except Exception:  # noqa: BLE001 — أي فشل = مو قناة (ما نحفظه؛ نجرب المرة الجاية)
+        return False
+    if chat_type == "channel":
+        remember_channel(chat_id)
+        return True
+    if len(_NOT_CHANNEL_IDS) > 20000:
+        _NOT_CHANNEL_IDS.clear()
+    _NOT_CHANNEL_IDS.add(chat_id)
+    return False
+
+
 # «تغير يوزر المالك»: مالك القروب داخل البوت بس (حتى لو عضو عادي بتيليجرام).
 _BOT_OWNER_CACHE: dict[int, tuple[float, int | None]] = {}
 _BOT_OWNER_TTL = 30.0
@@ -201,7 +229,8 @@ async def power(bot: Bot, chat_id: int, user_id: int) -> int:
     if status == "creator":
         telegram_power = GROUP_OWNER_POWER
     elif status == "administrator":
-        telegram_power = ROLE_POWER["مدير"]
+        # مشرف القناة = مالكها (بالقناة ما يقدر ينشر إلا المشرفين)
+        telegram_power = GROUP_OWNER_POWER if await is_channel(bot, chat_id) else ROLE_POWER["مدير"]
     return max(effective_power(telegram_power, role), await developer_group_power(user_id))
 
 
