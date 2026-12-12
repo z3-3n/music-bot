@@ -53,7 +53,7 @@ async def render_reply_template(bot, chat_id: int, user, answer: str, markdown: 
     if not needed:
         return rendered
 
-    full_name = user.full_name or user.first_name or str(user.id)
+    full_name = user.full_name or user.first_name or "عضو"
     username = f"@{user.username}" if user.username else "لا يوجد"
     clickable_name = f'<a href="tg://user?id={user.id}">{html.escape(full_name)}</a>'
     group_chat = chat_id < 0
@@ -61,20 +61,16 @@ async def render_reply_template(bot, chat_id: int, user, answer: str, markdown: 
     role_label = "عضو"
     title = "لا يوجد"
     if group_chat and needed.intersection({"#الرتبه", "#الرتبة", "#اللقب"}):
+        from zina.roles import rank_label
+
         role = await get_role(chat_id, user.id)
+        role_label = (("اساسي" if role == "أساسي" else role) if role
+                      else await rank_label(bot, chat_id, user.id))      # نفس «رتبتي»
         try:
             member = await bot.get_chat_member(chat_id, user.id)
             title = getattr(member, "custom_title", None) or title
-            if member.status == "creator":
-                role_label = "مالك المجموعة"
-            elif role:
-                role_label = role
-            elif member.status == "administrator":
-                role_label = "مدير"
-            else:
-                role_label = role or "عضو"
         except TelegramAPIError:
-            role_label = role or "عضو"
+            pass
 
     messages = photos = comments = 0
     stat_markers = {"#الرسائل", "#الصور", "#التعليقات", "#التفاعل"}

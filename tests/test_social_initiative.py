@@ -279,10 +279,11 @@ class RunTests(Base):
             await asyncio.gather(*list(initiative._BACKGROUND))
         self.assertEqual(started, 1)
         self.assertEqual(self.send.await_args.args[0], CHAT)
+        self.assertIn(self.send.await_args.args[1], initiative.PINGS)       # أول شي «وين الناس؟» وأخواتها
         line = await initiative.status_line(CHAT, _group(), NOW)
-        self.assertIn("لو سكت دقيقتين", line)
+        self.assertIn("لو سكت كل دقيقتين", line)
         self.assertIn("تنادي الساكتين", line)
-        self.assertIn("اليوم فتحت 1", line)
+        self.assertIn("اليوم فتحت 0", line)
 
 
 class PanelTests(Base):
@@ -368,9 +369,10 @@ class CallQuietTests(Base):
     def test_tag_people(self):
         people = [(3, "سامي", "sami_1"), (4, "ريم", ""), (5, "خالد", "kh_5")]
         text = initiative.tag_people("سامي وش رأيك؟ وريم بعد يا ريم", people)
-        self.assertTrue(text.startswith("@sami_1 وش رأيك؟"))
+        self.assertTrue(text.startswith("[سامي](tg://user?id=3) وش رأيك؟"))           # الاسم رابط — مش يوزر
         self.assertIn("يا [ريم](tg://user?id=4)", text)
-        self.assertTrue(text.endswith("@kh_5"))                                     # ما انذكر ← بالآخر
+        self.assertTrue(text.endswith("[خالد](tg://user?id=5)"))                     # ما انذكر ← بالآخر
+        self.assertNotIn("@", text)
 
     async def test_run_call_sends_mentions(self):
         self._talk(1, 2)
@@ -384,7 +386,7 @@ class CallQuietTests(Base):
         prompt = chat.await_args.args[0][1]["content"]
         self.assertIn("سامي", prompt)
         args, kwargs = self.send.await_args
-        self.assertEqual(args[1], "@sami_1 انت مدريدي صح؟ قول رأيك")
+        self.assertEqual(args[1], "[سامي](tg://user?id=3) انت مدريدي صح؟ قول رأيك")
         self.assertEqual(kwargs["context_text"], "سامي انت مدريدي صح؟ قول رأيك")
         self.assertIn((CHAT, 3), initiative._CALLED)
         self.assertEqual(initiative.state(CHAT).today, 0)                           # ما تنحسب سالفة
@@ -406,3 +408,66 @@ class CallQuietTests(Base):
         self.assertEqual(started, 1)
         self.assertIn("tg://user?id=3", self.send.await_args.args[1])
         self.assertEqual(await initiative.tick(NOW + 30), 0)                         # قبل دقيقتين ما تعيد
+
+
+class PingCycleTests(Base):
+    """وهو ساكت: 9 رسايل قصيرة («وين الناس؟»...) والعاشرة سالفة أو سؤال لشخص باسمه."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        activity.LAST_HUMAN[CHAT] = NOW - 3 * 3600
+
+    async def _tick(self, now, reply="سؤال للكل: ايش أحلى أكلة؟"):
+        with patch.object(ai, "chat", new=AsyncMock(return_value=reply)) as chat:
+            started = await initiative.tick(now)
+            await asyncio.gather(*list(initiative._BACKGROUND))
+        return started, chat
+
+    async def test_nine_short_pings_then_tenth_uses_ai(self):
+        sent = []
+        now = NOW
+        for i in range(9):
+            started, chat = await self._tick(now)
+            self.assertEqual(started, 1, i)
+            chat.assert_not_awaited()                                  # بدون ذكاء
+            sent.append(self.send.await_args.args[1])
+            self.assertIn(sent[-1], initiative.PINGS)
+            self.assertEqual(await initiative.tick(now + 30), 0)        # كل دقيقتين بس
+            now += 120
+        self.assertEqual(len(set(sent)), 9)                             # ما تتكرر
+        with patch.object(initiative.random, "random", return_value=0.9):  # العاشرة ← سالفة
+            started, chat = await self._tick(now)
+        chat.assert_awaited()
+        self.assertEqual(self.send.await_args.args[1], "سؤال للكل: ايش أحلى أكلة؟")
+        st = initiative.state(CHAT)
+        self.assertEqual((st.pings, st.today), (0, 1))                  # الدورة تبدأ من جديد
+        await self._tick(now + 150)                                       # الفحص الجاي (كل 30 ثانية)
+        self.assertIn(self.send.await_args.args[1], initiative.PINGS)
+
+    async def test_tenth_asks_a_known_member_by_name_link(self):
+        from zina.social import stars
+
+        await sdb.executemany(
+            "INSERT INTO social_member_days(chat_id, user_id, day, msgs, replies, stars, name) VALUES(?,?,?,?,?,?,?)",
+            [(CHAT, 3, stars.local_day(NOW), 5, 0, 0, "سامي")])
+        initiative.state(CHAT).pings = initiative.PINGS_BEFORE_TOPIC
+        with patch.object(initiative.random, "random", return_value=0.1):
+            _started, chat = await self._tick(NOW, reply="سامي ايش سويت اليوم؟")
+        self.assertIn("سامي", chat.await_args.args[0][1]["content"])
+        self.assertEqual(self.send.await_args.args[1], "[سامي](tg://user?id=3) ايش سويت اليوم؟")
+        self.assertEqual(initiative.state(CHAT).pings, 0)
+
+    async def test_tenth_falls_back_to_topic_when_nobody_known(self):
+        initiative.state(CHAT).pings = initiative.PINGS_BEFORE_TOPIC
+        with patch.object(initiative.random, "random", return_value=0.1):
+            await self._tick(NOW)
+        self.assertEqual(self.send.await_args.args[1], "سؤال للكل: ايش أحلى أكلة؟")
+        self.assertEqual(initiative.state(CHAT).today, 1)
+
+    async def test_ping_cancelled_if_someone_talks_while_typing(self):
+        async def someone_writes(*_a, **_k):
+            activity.LAST_HUMAN[CHAT] = NOW + 1
+
+        with patch.object(service, "typing", new=AsyncMock(side_effect=someone_writes)):
+            self.assertFalse(await initiative.run_ping(CHAT, NOW))
+        self.send.assert_not_awaited()

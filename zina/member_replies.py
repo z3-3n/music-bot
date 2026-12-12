@@ -122,6 +122,39 @@ async def add_member_reply(message: Message):
     await message.reply(f"{custom_emoji('💫', 1)} طيب، عطني كلمة الرد اللي تبغى ينادوك بها.")
 
 
+ADD_FOR_MEMBER_MIN_POWER = ROLE_POWER["اساسي"]
+
+
+@router.message(F.text.regexp(r"^\.?اضف رده(?:\s|$)"))
+async def add_reply_for_member(message: Message):
+    """«اضف رده» بالرد أو باليوزر — يسوي رد لعضو ثاني (للأساسي وفوق)."""
+    if not message.from_user or message.chat.type == "private":
+        await message.reply("هذا الأمر يعمل داخل المجموعة.")
+        return
+    if await power(message.bot, message.chat.id, message.from_user.id) < ADD_FOR_MEMBER_MIN_POWER:
+        await message.reply("⛔ «اضف رده» للأساسي وفوق بس.")
+        return
+    if not await _member_replies_enabled(message.chat.id):
+        await message.reply("إضافة الردود للأعضاء معطلة. لتفعيلها اكتب: تفعيل ردود الاعضاء")
+        return
+    from zina.member_targets import resolve_member_target
+
+    target = await resolve_member_target(message)
+    if not target:
+        await message.reply("رد على رسالة العضو أو اكتب يوزره: اضف رده @user")
+        return
+    if target.is_bot:
+        await message.reply("ما ينفع رد شخصي لبوت.")
+        return
+    from zina.member_names import member_link
+
+    payload = ("profile", str(target.id), json.dumps({"name": target.full_name, "username": target.username}))
+    pending_replies[(message.chat.id, message.from_user.id)] = (
+        *payload, time.monotonic() + PENDING_SECONDS, target.id, target.full_name,
+    )
+    await message.reply(f"{custom_emoji('💫', 1)} طيب، عطني كلمة الرد اللي ينادون بها {member_link(target.id, target.full_name)}.")
+
+
 class PendingMemberReplyFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
         if not message.from_user or not message.text or message.chat.type == "private":
@@ -142,21 +175,31 @@ async def save_member_reply_keyword(message: Message):
     state = pending_replies.pop(key, None)
     if not state:
         return
+    content_type, content, caption, _expires, *for_member = state
+    owner_id = int(for_member[0]) if for_member else message.from_user.id
     keyword = message.text.strip()
     if not keyword or len(keyword) > 80:
-        await message.reply("كلمة الرد يجب أن تكون بين حرف واحد و80 حرفاً. أعد أمر «اضف ردي».")
+        again = "اضف رده" if for_member else "اضف ردي"
+        await message.reply(f"كلمة الرد يجب أن تكون بين حرف واحد و80 حرفاً. أعد أمر «{again}».")
         return
-    content_type, content, caption, _expires = state
     await execute(
         "INSERT INTO member_replies(chat_id,user_id,keyword,content_type,content,caption) VALUES(?,?,?,?,?,?) "
         "ON CONFLICT(chat_id,user_id) DO UPDATE SET keyword=excluded.keyword,content_type=excluded.content_type,"
         "content=excluded.content,caption=excluded.caption,updated_at=CURRENT_TIMESTAMP",
-        (message.chat.id, message.from_user.id, keyword.casefold(), content_type, content, caption),
+        (message.chat.id, owner_id, keyword.casefold(), content_type, content, caption),
     )
     await execute(
         "INSERT OR IGNORE INTO member_reply_settings(chat_id,user_id,enabled,with_photo) VALUES(?,?,1,1)",
-        (message.chat.id, message.from_user.id),
+        (message.chat.id, owner_id),
     )
+    if for_member:
+        from zina.member_names import member_link
+
+        await message.reply(
+            f"{custom_emoji('✅', 2)} تم حفظ رد {member_link(owner_id, for_member[1] if len(for_member) > 1 else None)}. "
+            f"كلمة الاستدعاء: {html.escape(keyword)}"
+        )
+        return
     enabled, with_photo = await _personal_settings(message.chat.id, message.from_user.id)
     await message.reply(
         f"{custom_emoji('✅', 2)} تم حفظ ردك بنجاح. كلمة الاستدعاء: {html.escape(keyword)}",
@@ -231,8 +274,11 @@ async def _member_replies_page(bot, chat_id: int, page: int, owner_id: int):
         (chat_id, page_size, page * page_size),
     )
     lines = [f"👥 <b>ردود الأعضاء</b> ({total}) · صفحة {page + 1}/{page_count}"]
-    lines.extend(
-        f'• <a href="tg://user?id={user_id}">{user_id}</a> — <code>{html.escape(keyword)}</code>'
+    from zina.member_names import linked_member_names
+
+    names = await linked_member_names([int(user_id) for user_id, _keyword in records])
+    lines.extend(                                   # الاسم كرابط — مش الآيدي
+        f"• {names[int(user_id)]} — <code>{html.escape(keyword)}</code>"
         for user_id, keyword in records
     )
     buttons = []

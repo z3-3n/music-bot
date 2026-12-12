@@ -76,7 +76,8 @@ COMMAND_MENU_SECTIONS = {
 تتطلب أوامر الإجراء صلاحية مناسبة وصلاحيات Telegram اللازمة للبوت؛ يمكن أيضاً فحص صلاحيات زينا من الزر أدناه."""),
     "ranks": ("الرتب والصلاحيات", """بالرد على العضو: <code>رفع [اسم الرتبة]</code> أو <code>تنزيل [اسم الرتبة]</code>؛ استهداف @username معروف أو الآيدي مدعوم أيضاً. «رفع استثناء» و«تنزيل استثناء» ليست رتبة: تعفي العضو من الحذف والكتم التلقائي، ويمنحها مالك المجموعة أو الأساسي.
 ترتيب القوة الظاهر من الأعلى إلى الأقل: مطور ثانوي، مطور، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز. التسلسل والصلاحيات يحددهما النظام الحالي.
-<code>رتبتي</code>، <code>صلاحياتي</code>، <code>تعديلاتي</code>، وقوائم مثل «المدراء» و«المميزين» لعرض الرتب. والأساسيون لهم قيود التعيين المعتمدة."""),
+<code>رتبتي</code>، <code>صلاحياتي</code>، <code>تعديلاتي</code>، وقوائم مثل «المدراء» و«المميزين» لعرض الرتب. والأساسيون لهم قيود التعيين المعتمدة.
+<code>المالك</code> يعرض مالك المجموعة، و<code>تغير يوزر المالك</code> (للمالك الأساسي وفوق) يحدد مالكها داخل البوت."""),
     "bans": ("الحظر والطرد والكتم", """بالرد على رسالة العضو: <code>حظر</code> أو <code>فك حظر</code>، <code>طرد</code>، <code>كتم</code> أو <code>فك كتم</code>.
 <code>تحذير</code> يضيف إنذاراً وقد يؤدي الإعداد الحالي لإجراء تلقائي.
 يُمنع إجراء الحظر/الطرد/الكتم على أصحاب رتب ZEENA، وفق قواعد الصلاحيات الحالية."""),
@@ -99,6 +100,7 @@ COMMAND_MENU_SECTIONS = {
     "replies": ("الردود", """الرد العادي: <code>اضف رد</code> ثم الكلمة والرد، أو <code>اضف رد الكلمة = الرد</code>؛ <code>اضف رد عام</code> من المطورين يجعل الرد يشتغل في كل المجموعات 🌐 (ولغيرهم يحفظ للمجموعة). <code>الردود</code> للعرض و<code>حذف رد الكلمة</code> للحذف.
 الردود المميزة لها تدفقها المستقل: <code>اضف رد مميز</code> ثم اتبع أزرار الإضافة/الإنهاء؛ <code>اضف رد مميز عام</code> من المطورين يشتغل في كل المجموعات 🌐 (وحذفه: <code>مسح رد مميز عام الكلمة</code>)، و<code>الردود المميزة</code> للعرض.
 الرد الشخصي: <code>اضف ردي</code>، <code>إعدادات ردي</code>، <code>ردود الاعضاء</code>، مع إعدادات مستقلة لرد العضو.
+عن عضو (بالرد أو اليوزر): <code>رده</code>، <code>رتبته</code>، <code>تفاعله</code>، <code>اسمه</code>، <code>لقبه</code>، <code>نبذته</code>، <code>نقاطه</code>، <code>سمعته</code>، <code>رصيده</code> — و<code>تفاعلي</code> لك. <code>اضف رده</code> للأساسي وفوق.
 توجد كذلك ردود الماركداون (<code>اضف رد ماركداون</code>/<code>ردود الماركداون</code>) واختصارات المجموعة (<code>اضف امر</code> أو <code>اضف امر عام</code>/<code>الأوامر المضافة</code>). لكل نوع مساره وإعداداته؛ لا تخلط بينها."""),
     "ai": ("الذكاء الاصطناعي", """<code>سؤال+</code> ثم السؤال لمحادثة مستمرة؛ يستخدم نظام Groq وسياق المجموعة وذاكرتها الأسبوعية وشخصية زينا الحالية.
 <code>سؤال ذكاء</code> لعبة أسئلة مستقلة بأزرار وليست محادثة عامة.
@@ -117,10 +119,10 @@ COMMAND_MENU_SECTIONS = {
 روليت المتسابقين: <code>روابط الروليت</code> (أو زر «🎡 روابط الروليت») يعطي رابط لكل متسابق تحطه في بوت الروليت، و<code>احصائيات الروليت</code> يعرض لكل متسابق بالاسم كم دخل من رابطه وكم صوّت له منهم.
 اشتراك المتسابق بنفسه: تحت إعلان المسابقة زر «🙋 الاشتراك بالمسابقة» يفتح الخاص، يتحقق من الاشتراك بالقناة/المجموعة، وينشر بروفايله (صورة + نبذة + اسم) أو اسم يكتبه، ويعطيه كوده بأزرار نسخ.
 روليت المتسابق: <code>روليت متسابق الكود [عدد الفائزين]</code> في قناته أو قروبه (البوت مشرف)؛ الدخول بشرط التصويت له، والسحب تلقائي مع نهاية المسابقة."""),
-    "fun_marriage": ("التسلية والزواج", """الموجود: <code>نكتة</code>، <code>حقيقة</code>، <code>تحدي</code>، <code>روليت</code>، <code>أحكام</code>، <code>عقاب</code>، <code>كت تويت</code>، <code>زووم</code>، وإشارات رتب التسلية عبر <code>رتب التسلية</code> وتفعيلها أو تعطيلها.
+    "fun_marriage": ("التسلية والزواج", """الموجود: <code>نكتة</code>، <code>حقيقة</code>، <code>تحدي</code>، <code>روليت</code>، <code>أحكام</code> (بالقروب صارت لعبة «احكام» — شوف قسم الألعاب)، <code>شبيهي</code> و<code>شبيهتي</code> (صورة عشوائية مضحكة أو حلوة تطلع فوراً)، <code>عقاب</code>، <code>كت تويت</code>، <code>زووم</code>، وإشارات رتب التسلية عبر <code>رتب التسلية</code> وتفعيلها أو تعطيلها.
 لا يظهر في المصدر الحالي أمر زواج/توافق فعلي؛ لذلك لا يوجد زر أو أمر زواج معلن هنا."""),
     "games": ("الألعاب", """<code>الألعاب</code> لعرض الألعاب. حزم الأسئلة: لغز، رياضيات، عواصم، أعلام، إنجليزي، إيموجي، دين، عامة، كلمات، حروف، المختلف، العكس، أمثلة، الأسرع، ترتيب، تفكيك، كتابة، اسألني.
-توجد أيضاً <code>اكس او</code> بثلاث لوحات 3×3 و5×6 و6×8 (ضد عضو من القروب أو ضد الذكاء، مع «❓ طريقة اللعب» و«💡 تلميح» و«🔁 العب مرة ثانية»، وأكثر من لعبة بنفس الوقت)، و<code>س</code> أو <code>سؤال</code> (كل عضو يطلب سؤاله بنفس الوقت) واختصارات مثل «حزورة»، «خمن»، «معاني»، «بات»، وسؤال الذكاء؛ بعضها يحيل إلى حزمة قائمة لا لعبة مستقلة. النقاط تضاف عبر البنك القائم.
+توجد أيضاً <code>احكام</code> (اللي يبدأ يكتب «احكام»، الأعضاء يدخلون من زر «🎮 ادخل اللعبة» + Start، وبعدها يكتب «نعم» والبوت يختار شخصين: واحد ينحكم عليه والثاني يحكم؛ «نعم» مرة ثانية جولة جديدة و«انهاء احكام» ينهيها)، و<code>اكس او</code> بثلاث لوحات 3×3 و5×6 و6×8 (ضد عضو من القروب أو ضد الذكاء، مع «❓ طريقة اللعب» و«💡 تلميح» و«🔁 العب مرة ثانية»، وأكثر من لعبة بنفس الوقت)، و<code>س</code> أو <code>سؤال</code> (كل عضو يطلب سؤاله بنفس الوقت) واختصارات مثل «حزورة»، «خمن»، «معاني»، «بات»، وسؤال الذكاء؛ بعضها يحيل إلى حزمة قائمة لا لعبة مستقلة. النقاط تضاف عبر البنك القائم.
 الألعاب قابلة للتعطيل لكل مجموعة، كما أن رتب التسلية إعداد منفصل."""),
     "services": ("الأوامر الخدمية", """<code>/start</code>، <code>/help</code>، <code>/commands</code>، <code>/id</code>، <code>/stats</code>، <code>/shortcuts</code>.
 <code>قوانين</code> لعرض القوانين وتعديلها من اللوحة؛ <code>أرسل خاص @username أو الآيدي ثم النص</code> للمخولين، و<code>صيح</code> لتنبيه عضو بالخاص.
@@ -227,7 +229,8 @@ async def _shortcut_pages(chat_id):
         for alias, command in BUILTIN_ALIASES.items()
     ]
     custom = await all_rows(
-        "SELECT alias,command FROM command_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE",
+        "SELECT CASE WHEN chat_id=0 THEN '🌐 ' || alias ELSE alias END,command FROM command_aliases "
+        "WHERE chat_id IN (?,0) ORDER BY chat_id=0, alias COLLATE NOCASE",
         (chat_id,),
     ) if chat_id is not None else []
     page_size = 8
@@ -769,10 +772,19 @@ async def delete_custom_alias(message: Message):
         await message.reply("الصيغة: مسح امر اسم_الاختصار")
         return
     alias = parts[2].strip()
+    alias = alias.removeprefix("🌐").strip()
     cur = await execute(
         "DELETE FROM command_aliases WHERE chat_id=? AND alias=?",
         (message.chat.id, alias),
     )
+    if not cur.rowcount and await power(message.bot, message.chat.id, message.from_user.id) >= ROLE_POWER["مطور"]:
+        cur = await execute("DELETE FROM command_aliases WHERE chat_id=0 AND alias=?", (alias,))
+        if cur.rowcount:
+            from zina.command_locks import clear_alias_caches
+
+            clear_alias_caches()
+            await message.reply("🗑 تم حذف الاختصار العام من كل القروبات.")
+            return
     await message.reply("🗑 تم حذف الاختصار." if cur.rowcount else "لم أجد هذا الاختصار.")
 
 
@@ -786,12 +798,22 @@ async def list_custom_aliases(message: Message):
     await show_command_menu(message, "custom")
 
 
+async def _require_reply_admin(message: Message, general: bool) -> bool:
+    """بالقروب: المالك الأساسي وفوق. بالخاص: الرد العام بس، للمطورين (يشتغل بكل القروبات)."""
+    if message.from_user and message.chat.type == "private":
+        if general and await power(message.bot, message.chat.id, message.from_user.id) >= GLOBAL_REPLY_POWER:
+            return True
+        await message.reply("بالخاص تقدر تضيف/تحذف الرد العام بس (للمطورين): اضف رد عام")
+        return False
+    return await require_owner_basic(message)
+
+
 @router.message(F.text.regexp(NORMAL_REPLY_ADD_PATTERN))
 async def add_normal_reply(message: Message):
-    if not await require_owner_basic(message):
-        return
     payload = (message.text or "").lstrip(".").split(maxsplit=2)
     general = len(payload) >= 3 and _is_general_reply_mode(payload[2])
+    if not await _require_reply_admin(message, general):
+        return
     target, scope_note = await _reply_scope(message, general)
     response_spec = _strip_general_reply_mode(payload[2]) if len(payload) >= 3 else ""
     if response_spec and "=" in response_spec:
@@ -815,11 +837,13 @@ async def add_normal_reply(message: Message):
 
 class PendingNormalReplyFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
-        if not message.from_user or message.chat.type == "private":
+        if not message.from_user:
             return False
         key = (message.chat.id, message.from_user.id)
         state = pending_normal_replies.get(key)
         if not state:
+            return False
+        if message.chat.type == "private" and state.get("target") != GLOBAL_REPLY_CHAT_ID:
             return False
         if time.monotonic() > state["expires"]:
             pending_normal_replies.pop(key, None)
@@ -870,9 +894,9 @@ async def continue_normal_reply(message: Message):
 
 @router.message(F.text.regexp(NORMAL_REPLY_DELETE_PATTERN))
 async def delete_normal_reply(message: Message):
-    if not await require_owner_basic(message):
-        return
     parts = (message.text or "").split(maxsplit=2)
+    if not await _require_reply_admin(message, len(parts) >= 3 and _is_general_reply_mode(parts[2])):
+        return
     if len(parts) < 3 or not parts[2].strip():
         await message.reply("الصيغة: حذف رد الكلمة")
         return

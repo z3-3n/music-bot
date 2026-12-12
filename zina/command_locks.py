@@ -196,7 +196,7 @@ KNOWN_COMMANDS = (
     "تشغيل الموسيقى", "إيقاف الموسيقى", "ايقاف الموسيقى",
     "تشغيل المراقب", "إيقاف المراقب", "ايقاف المراقب",
     "تفعيل سب المكالمات", "تعطيل سب المكالمات",
-    "سؤال+",  "اكس او", "البايو", "بايو", "نبذتي", "نبذته بالرد", "بايو بالرد", "اضف ردي", "ردي", "حذف ردي", "تفعيل ردود الاعضاء", "تعطيل ردود الاعضاء", "تفعيل التشويش", "تاك للكل", "@all", "نادهم", "ناديهم", "نداء", "تاك للمشرفين", "تاك للمالكين", "تاك للاساسيين", "تاك للمنشئين", "تاك للمدراء", "تاك للادمنية", "تاك للمميزين", "تاك للمستثنين", "تاك للمالكين الأساسيين", "تاك للمالكين الاساسيين", "تاك للمطورين", "تاك للمطورين الثانويين", "منع التكرار", "منع الروابط",
+    "سؤال+",  "اكس او", "البايو", "بايو", "نبذتي", "نبذته بالرد", "بايو بالرد", "اضف ردي", "ردي", "حذف ردي", "اضف رده", "انهاء المسابقة", "إنهاء المسابقة", "المالك", "تغير يوزر المالك", "احكام", "انهاء احكام", "إنهاء احكام", "شبيهي", "شبيهتي", "انهاء المسابقات", "إنهاء المسابقات", "تفعيل ردود الاعضاء", "تعطيل ردود الاعضاء", "تفعيل التشويش", "تاك للكل", "@all", "نادهم", "ناديهم", "نداء", "تاك للمشرفين", "تاك للمالكين", "تاك للاساسيين", "تاك للمنشئين", "تاك للمدراء", "تاك للادمنية", "تاك للمميزين", "تاك للمستثنين", "تاك للمالكين الأساسيين", "تاك للمالكين الاساسيين", "تاك للمطورين", "تاك للمطورين الثانويين", "منع التكرار", "منع الروابط",
     "ضع عدد المسح", "ضع عدد المتفاعلين", "اضف قوانين", "حذف رد ماركداون", "مسح رد ماركداون", "اضف رد ماركداون", "ردود الماركداون", "حذف رد", "مسح رد", "اضف رد", "الردود", "رفع", "تنزيل",
     "قفل امر", "فتح امر", "اضف امر", "ضع تفاعل", "مسح الميديا", "امسح", "مسح", "مسح عدد المتفاعلين",
     "فك حظر", "فك كتم", "حظر", "طرد", "كتم", "فك",
@@ -309,10 +309,21 @@ def strip_zeena_command_prefix(text: str) -> str | None:
     return None
 
 
+_TEXT_MIDDLEWARES: list = []
+
+
+def clear_alias_caches() -> None:
+    """بعد حذف/إضافة اختصار عام: كل القروبات تقرا الجديد فوراً."""
+    for middleware in _TEXT_MIDDLEWARES:
+        for key in [k for k in middleware._query_cache if k[0] == "aliases"]:
+            middleware._query_cache.pop(key, None)
+
+
 class CommandTextMiddleware(BaseMiddleware):
     def __init__(self):
         super().__init__()
         self._query_cache = {}
+        _TEXT_MIDDLEWARES.append(self)
 
     async def __call__(self, handler, event, data):
         if not isinstance(event, Message):
@@ -344,6 +355,7 @@ class CommandTextMiddleware(BaseMiddleware):
                 pending_word_reaction,
             )
             from zina.media_commands import _pending_audio
+            from zina.group_owner import pending_owner_change
             from zina.member_replies import pending_replies
             from zina.owner_commands import (
                 pending_normal_replies,
@@ -358,11 +370,16 @@ class CommandTextMiddleware(BaseMiddleware):
                 pending_normal_replies,
                 pending_special_replies,
                 pending_replies,
+                pending_owner_change,
                 _pending_audio,
             )
             cancelled = False
             for mapping in pending_maps:
                 cancelled = mapping.pop(key, None) is not None or cancelled
+            if event.chat.type == "private":
+                from zina.contests import cancel_private_wizard
+
+                cancelled = await cancel_private_wizard(event.from_user.id, event.bot) or cancelled
             await event.reply(
                 "تم إلغاء العملية الجارية." if cancelled
                 else "لا توجد عملية قابلة للإلغاء حالياً. المسابقات وأوامر الحماية لها تحكمها الخاص."
@@ -374,7 +391,7 @@ class CommandTextMiddleware(BaseMiddleware):
             key = (event.chat.id, event.from_user.id)
             state = pending_custom_command.get(key)
             if state:
-                stage, old_command, expires_at = state
+                stage, old_command, expires_at, general = (*state, False)[:4]
                 if time.monotonic() >= expires_at:
                     pending_custom_command.pop(key, None)
                     await event.reply("انتهت مهلة إضافة الأمر. ابدأ من جديد بكتابة: اضف امر")
@@ -392,7 +409,7 @@ class CommandTextMiddleware(BaseMiddleware):
                     if not old_command or len(old_command) > 100:
                         await event.reply("أرسل اسم أمر موجود وصحيح.")
                         return
-                    pending_custom_command[key] = ("new", old_command, time.monotonic() + 300)
+                    pending_custom_command[key] = ("new", old_command, time.monotonic() + 300, general)
                     await event.reply(
                         f"تم استلام الأمر «{html.escape(old_command)}» دون تنفيذه. "
                         "أرسل الآن الاسم الجديد الذي تريد استخدامه له."
@@ -405,12 +422,15 @@ class CommandTextMiddleware(BaseMiddleware):
                 await execute(
                     "INSERT INTO command_aliases(chat_id,alias,command,created_by) VALUES(?,?,?,?) "
                     "ON CONFLICT(chat_id,alias) DO UPDATE SET command=excluded.command,created_by=excluded.created_by",
-                    (event.chat.id, alias, old_command, event.from_user.id),
+                    (0 if general else event.chat.id, alias, old_command, event.from_user.id),
                 )
-                self._query_cache.pop(("aliases", event.chat.id), None)
+                for cache_key in [k for k in self._query_cache if k[0] == "aliases"]:
+                    if general or cache_key == ("aliases", event.chat.id):
+                        self._query_cache.pop(cache_key, None)
                 pending_custom_command.pop(key, None)
                 await event.reply(
-                    f"✅ تم حفظ «{html.escape(alias)}» كاختصار للأمر «{html.escape(old_command)}». "
+                    f"✅ تم حفظ «{html.escape(alias)}» كاختصار للأمر «{html.escape(old_command)}»"
+                    + (" 🌐 بكل القروبات" if general else "") + ". "
                     f"اكتب «{html.escape(alias)}» لاحقاً لتنفيذ الأمر."
                 )
                 from zina.owner_commands import show_updated_shortcuts
@@ -451,7 +471,8 @@ class CommandTextMiddleware(BaseMiddleware):
         rows = await _cached_rows(
             self._query_cache,
             ("aliases", event.chat.id),
-            "SELECT alias,command FROM command_aliases WHERE chat_id=?",
+            # اختصارات القروب أولاً، ثم العامة (chat_id=0) اللي تشتغل بكل القروبات
+            "SELECT alias,command FROM command_aliases WHERE chat_id IN (?,0) ORDER BY chat_id=0",
             (event.chat.id,),
         )
         for alias, command in sorted(rows, key=lambda row: len(row[0]), reverse=True):

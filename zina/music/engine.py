@@ -166,7 +166,7 @@ def mention(user_id: int, name: str) -> str:
 def user_name(user) -> str:
     if not user:
         return "مجهول"
-    return getattr(user, "full_name", None) or user.username or str(user.id)
+    return getattr(user, "full_name", None) or "عضو"     # الاسم بس — مش @يوزر ولا آيدي
 
 
 def btn(text: str, data: str) -> InlineKeyboardButton:

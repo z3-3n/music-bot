@@ -262,9 +262,9 @@ async def who_added_me(message: Message):
         "SELECT display_name,username FROM user_group_directory WHERE chat_id=? AND user_id=?",
         (message.chat.id, row[0]),
     )
-    display = actor[0] if actor and actor[0] else f"العضو {row[0]}"
-    username = f" (@{actor[1]})" if actor and actor[1] else ""
-    await message.reply(f"👥 الذي أضافك: <b>{html.escape(display)}</b>{html.escape(username)}")
+    from zina.member_names import member_link
+
+    await message.reply(f"👥 الذي أضافك: <b>{member_link(row[0], actor[0] if actor else None)}</b>")
 
 
 @router.message(F.text.in_({".اطردني", "اطردني"}))

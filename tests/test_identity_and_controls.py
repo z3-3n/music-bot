@@ -156,15 +156,17 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
             await active_members_list(message)
 
         body = message.reply.await_args.args[0]
-        self.assertIn('<a href="tg://user?id=1">1. @alice_user</a>', body)
-        self.assertIn('<a href="tg://user?id=2">2. @sample_user</a>', body)
+        # الاسم كرابط لحسابه — مش @يوزر ولا آيدي
+        self.assertIn('<a href="tg://user?id=1">1. Alice &amp; &lt;Friends&gt;</a>', body)
+        self.assertIn('<a href="tg://user?id=2">2. Legacy Member</a>', body)
         self.assertIn('<a href="tg://user?id=3">3. Legacy Member</a>', body)
+        self.assertNotIn("@", body)
         self.assertNotIn("عضو 1", body)
         self.assertNotIn("عضو 2", body)
         self.assertNotIn("عضو 3", body)
         self.assertEqual(message.bot.get_chat_member.await_count, 2)
 
-    async def test_linked_member_name_helper_uses_latest_username_or_display_name(self):
+    async def test_linked_member_name_helper_uses_latest_display_name_never_username_or_id(self):
         from zina.member_names import linked_member_names
 
         with patch(
@@ -176,9 +178,9 @@ class IdentityAndControlTests(unittest.IsolatedAsyncioTestCase):
             ]),
         ):
             names = await linked_member_names([7, 9, 11])
-        self.assertEqual(names[7], '<a href="tg://user?id=7">@fresh_name</a>')
+        self.assertEqual(names[7], '<a href="tg://user?id=7">Newest Name</a>')
         self.assertEqual(names[9], '<a href="tg://user?id=9">Display Name</a>')
-        self.assertEqual(names[11], '<a href="tg://user?id=11">عضو 11</a>')
+        self.assertEqual(names[11], '<a href="tg://user?id=11">عضو</a>')
 
     async def test_lock_rank_keyboard_routes_each_rank_to_an_indexed_callback(self):
         keyboard = _command_lock_keyboard(55, "session-token")

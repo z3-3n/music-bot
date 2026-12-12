@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS groups_cfg(
  anti_links INTEGER DEFAULT 0, rules TEXT DEFAULT 'لا توجد قوانين مضافة بعد.'
 );
 CREATE TABLE IF NOT EXISTS roles(chat_id INTEGER, user_id INTEGER, role TEXT, PRIMARY KEY(chat_id,user_id));
+CREATE TABLE IF NOT EXISTS lookalike_file_ids(image_key TEXT PRIMARY KEY, file_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS group_bot_owner(chat_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, set_by INTEGER, set_at DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS warns(chat_id INTEGER, user_id INTEGER, count INTEGER DEFAULT 0, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS mute_permission_snapshots(
  chat_id INTEGER NOT NULL,

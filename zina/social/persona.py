@@ -133,6 +133,20 @@ def call_quiet_prompt(*, transcript: str = "", talkers: list[str] | None = None,
     return "\n\n".join(parts)
 
 
+def ask_member_prompt(name: str, *, transcript: str = "", part_of_day: str = "") -> str:
+    """القروب ساكت: تنادي واحد تعرفه باسمه وتسأله سؤال خفيف عشان يحرك القروب."""
+    parts = []
+    if transcript:
+        parts.append(f"آخر الكلام اللي كان بالقروب:\n{transcript}")
+    when = f" والوقت {part_of_day}" if part_of_day else ""
+    parts.append(
+        f"القروب ساكت{when}. نادي {name} بالاسم واسأليه سؤال خفيف وممتع يرد عليه "
+        "(عن يومه، رأيه بشي، أو سالفة كانت بالقروب). اكتبي اسمه مثل ما هو بالضبط، ومش في أول الكلام."
+    )
+    parts.append("رسالة وحدة قصيرة (جملة أو جملتين)، بدون عتاب على سكوته.")
+    return "\n\n".join(parts)
+
+
 def initiative_prompt(idea: str, *, transcript: str = "", present: list[str] | None = None,
                       quiet_for: str = "", part_of_day: str = "", ignored: int = 0) -> str:
     """تفتح سالفة لحالها لما يهدأ القروب (مش رد على أحد)."""

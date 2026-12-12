@@ -15,6 +15,7 @@ from zina.blur_commands import outgoing_photo_upload
 from zina.db import all_rows, execute, one
 from zina.emoji import custom_emoji
 from zina.group_controls import is_feature_enabled
+from zina.member_names import member_label, member_link
 from zina.member_targets import resolve_member_target
 from zina.reply_templates import render_reply_template
 from zina.roles import ROLE_POWER, get_role, power
@@ -33,7 +34,7 @@ _PROFILE_COMPLIMENTS = (
 
 def _profile_keyboard(user_id: int, full_name: str, username: str | None, likes: int):
     profile_url = f"https://t.me/{username}" if username else f"tg://user?id={user_id}"
-    label = (full_name or str(user_id))[:45]
+    label = (full_name or "عضو")[:45]
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"👤 {label}", url=profile_url)],
         [InlineKeyboardButton(text=f"🖤 إعجاب ({likes})", callback_data=f"profile:like:{user_id}")],
@@ -70,7 +71,7 @@ async def profile_like_callback(query):
     profile_button = (
         current_markup.inline_keyboard[0][0]
         if current_markup and current_markup.inline_keyboard
-        else InlineKeyboardButton(text=f"👤 عضو {target_id}", url=f"tg://user?id={target_id}")
+        else InlineKeyboardButton(text="👤 الملف الشخصي", url=f"tg://user?id={target_id}")
     )
     await query.message.edit_reply_markup(
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -118,8 +119,7 @@ async def role_list(m: Message):
     title = html.escape(m.text.strip())
     lines = [f"👑 <b>{title} في المجموعة</b>"]
     for index, (user_id, role, username, display_name) in enumerate(rows, 1):
-        label = f"@{username}" if username else (display_name or f"عضو {user_id}")
-        linked = f'<a href="tg://user?id={user_id}">{html.escape(label)}</a>'
+        linked = member_link(user_id, display_name)
         lines.append(f"{index}. {linked} — {html.escape(role)}")
     if not rows:
         lines.append("لا يوجد أعضاء بهذه الرتبة حالياً.")
@@ -134,8 +134,7 @@ async def _exempt_list(m: Message):
     )
     lines = ["🛡 <b>المستثنين من الحماية</b> (ليست رتبة)"]
     for index, (user_id, username, display_name) in enumerate(rows, 1):
-        label = display_name or (f"@{username}" if username else f"عضو {user_id}")
-        lines.append(f'{index}. <a href="tg://user?id={user_id}">{html.escape(label)}</a>')
+        lines.append(f"{index}. {member_link(user_id, display_name)}")
     if not rows:
         lines.append("لا يوجد مستثنين حالياً.")
     await m.reply("\n".join(lines))
@@ -145,24 +144,18 @@ async def _exempt_list(m: Message):
 async def my_rank(m: Message):
     if not m.from_user:
         return
-    role = await get_role(m.chat.id, m.from_user.id) if m.chat.type != "private" else None
-    current = await power(m.bot, m.chat.id, m.from_user.id) if m.chat.type != "private" else 0
-    if m.chat.type != "private":
-        try:
-            member = await m.bot.get_chat_member(m.chat.id, m.from_user.id)
-            if member.status == "creator":
-                role_label = "مالك المجموعة (من تيليجرام)"
-            elif role:
-                role_label = role
-            elif member.status == "administrator":
-                role_label = "مدير (مشرف تيليجرام)"
-            else:
-                role_label = "عضو"
-        except TelegramAPIError:
-            role_label = role or "عضو"
+    await send_rank_card(m, m.from_user)
+
+
+async def send_rank_card(m: Message, user):
+    """الرتبة طوالي — «رتبتي» لصاحب الأمر أو «رتبته» لعضو ثاني."""
+    from zina.roles import rank_label
+
+    label = html.escape(await rank_label(m.bot, m.chat.id, user.id))
+    if m.from_user and user.id == m.from_user.id:
+        await m.reply(f"👑 رتبتك: <b>{label}</b>")
     else:
-        role_label = "لا توجد رتبة مجموعة في الخاص"
-    await m.reply(f"👤 {html.escape(m.from_user.full_name)}\n🆔 <code>{m.from_user.id}</code>\n👑 الرتبة: <b>{html.escape(role_label)}</b>\n⚖️ مستوى الصلاحية: <code>{current}</code>")
+        await m.reply(f"👑 رتبة {member_link(user.id, user.full_name)}: <b>{label}</b>")
 
 @router.message(F.text.in_({".تعديلاتي", "تعديلاتي"}))
 async def my_changes(m: Message):
@@ -288,7 +281,7 @@ async def member_avatar(m: Message):
         else:
             await m.reply("استخدم افتار بالرد على العضو أو بكتابة آيديه/يوزره.")
             return
-    name = getattr(target_user, "full_name", None) or f"عضو {target_id}"
+    name = getattr(target_user, "full_name", None) or member_label()
     username = getattr(target_user, "username", None)
     mention = f'<a href="tg://user?id={target_id}">{html.escape(name)}</a>'
     likes = await _profile_likes_count(target_id)
@@ -482,17 +475,15 @@ async def active_members_list(m: Message):
     semaphore = asyncio.Semaphore(5)
 
     async def linked_member_name(user_id, display_name, username):
-        if username:
-            label = f"@{username}"
-        else:
+        label = display_name                       # الاسم بس — مش @يوزر ولا آيدي
+        if not label:
             async with semaphore:
                 try:
                     member = await m.bot.get_chat_member(m.chat.id, user_id)
-                    profile = member.user
-                    label = f"@{profile.username}" if profile.username else (display_name or profile.full_name)
+                    label = member.user.full_name
                 except TelegramAPIError:
-                    label = display_name
-        return html.escape(label or "عضو")
+                    label = ""
+        return html.escape(member_label(label))
 
     names = await asyncio.gather(
         *(linked_member_name(user_id, display_name, username)
@@ -522,7 +513,8 @@ async def active_members_list(m: Message):
 @router.message(F.text.in_({".الاختصارات", "الاختصارات"}))
 async def shortcuts_list(m: Message):
     custom = await all_rows(
-        "SELECT alias,command FROM command_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE",
+        "SELECT CASE WHEN chat_id=0 THEN '🌐 ' || alias ELSE alias END,command FROM command_aliases "
+        "WHERE chat_id IN (?,0) ORDER BY chat_id=0, alias COLLATE NOCASE",
         (m.chat.id,),
     ) if m.chat.type != "private" else []
     lines = [

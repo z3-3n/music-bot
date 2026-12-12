@@ -58,6 +58,51 @@ CATEGORIES = ("دينية", "ثقافية", "رياضيات", "علوم", "تا�
 LEVELS = ("سهل", "متوسط", "صعب")
 
 
+WIZARD_WAIT_STATES = ("question", "options", "delete_number", "ai_count_input")
+WIZARD_IDLE_SECONDS = 30 * 60
+# draft_id → (الخطوة, آخر حركة). ينحسب من جديد كل ما تتغير الخطوة — بدون تعديل بالقاعدة.
+_WIZARD_SEEN: dict[int, tuple[str, float]] = {}
+CANCEL_HINT = "\nلو تبغى توقف إضافة السؤال اكتب: الغاء"
+
+
+def _touch_wizard(draft_id: int, state: str) -> None:
+    _WIZARD_SEEN[draft_id] = (state, time.monotonic())
+
+
+async def _release_wizard(draft_id: int, state: str) -> None:
+    """يوقف انتظار الكتابة بالخاص: الأسئلة المحفوظة تبقى (مسودة جاهزة)، وبدون أسئلة تنلغي."""
+    _WIZARD_SEEN.pop(draft_id, None)
+    await execute(
+        "UPDATE contest_drafts SET pending_json=NULL, state=CASE WHEN EXISTS("
+        "SELECT 1 FROM contest_questions WHERE draft_id=contest_drafts.id) THEN 'ready' ELSE 'cancelled' END "
+        "WHERE id=? AND state=?",
+        (draft_id, state),
+    )
+
+
+async def cancel_private_wizard(user_id: int, bot=None) -> bool:
+    """«الغاء» بالخاص ← يوقف إدخال المسابقة اللي ينتظر كتابة."""
+    row = await _private_draft(user_id, bot)
+    if not row or row[5] not in WIZARD_WAIT_STATES:
+        return False
+    await _release_wizard(row[0], row[5])
+    return True
+
+
+async def _wizard_is_waiting(row) -> bool:
+    if not row or row[5] not in WIZARD_WAIT_STATES:
+        return False
+    seen = _WIZARD_SEEN.get(row[0])
+    now = time.monotonic()
+    if not seen or seen[0] != row[5]:
+        _touch_wizard(row[0], row[5])
+        return True
+    if now - seen[1] > WIZARD_IDLE_SECONDS:            # تركها معلقة ← الخاص يرجع طبيعي
+        await _release_wizard(row[0], row[5])
+        return False
+    return True
+
+
 class PrivateWizardFilter(BaseFilter):
     async def __call__(self, message: Message):
         if message.chat.type != "private" or not message.from_user:
@@ -77,7 +122,7 @@ class PrivateWizardFilter(BaseFilter):
         if whisper_input:
             return False
         row = await _private_draft(message.from_user.id, message.bot)
-        return bool(row and row[5] in ("question", "options", "delete_number", "ai_count_input"))
+        return await _wizard_is_waiting(row)
 
 
 class NumericContestFilter(BaseFilter):
@@ -101,15 +146,15 @@ class ContestNoiseFilter(BaseFilter):
         if text.strip().startswith(("/", ".")) or text.strip() == "توكيل":
             return False
 
-        row = await one(
+        rows = await all_rows(
             "SELECT s.draft_id,d.mute_noise,d.answer_mode,s.current_no "
             "FROM contest_sessions s JOIN contest_drafts d ON d.id=s.draft_id "
-            "WHERE s.chat_id=? AND s.status='active' ORDER BY s.id DESC LIMIT 1",
+            "WHERE s.chat_id=? AND s.status='active' ORDER BY s.id DESC",
             (message.chat.id,)
         )
-        if not row or not row[1]:
+        if not any(row[1] for row in rows):
             return False
-        if row[2] in ("number", "number_en") and re.fullmatch(r"\s*[1-4١٢٣٤]\s*", text):
+        if any(row[2] in ("number", "number_en") for row in rows) and re.fullmatch(r"\s*[1-4١٢٣٤]\s*", text):
             return False
         if await has_bot_role(message.chat.id, message.from_user.id):
             return False
@@ -459,10 +504,7 @@ async def contest_deep_start(message: Message, command: CommandStart):
         required = "مالك أساسي وما فوق"
         await message.answer(f"⛔ إعداد هذه المسابقة متاح لرتبة {required} في المجموعة.")
         return
-    active = await one("SELECT id FROM contest_sessions WHERE chat_id=? AND status IN ('active','paused','awaiting_more')", (chat_id,))
-    if active:
-        await message.answer("هناك مسابقة قائمة في هذه المجموعة. أنهِها أولاً قبل إعداد مسابقة جديدة.")
-        return
+    # يقدر يسوي أكثر من مسابقة بنفس القروب (حتى لو وحدة قديمة انحذفت رسالتها وما انتهت).
     draft_insert = await execute(
         "INSERT INTO contest_drafts(chat_id,creator_id,mode,state) VALUES(?,?,?,'answer_mode')",
         (chat_id, message.from_user.id, mode),
@@ -1381,7 +1423,7 @@ async def _record_answer(event, session_id, qno, option):
         await _cleanup_numeric_message(event, bool(session[5]))
         return False
 
-    name = user.full_name or str(user.id)
+    name = user.full_name or "عضو"
     won = await _close_question(
         event.bot, session_id, qno, user.id, name,
         answer_event=event if isinstance(event, CallbackQuery) else None,
@@ -1429,16 +1471,38 @@ async def delegate_contest_control(message: Message):
         (session_id, target.id, message.from_user.id)
     )
     await message.reply(
-        f"✅ تم توكيل {html.escape(target.full_name or str(target.id))} "
+        f"✅ تم توكيل {html.escape(target.full_name or 'عضو')} "
         "للتحكم بالمسابقة: إرسال الأسئلة، التخطي، الإيقاف المؤقت، الاستكمال، الإنهاء، وإضافة أسئلة."
     )
+
+
+async def _numeric_target_session(message: Message):
+    """لو فيه أكثر من مسابقة شغالة: اللي رديت على سؤالها، وإلا أحدث وحدة سؤالها مفتوح."""
+    rows = await all_rows(
+        "SELECT s.id,s.current_no,s.draft_id,s.status,s.question_message_id,d.answer_mode,"
+        "EXISTS(SELECT 1 FROM contest_questions q WHERE q.draft_id=s.draft_id "
+        "AND q.question_no=s.current_no AND q.sent=1) "
+        "FROM contest_sessions s JOIN contest_drafts d ON d.id=s.draft_id "
+        "WHERE s.chat_id=? AND s.status='active' ORDER BY s.id DESC",
+        (message.chat.id,),
+    )
+    if not rows:
+        return None
+    replied = getattr(getattr(message, "reply_to_message", None), "message_id", None)
+    if replied:
+        for row in rows:
+            if row[4] == replied:
+                return row[:4]
+    numeric = [row for row in rows if row[5] in ("number", "number_en")] or rows
+    open_now = [row for row in numeric if row[6]]
+    return (open_now or numeric)[0][:4]
 
 
 @router.message(NumericContestFilter(), F.text.regexp(r"^\s*[1-4١٢٣٤]\s*$"))
 async def numeric_contest_answer(message:Message):
     if message.chat.type == "private" or not message.from_user or message.from_user.is_bot:
         return
-    s=await one("SELECT id,current_no,draft_id,status FROM contest_sessions WHERE chat_id=? AND status='active' ORDER BY id DESC LIMIT 1",(message.chat.id,))
+    s = await _numeric_target_session(message)
     if not s:
         return
     d=await one("SELECT answer_mode,mute_noise FROM contest_drafts WHERE id=?",(s[2],))
@@ -1469,11 +1533,12 @@ async def toggle_contest_cleanup(message:Message):
     if not await _can_control(message.bot,message.chat.id,message.from_user.id):
         await message.reply("هذا الأمر للمالك الأساسي والرتب الأعلى.")
         return
-    row=await one("SELECT id,draft_id FROM contest_sessions WHERE chat_id=? AND status IN ('active','paused') ORDER BY id DESC LIMIT 1",(message.chat.id,))
-    if not row:
+    rows=await all_rows("SELECT id,draft_id FROM contest_sessions WHERE chat_id=? AND status IN ('active','paused')",(message.chat.id,))
+    if not rows:
         await message.reply("لا توجد مسابقة قائمة.")
         return
-    await execute("UPDATE contest_drafts SET mute_noise=1 WHERE id=?",(row[1],))
+    for _session_id, draft_id in rows:
+        await execute("UPDATE contest_drafts SET mute_noise=1 WHERE id=?",(draft_id,))
     await message.reply("🧹 تم تفعيل تنظيف المحادثة أثناء الأسئلة.")
 
 
@@ -1484,10 +1549,38 @@ async def disable_contest_cleanup(message:Message):
     if not await _can_control(message.bot,message.chat.id,message.from_user.id):
         await message.reply("هذا الأمر للمالك الأساسي والرتب الأعلى.")
         return
-    row=await one("SELECT draft_id FROM contest_sessions WHERE chat_id=? AND status IN ('active','paused') ORDER BY id DESC LIMIT 1",(message.chat.id,))
-    if row:
-        await execute("UPDATE contest_drafts SET mute_noise=0 WHERE id=?", (row[0],))
+    rows=await all_rows("SELECT draft_id FROM contest_sessions WHERE chat_id=? AND status IN ('active','paused')",(message.chat.id,))
+    for (draft_id,) in rows:
+        await execute("UPDATE contest_drafts SET mute_noise=0 WHERE id=?", (draft_id,))
     await message.reply("تم إيقاف تنظيف المحادثة.")
+
+
+END_CONTEST_TEXTS = {"انهاء المسابقة", "إنهاء المسابقة", "انهاء المسابقات", "إنهاء المسابقات"}
+
+
+@router.message(F.chat.type.in_({"group", "supergroup"}), F.text.func(lambda t: (t or "").strip().lstrip(".") in END_CONTEST_TEXTS))
+async def end_contest_command(message: Message):
+    """«انهاء المسابقة»: لو رسالة المسابقة انحذفت. بالرد على سؤالها ← هي بس، وإلا كل اللي تقدر تنهيها."""
+    if not message.from_user:
+        return
+    rows = await all_rows(
+        "SELECT id,question_message_id,intro_message_id FROM contest_sessions "
+        "WHERE chat_id=? AND status IN ('active','paused','awaiting_more') ORDER BY id",
+        (message.chat.id,),
+    )
+    if not rows:
+        await message.reply("لا توجد مسابقة قائمة في هذه المجموعة.")
+        return
+    replied = getattr(message.reply_to_message, "message_id", None)
+    chosen = [row for row in rows if replied and replied in (row[1], row[2])] or rows
+    allowed = [row[0] for row in chosen if await _can_stop(message.bot, row[0], message.from_user.id)]
+    if not allowed:
+        await message.reply("إنهاء المسابقة متاح لمالك المجموعة أو بادئ المسابقة أو من وكّله.")
+        return
+    ended = 0
+    for session_id in allowed:
+        ended += bool(await _finish_contest(message.bot, session_id))
+    await message.reply(f"🛑 تم إنهاء {ended} مسابقة." if ended != 1 else "🛑 تم إنهاء المسابقة.")
 
 
 @router.message(F.chat.type.in_({"group", "supergroup"}), F.text.func(lambda t: (t or "").strip().lstrip(".") in PURGE_DRAFTS_TEXTS))
@@ -1636,10 +1729,11 @@ async def private_contest_wizard(message:Message):
     if not d:
         return
     draft_id,chat_id,_creator,_mode,_answer_mode,state,pending_json,_duration,mute=d
+    _touch_wizard(draft_id, state)
     if state=="ai_count_input":
         raw = message.text.strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
         if not raw.isdigit() or not 1 <= int(raw) <= MAX_AI_QUESTIONS:
-            await message.answer(f"أرسل رقم فقط من 1 إلى {MAX_AI_QUESTIONS}.")
+            await message.answer(f"أرسل رقم فقط من 1 إلى {MAX_AI_QUESTIONS}." + CANCEL_HINT)
             return
         pending = json.loads(pending_json or "{}")
         pending["count"] = int(raw)
@@ -1678,7 +1772,7 @@ async def private_contest_wizard(message:Message):
     elif state=="options":
         options = _parse_option_lines(message.text)
         if len(options) != 4 or any(not x for x in options) or len({x.casefold() for x in options}) != 4:
-            await message.answer("أحتاج أربع إجابات مختلفة، كل إجابة في سطر مستقل ومرقمة من 1 إلى 4.")
+            await message.answer("أحتاج أربع إجابات مختلفة، كل إجابة في سطر مستقل ومرقمة من 1 إلى 4." + CANCEL_HINT)
             return
         if any(len(option) > 55 for option in options):
             await message.answer("كل إجابة يجب ألا تتجاوز 55 حرفاً حتى تظهر كاملة في أزرار تيليجرام.")
@@ -1692,7 +1786,7 @@ async def private_contest_wizard(message:Message):
         ]))
     elif state=="delete_number":
         if not message.text.strip().isdigit():
-            await message.answer("أرسل رقم السؤال فقط.")
+            await message.answer("أرسل رقم السؤال فقط." + CANCEL_HINT)
             return
         n=int(message.text.strip())
         await execute("DELETE FROM contest_questions WHERE draft_id=? AND question_no=?",(draft_id,n))
