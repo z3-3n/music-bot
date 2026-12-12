@@ -614,7 +614,7 @@ ROULETTE_STATS_TEXTS = {"احصائيات الروليت", "إحصائيات ا�
 
 
 @router.message(
-    F.chat.type.in_({"group", "supergroup"}),
+    F.chat.type.in_({"group", "supergroup", "channel"}),
     F.text.func(lambda t: (t or "").strip().lstrip(".") in ROULETTE_LINKS_TEXTS | ROULETTE_STATS_TEXTS),
 )
 async def contestant_roulette_command(message: Message):

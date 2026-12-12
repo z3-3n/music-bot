@@ -3,18 +3,31 @@ import datetime
 import unittest
 
 from aiogram import methods as M
-from aiogram.types import Chat, ChatMemberOwner, Message, Update, User
+from aiogram.types import (
+    CallbackQuery, Chat, ChatMemberAdministrator, ChatMemberOwner, Message, Update, User,
+)
 
 from dispatcher_harness import DispatcherHarness
-from zina import channel_bridge, judgment_game
+from zina import channel_bridge, judgment_game, roles
 
 CHANNEL = Chat(id=-1007770001, type="channel", title="قناة")
 CH_OWNER = User(id=5150, is_bot=False, first_name="Boss")
+CH_ADMIN = User(id=5160, is_bot=False, first_name="Admin")   # مشرف بالقناة (مو صاحبها)
+
+
+def _admin(user):
+    flags = {name: True for name in (
+        "can_be_edited", "can_manage_chat", "can_delete_messages", "can_manage_video_chats",
+        "can_restrict_members", "can_promote_members", "can_change_info", "can_invite_users",
+        "can_post_stories", "can_edit_stories", "can_delete_stories", "can_post_messages", "can_edit_messages")}
+    return ChatMemberAdministrator(user=user, status="administrator", is_anonymous=False, **flags)
 
 
 class ChannelBridgeTests(DispatcherHarness):
     async def asyncSetUp(self):
         channel_bridge._CREATOR_CACHE.clear()
+        channel_bridge._ADMIN_CACHE.clear()
+        roles.CHANNEL_IDS.clear()
         judgment_game.GAMES.clear()
         await super().asyncSetUp()
 
@@ -25,7 +38,23 @@ class ChannelBridgeTests(DispatcherHarness):
         if isinstance(method, M.GetChatMember) and method.chat_id == CHANNEL.id and method.user_id == CH_OWNER.id:
             self.calls.append(method)
             return ChatMemberOwner(user=CH_OWNER, status="creator", is_anonymous=False)
+        if isinstance(method, M.GetChatMember) and method.chat_id == CHANNEL.id and method.user_id == CH_ADMIN.id:
+            self.calls.append(method)
+            return _admin(CH_ADMIN)
+        if isinstance(method, M.GetChat) and method.chat_id == CHANNEL.id:
+            self.calls.append(method)
+            from aiogram.types import ChatFullInfo
+            return ChatFullInfo(id=CHANNEL.id, type="channel", title="قناة", accent_color_id=0, max_reaction_count=11,
+                                accepted_gift_types={"unlimited_gifts": False, "limited_gifts": False,
+                                                     "unique_gifts": False, "premium_subscription": False})
         return await super()._fake(method, request_timeout)
+
+    async def press(self, user, data, message_id=1):
+        self.calls.clear()
+        msg = Message(message_id=message_id, date=datetime.datetime.now(), chat=CHANNEL, sender_chat=CHANNEL, text="menu")
+        query = CallbackQuery(id=str(next(self.ids)), from_user=user, chat_instance="ci", message=msg, data=data)
+        await self.dp.feed_update(self.bot, Update(update_id=next(self.ids), callback_query=query))
+        return [c for c in self.calls if isinstance(c, M.AnswerCallbackQuery)]
 
     async def post(self, text):
         self.calls.clear()
@@ -41,13 +70,55 @@ class ChannelBridgeTests(DispatcherHarness):
         out = await self.post("رتبتي")
         self.assertEqual(out[0].text, "👑 رتبتك: <b>مالك المجموعة</b>")
 
-    async def test_normal_posts_untouched(self):
-        for text in ("صباح الخير يا جماعة", "هلا", "منشور جديد 🔥", "شبيهي اليوم كان حلو"):
+    async def test_posts_never_deleted_or_punished(self):
+        for text in ["صباح الخير يا جماعة", "منشور جديد 🔥 https://example.com", *["خبر"] * 10]:
             self.calls.clear()
             await self.post(text)
-            touched = [c for c in self.calls if isinstance(c, (M.SendMessage, M.SendPhoto, M.DeleteMessage,
-                                                               M.RestrictChatMember, M.BanChatMember))]
+            touched = [c for c in self.calls if isinstance(c, (M.DeleteMessage, M.RestrictChatMember, M.BanChatMember))]
             self.assertEqual(touched, [], text)
+
+    async def test_bot_name_calls_reply(self):
+        self.assertTrue(await self.post("بوت"))
+        self.assertTrue(await self.post("زينا"))
+
+    async def test_channel_admin_is_owner_and_can_press_owner_buttons(self):
+        roles.remember_channel(CHANNEL.id)
+        self.assertEqual(await roles.power(self.bot, CHANNEL.id, CH_ADMIN.id), roles.GROUP_OWNER_POWER)
+        sent = await self.post("المسابقات")
+        data = sent[0].reply_markup.inline_keyboard[0][0].callback_data
+        self.assertTrue(data.startswith(f"comp:owner:{CH_OWNER.id}:"))
+        answers = await self.press(CH_ADMIN, data)
+        self.assertFalse([a for a in answers if a.text and "تخص صاحب الأمر" in a.text], answers)
+        # عضو مو مشرف ← ما ينحسب للمالك
+        answers = await self.press(User(id=5170, is_bot=False, first_name="Sub"), data)
+        self.assertTrue([a for a in answers if a.text and "تخص صاحب الأمر" in a.text])
+
+    async def test_channel_admin_full_contest_setup(self):
+        roles.remember_channel(CHANNEL.id)
+        owner = CH_OWNER.id
+        await self.post("المسابقات")
+        await self.press(CH_ADMIN, f"comp:owner:{owner}:section:votes")
+        answers = await self.press(CH_ADMIN, f"comp:owner:{owner}:new:like")
+        self.assertIn("تم إنشاء مسودة التصويت.", [a.text for a in answers])
+        answers = await self.press(CH_ADMIN, "comp:settings:1")
+        self.assertFalse([a for a in answers if a.text and "لا تملك" in a.text])
+        await self.press(CH_ADMIN, "comp:ad:1")
+        out = await self.post("إعلان المسابقة الكبرى 🎉")
+        self.assertIn("✅ حُفظ مرجع الإعلان الأصلي بتنسيقه وكياناته.", [c.text for c in out])
+        await self.press(CH_ADMIN, f"comp:owner:{owner}:draw:new")
+        out = await self.post("جوال")
+        self.assertIn("أرسل مدة السحب بالدقائق (1 إلى 10080).", [c.text for c in out])
+
+    async def test_channel_admin_can_open_contest_setup_link(self):
+        roles.remember_channel(CHANNEL.id)
+        self.calls.clear()
+        await self.say_private(CH_ADMIN, f"/start contest_manual_{CHANNEL.id}_{CH_OWNER.id}")
+        texts = [c.text for c in self.calls if isinstance(c, M.SendMessage)]
+        self.assertTrue([t for t in texts if "إعداد مسابقة جديدة" in t], texts)
+        self.calls.clear()
+        await self.say_private(User(id=5171, is_bot=False, first_name="Sub"), f"/start contest_manual_{CHANNEL.id}_{CH_OWNER.id}")
+        self.assertIn("رابط إعداد المسابقة يخص صاحب الأمر الذي فتحه في المجموعة.",
+                      [c.text for c in self.calls if isinstance(c, M.SendMessage)])
 
     async def test_judgment_game_in_channel(self):
         sent = await self.post("احكام")

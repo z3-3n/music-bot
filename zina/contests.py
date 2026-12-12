@@ -497,7 +497,7 @@ async def contest_deep_start(message: Message, command: CommandStart):
         return
     mode, chat_raw, owner_raw = match.groups()
     chat_id, expected_owner = int(chat_raw), int(owner_raw)
-    if message.from_user.id != expected_owner:
+    if message.from_user.id != expected_owner and not await _channel_admin_link(message.bot, chat_id, message.from_user.id):
         await message.answer("رابط إعداد المسابقة يخص صاحب الأمر الذي فتحه في المجموعة.")
         return
     if not await _can_create_contest(message.bot, chat_id, message.from_user.id, mode):
@@ -523,6 +523,14 @@ async def contest_deep_start(message: Message, command: CommandStart):
             [InlineKeyboardButton(text=name, callback_data=f"ct:cat:{i}:{draft_id}")]
             for i, name in enumerate(CATEGORIES)
         ]))
+
+
+async def _channel_admin_link(bot, chat_id: int, user_id: int) -> bool:
+    """بالقناة الأمر ينحسب لمالكها؛ فأي مشرف بالقناة يقدر يكمل رابط الإعداد بنفسه."""
+    from zina.channel_bridge import _is_channel_admin
+    from zina.roles import is_channel
+
+    return await is_channel(bot, chat_id) and await _is_channel_admin(bot, chat_id, user_id)
 
 
 _answered_callbacks: OrderedDict[str, float] = OrderedDict()
@@ -1558,7 +1566,7 @@ async def disable_contest_cleanup(message:Message):
 END_CONTEST_TEXTS = {"انهاء المسابقة", "إنهاء المسابقة", "انهاء المسابقات", "إنهاء المسابقات"}
 
 
-@router.message(F.chat.type.in_({"group", "supergroup"}), F.text.func(lambda t: (t or "").strip().lstrip(".") in END_CONTEST_TEXTS))
+@router.message(F.chat.type.in_({"group", "supergroup", "channel"}), F.text.func(lambda t: (t or "").strip().lstrip(".") in END_CONTEST_TEXTS))
 async def end_contest_command(message: Message):
     """«انهاء المسابقة»: لو رسالة المسابقة انحذفت. بالرد على سؤالها ← هي بس، وإلا كل اللي تقدر تنهيها."""
     if not message.from_user:
@@ -1583,7 +1591,7 @@ async def end_contest_command(message: Message):
     await message.reply(f"🛑 تم إنهاء {ended} مسابقة." if ended != 1 else "🛑 تم إنهاء المسابقة.")
 
 
-@router.message(F.chat.type.in_({"group", "supergroup"}), F.text.func(lambda t: (t or "").strip().lstrip(".") in PURGE_DRAFTS_TEXTS))
+@router.message(F.chat.type.in_({"group", "supergroup", "channel"}), F.text.func(lambda t: (t or "").strip().lstrip(".") in PURGE_DRAFTS_TEXTS))
 async def purge_drafts_command(message: Message):
     if not message.from_user or not await can_purge_drafts(message.bot, message.chat.id, message.from_user.id):
         await message.reply("مسح مسودات المسابقات لمالك المجموعة أو من بدأ المسابقة.")

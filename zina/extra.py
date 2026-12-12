@@ -203,7 +203,7 @@ class AICompanionFilter(BaseFilter):
             not message.from_user
             or message.from_user.is_bot
             or not message.text
-            or message.chat.type not in {"private", "group", "supergroup"}
+            or message.chat.type not in {"private", "group", "supergroup", "channel"}
         ):
             return False
         text = message.text.strip()
@@ -295,7 +295,7 @@ async def answer_general_ai(message: Message, prompt: str):
     (الاسم القديم باقي لأن الراوتر العام يناديه. سؤال+ والألعاب لها طريقها الخاص.)
     """
     if (
-        message.chat.type not in {"group", "supergroup"}
+        message.chat.type not in {"group", "supergroup", "channel"}
         or not message.from_user
         or message.from_user.is_bot
         or not prompt.strip()

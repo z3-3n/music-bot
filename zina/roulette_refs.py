@@ -276,7 +276,7 @@ async def finish_roulette(bot, roulette_id: int) -> bool:
     return True
 
 
-_GROUP = F.chat.type.in_({"group", "supergroup"})
+_GROUP = F.chat.type.in_({"group", "supergroup", "channel"})
 
 
 @router.message(_GROUP, F.text.regexp(CREATE_RE))
