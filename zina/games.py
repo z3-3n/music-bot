@@ -355,7 +355,7 @@ async def safe_entertainment_command(m: Message):
     await m.answer(f"<b>{labels[command]}</b>\n{html.escape(prompt)}")
 
 
-@router.message(F.text.in_({".الألعاب", ".العاب", ".قائمة الألعاب"}))
+@router.message(F.text.in_({".الألعاب", ".الالعاب", ".العاب", ".قائمة الألعاب", ".قائمة الالعاب"}))
 async def games_list_command(m: Message):
     if m.chat.type != "private" and not await is_feature_enabled(m.chat.id, "games_enabled"):
         await m.reply("الألعاب متوقفة في هذه المجموعة.")

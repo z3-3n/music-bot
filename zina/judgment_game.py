@@ -104,7 +104,7 @@ class _GroupText(BaseFilter):
     async def __call__(self, message: Message) -> bool:
         return bool(
             message.from_user
-            and message.chat.type in ("group", "supergroup")
+            and message.chat.type in ("group", "supergroup", "channel")
             and (message.text or "").strip().lstrip(".") in {t.lstrip(".") for t in self.texts}
         )
 
@@ -168,7 +168,7 @@ class _StarterGo(BaseFilter):
     """«نعم» تنمسك بس من اللي بدأ لعبة احكام بنفس القروب — غيرها يمشي عادي."""
 
     async def __call__(self, message: Message) -> bool:
-        if not message.from_user or message.chat.type not in ("group", "supergroup"):
+        if not message.from_user or message.chat.type not in ("group", "supergroup", "channel"):
             return False
         if (message.text or "").strip() not in GO_TEXTS:
             return False
