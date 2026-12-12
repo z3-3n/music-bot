@@ -57,6 +57,8 @@ from zina.member_replies import router as member_replies_router
 from zina.group_owner import router as group_owner_router
 from zina.judgment_game import router as judgment_game_router
 from zina.lookalike import router as lookalike_router
+from zina import channel_bridge
+from zina.channel_bridge import router as channel_bridge_router
 from zina.member_lookup import router as member_lookup_router
 from zina.music import router as music_router
 from zina.tops import router as tops_router
@@ -194,6 +196,9 @@ def build_dispatcher() -> Dispatcher:
     # الموسيقى قبل الراوتر العام (core) لأن فيه معالج نصوص عام.
     dp.include_router(music_router)
     dp.include_router(core_router)
+    # 📢 أوامر بالقناة: منشور القناة اللي هو أمر معروف يمشي كأنه رسالة من مالك القناة (غيره ما ينلمس)
+    channel_bridge.DISPATCHER = dp
+    dp.include_router(channel_bridge_router)
     return dp
 
 
