@@ -54,6 +54,7 @@ from zina.handlers import router as core_router
 from zina.handlers import welcome_router
 from zina.media_commands import router as media_router
 from zina.member_replies import router as member_replies_router
+from zina.group_owner import router as group_owner_router
 from zina.member_lookup import router as member_lookup_router
 from zina.music import router as music_router
 from zina.tops import router as tops_router
@@ -164,6 +165,8 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(group_controls_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
+    # «المالك» و«تغير يوزر المالك» — منفصلة عن «المطور»
+    dp.include_router(group_owner_router)
     # «رده/رتبته/تفاعله/نقاطه…» بالرد أو اليوزر — الكلمة لحالها أو معها يوزر/آيدي بس
     dp.include_router(member_lookup_router)
     dp.include_router(developers_router)

@@ -39,6 +39,7 @@ class DispatcherHarness(unittest.IsolatedAsyncioTestCase):
         for p in self.patches:
             p.start()
         roles._MEMBER_STATUS_CACHE.clear()
+        roles.clear_bot_owner_cache()
         roles.clear_developer_cache()
         from zina.auto_clean import init_auto_clean_db
         from zina.competition_hub import init_competition_db
@@ -71,6 +72,7 @@ class DispatcherHarness(unittest.IsolatedAsyncioTestCase):
             p.stop()
         roles.clear_developer_cache()
         roles._MEMBER_STATUS_CACHE.clear()
+        roles.clear_bot_owner_cache()
 
     async def _fake(self, method, request_timeout=None):
         self.calls.append(method)
