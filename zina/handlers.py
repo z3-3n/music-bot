@@ -62,6 +62,10 @@ from zina.roles import (
 
 router = Router()
 welcome_router = Router(name="channel_welcome")
+WELCOME_TOGGLES = {
+    ".تفعيل الترحيب": 1, ".تشغيل الترحيب": 1, ".تفعيل ترحيب": 1,
+    ".تعطيل الترحيب": 0, ".ايقاف الترحيب": 0, ".إيقاف الترحيب": 0, ".تعطيل ترحيب": 0,
+}
 logger = logging.getLogger(__name__)
 flood = defaultdict(lambda: deque(maxlen=8))
 _word_reaction_cache = {}
@@ -2253,6 +2257,16 @@ async def text_handler(m: Message):
                 await m.reply("تعذر تنفيذ الأمر. تأكد أن زينا مشرف ولديه الصلاحية المطلوبة.")
                 logger.warning("Telegram moderation error: %s", e)
             return
+
+    if text in WELCOME_TOGGLES:
+        # «تفعيل/تعطيل الترحيب»: نفس إعداد «ترحيب تشغيل/ايقاف» (يشمل ترحيب القناة بالمشتركين الجدد)
+        if not await require_admin(m):
+            return
+        enabled = WELCOME_TOGGLES[text]
+        await ensure_group(chat_id)
+        await execute("UPDATE groups_cfg SET welcome=? WHERE chat_id=?", (enabled, chat_id))
+        await m.reply("✅ تم تفعيل الترحيب" if enabled else "⛔ تم تعطيل الترحيب")
+        return
 
     toggles = (".ترحيب ", ".منع الروابط ", ".منع التكرار ")
     if text.startswith(toggles):
