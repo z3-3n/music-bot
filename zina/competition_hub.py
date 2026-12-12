@@ -1637,6 +1637,13 @@ async def competition_private_start(message: Message):
     if payload.startswith(roulette_refs.JOIN_PREFIX):
         await roulette_refs.handle_join_start(message, payload)
         return
+    from zina import judgment_game
+
+    if payload.startswith(judgment_game.JOIN_PREFIX):
+        await judgment_game.handle_join_start(message, payload)
+        if lines:
+            await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+        return
     if payload.startswith(roulette_refs.REF_PREFIX) and await roulette_refs.handle_ref_start(message, payload, is_new):
         raise SkipHandler
     if lines:

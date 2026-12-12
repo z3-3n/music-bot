@@ -362,7 +362,7 @@ async def games_list_command(m: Message):
         return
     names = "، ".join(GAME_PACK.keys())
     aliases = "، ".join(f"{alias} ← {target}" for alias, target in GAME_ALIASES.items())
-    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.\nلعبة <b>عامة/سؤال/س</b> تستخدم أربعة أزرار، والإجابة الخاطئة تكشف الصحيح — وكل واحد يقدر يطلب سؤاله بنفس الوقت. <b>اكس او</b>: لوحات 3×3 و5×6 و6×8. لعبة مستقلة: <b>سؤال ذكاء</b> — سؤال مولد بأزرار، وأول إجابة تحسمه.")
+    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.\nلعبة <b>عامة/سؤال/س</b> تستخدم أربعة أزرار، والإجابة الخاطئة تكشف الصحيح — وكل واحد يقدر يطلب سؤاله بنفس الوقت. <b>احكام</b>: ادخلوا من الزر، واللي بدأ يكتب «نعم» والبوت يختار مين ينحكم عليه ومين يحكم. <b>اكس او</b>: لوحات 3×3 و5×6 و6×8. لعبة مستقلة: <b>سؤال ذكاء</b> — سؤال مولد بأزرار، وأول إجابة تحسمه.")
 
 
 @router.message(F.text.regexp(
