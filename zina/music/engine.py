@@ -863,12 +863,13 @@ def cleanup_track(track: Track | None) -> None:
     track.path = ""
 
 
-def clear_downloads() -> None:
+def clear_downloads(keep: set[str] | None = None) -> None:
     if not DOWNLOADS_DIR.exists():
         return
+    keep = {os.path.abspath(path) for path in keep or ()}
     for item in DOWNLOADS_DIR.iterdir():
         try:
-            if item.is_file():
+            if item.is_file() and os.path.abspath(str(item)) not in keep:
                 item.unlink()
         except OSError:
             pass
@@ -1823,7 +1824,13 @@ async def start_music(bot: Bot) -> bool:
         log.error("🎵 ffmpeg/ffprobe غير موجود على السيرفر — التشغيل بالمكالمة ما راح يشتغل.")
     DENO_PATH = await asyncio.to_thread(_find_deno)
     DOWNLOADS_DIR.mkdir(exist_ok=True)
-    clear_downloads()
+    try:  # أغاني كانت شغالة قبل التحديث/الريستارت: ملفاتها تبقى عشان ترجع تكمل على طول
+        from zina import runtime_state
+
+        keep = runtime_state.resume_paths()
+    except Exception:  # noqa: BLE001
+        keep = set()
+    clear_downloads(keep)
     try:
         ASSISTANT = Client(
             name="zeena_assistant",
