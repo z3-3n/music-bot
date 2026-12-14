@@ -1312,21 +1312,57 @@ async def deliver(chat_id: int, text: str, typed: bool = False):
         return await service.send(chat_id, CHAT_PREFIX + text)
     if await speak(chat_id, text):
         return 1
-    if typed and await send_call_chat(chat_id, text):
-        return 1
+    if typed:
+        return 1 if await send_call_chat(chat_id, text) else None
+    # كلام بالصوت + «ردي صوت»: ترد بصوتها بس — ما تكتب بدردشة القروب.
+    if SPEAK_FAIL.get(chat_id) not in _NO_RETRY and await speak(chat_id, text, patient=True):
+        return 1                                                    # الصوت تأخر أول مرة: محاولة ثانية بمهلة أطول
+    await _voice_notice(chat_id)
     return None
 
 
+_NO_RETRY = {"مو داخل المكالمة", "الأغاني شغالة بالمكالمة"}
+NOTICE_EVERY = 5 * 60.0
+_NOTICED: dict[int, float] = {}
+
+
+async def _voice_notice(chat_id: int) -> None:
+    """الصوت ما زبط بالمرة: تنبيه قصير بدردشة المكالمة (مرة كل 5 دقايق) بدل ما ترد كتابة بالقروب."""
+    reason = SPEAK_FAIL.get(chat_id) or "مزودين الصوت مو متاحين الحين"
+    log.warning("🎙 نايا ما قدرت ترد بصوتها بمكالمة %s: %s", chat_id, reason)
+    now = time.monotonic()
+    if reason == "مو داخل المكالمة" or now - _NOTICED.get(chat_id, float("-inf")) < NOTICE_EVERY:
+        return
+    _NOTICED[chat_id] = now
+    await send_call_chat(chat_id, f"🎙 ما اقدر اتكلم الحين: {reason}"[:CALL_CHAT_MAX])
+
+
 # ═══════════════════════════ الكلام ═══════════════════════════
-async def speak(chat_id: int, text: str) -> bool:
+SPEAK_FAIL: dict[int, str] = {}       # سبب آخر مرة ما قدرت تتكلم (لتنبيه «صوتي مو متاح»)
+
+
+async def voice_only(chat_id: int) -> bool:
+    """«نايا ردي صوت» (الأصل): كلام المكالمة الصوتي يترد بصوتها بس — بدون كتابة بدردشة القروب."""
+    return await reply_mode(chat_id) == REPLY_VOICE
+
+
+async def speak(chat_id: int, text: str, patient: bool = False) -> bool:
     """تقول الرد بصوتها داخل المكالمة. False لو ما زبط أو الأغاني شغالة (والرد ينكتب بداله)."""
     session = SESSIONS.get(chat_id)
-    if session is None or CALLS is None or music_playing(chat_id):
+    if session is None or CALLS is None:
+        SPEAK_FAIL[chat_id] = "مو داخل المكالمة"
+        return False
+    if music_playing(chat_id):
+        SPEAK_FAIL[chat_id] = "الأغاني شغالة بالمكالمة"
         return False
     started = time.monotonic()
-    speech = await voice.speech_for(text, fast=True)
+    speech = await (voice.speech_for(text, patient=True) if patient else voice.speech_for(text, fast=True))
     session.last_tts = time.monotonic() - started
-    if speech is None or SESSIONS.get(chat_id) is not session or music_playing(chat_id):
+    if speech is None:
+        SPEAK_FAIL[chat_id] = voice.LAST_TTS_ERROR.get("reason") or "مزودين الصوت مو متاحين الحين"
+        return False
+    if SESSIONS.get(chat_id) is not session or music_playing(chat_id):
+        SPEAK_FAIL[chat_id] = "الأغاني شغالة بالمكالمة"
         return False
     wav, seconds = speech
     path = ""
@@ -1352,6 +1388,7 @@ async def speak(chat_id: int, text: str) -> bool:
         return True
     except Exception as exc:  # noqa: BLE001
         log.info("🎙 نايا ما قدرت تتكلم بمكالمة %s: %s", chat_id, exc)
+        SPEAK_FAIL[chat_id] = "ما قدرت أشغل صوتي بالمكالمة"
         return False
     finally:
         session.speaking = False

@@ -305,6 +305,8 @@ async def reply(message, voice: str = "") -> bool:
         typed = voice == "call" and bool(getattr(message, "typed", False))
         sent = (await _send_voice(chat_id, text, _reply_id(message) or 0, voice, typed=True) if typed else
                 await _send_voice(chat_id, text, _reply_id(message) or 0, voice) if voice else None)
+        if not sent and voice == "call" and not typed and await _call_voice_only(chat_id):
+            return False                                            # «ردي صوت»: كلامه بالصوت ← ردها بالصوت بس، مو كتابة
         if not sent:
             sent = await service.send(chat_id, text, reply_to=_reply_id(message))   # دايم تقتبس رسالته
         if sent:
@@ -326,6 +328,15 @@ async def reply(message, voice: str = "") -> bool:
             queue.remove(ticket)
             if not queue:
                 _QUEUE.pop(chat_id, None)
+
+
+async def _call_voice_only(chat_id: int) -> bool:
+    try:
+        from zina.social import voice_call
+
+        return await voice_call.voice_only(chat_id)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 async def _send_voice(chat_id: int, text: str, reply_to: int, voice: str, typed: bool = False):
