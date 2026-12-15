@@ -150,11 +150,46 @@ class BroadcastTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(11, targets)
 
     async def test_non_owner_is_ignored_and_usage_for_owner(self):
-        self.assertFalse(broadcast._is_command(self._msg("اذاعة خاص", user=99)))
+        self.assertFalse(await broadcast._is_command(self._msg("اذاعة خاص", user=99)))
         message = self._msg("اذاعة خاص")
         message.bot = FakeBot()
         await broadcast.broadcast_command(message)
         self.assertIn("أوامر الإذاعة", message.reply.await_args.args[0])
+
+    async def test_developer_and_secondary_developer_can_broadcast(self):
+        from zina import roles
+
+        await zina_db.execute("INSERT INTO roles(chat_id,user_id,role) VALUES(-100,201,'مطور')")
+        await zina_db.execute("INSERT INTO roles(chat_id,user_id,role) VALUES(-100,202,'مطور ثانوي')")
+        await zina_db.execute("INSERT INTO roles(chat_id,user_id,role) VALUES(-100,203,'مالك اساسي')")
+        roles.clear_developer_cache()
+        self.assertTrue(await broadcast._is_command(self._msg("اذاعة خاص", user=201)))
+        self.assertTrue(await broadcast._is_command(self._msg("اذاعة عام بالتثبيت", user=202)))
+        self.assertTrue(await broadcast._is_command(self._msg("ايقاف الاذاعة", user=201)))
+        self.assertFalse(await broadcast._is_command(self._msg("اذاعة خاص", user=203)))      # رتبة قروب عادية
+        self.assertFalse(await broadcast._is_command(self._msg("مرحبا", user=201)))
+        bot = FakeBot()
+        message = self._msg("اذاعة خاص هلا من المطور", user=201)
+        message.bot = bot
+        await broadcast.broadcast_command(message)
+        await self._wait()
+        self.assertEqual(sorted(chat for chat, _ in bot.sent), [11, 12])
+        roles.clear_developer_cache()
+
+    async def test_developer_stops_only_own_broadcast(self):
+        await zina_db.execute("INSERT INTO broadcast_jobs(id,kind,targets,started_by) VALUES(501,'all','[]',201)")
+        await zina_db.execute("INSERT INTO broadcast_jobs(id,kind,targets,started_by) VALUES(502,'all','[]',?)", (OWNER,))
+        broadcast.RUNNING.update({501: None, 502: None})
+        try:
+            await broadcast.broadcast_command(self._msg("ايقاف الاذاعة", user=201))
+            self.assertEqual(broadcast.STOPPED, {501})
+            broadcast.STOPPED.clear()
+            await broadcast.broadcast_command(self._msg("ايقاف الاذاعة"))                # المالك يوقف الكل
+            self.assertEqual(broadcast.STOPPED, {501, 502})
+        finally:
+            broadcast.RUNNING.pop(501, None)
+            broadcast.RUNNING.pop(502, None)
+            broadcast.STOPPED.clear()
 
     async def test_same_command_twice_is_not_repeated(self):
         bot = FakeBot()

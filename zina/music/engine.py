@@ -1266,6 +1266,21 @@ def search_page(sid: str, page: int):
 ASSISTANT_READY: set[int] = set()
 
 
+async def _assistant_joined(chat_id: int, tries: int = 3) -> bool:
+    """بعد الانضمام: يتأكد من زينا إن المساعد صار عضو (تلجرام أحياناً يتأخر ثانية)."""
+    for attempt in range(tries):
+        try:
+            member = await BOT.get_chat_member(chat_id, ASSISTANT_ID)
+            status = str(getattr(member, "status", ""))
+            if not status.endswith(("left", "kicked")):
+                return True
+        except TelegramAPIError:
+            pass
+        if attempt + 1 < tries:
+            await asyncio.sleep(1)
+    return False
+
+
 async def ensure_assistant(chat_id: int) -> None:
     """يتأكد إن حساب المساعد موجود بالقروب، ولو مو موجود زينا يضيفه برابط دعوة."""
     if chat_id in ASSISTANT_READY:
@@ -1302,6 +1317,11 @@ async def ensure_assistant(chat_id: int) -> None:
             await ASSISTANT.join_chat(link.lstrip("@") if link.startswith("@") else link)
         except UserAlreadyParticipant:
             pass
+        except AttributeError as exc:
+            # خلل بمكتبة pyrogrammod: تلجرام صار يرجّع ChatInviteJoinResultOk (ما فيه .chats) — الانضمام نفسه تم.
+            # قبل: تطلع «❌ فشل التجهيز» ويحتاج تعيد الأمر. الحين نتأكد إنه دخل ونكمل التشغيل بنفس الأمر.
+            if not await _assistant_joined(chat_id):
+                raise MusicError("تعذّر إضافة حساب المساعد للقروب، أعد المحاولة بعد شوي.") from exc
         except InviteRequestSent:
             try:
                 await BOT.approve_chat_join_request(chat_id, ASSISTANT_ID)

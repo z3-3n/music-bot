@@ -1261,3 +1261,14 @@
   - Cannot target the bot owner, the bot itself, yourself, or anyone with an equal or higher developer rank.
   - Table `global_sanctions` (with an in-memory cache).
 - Tests: `tests/test_global_bans.py` (6).
+
+## Round 32 — developer broadcast + assistant join bug
+- **Broadcast is now allowed for the bot owner + مطور + مطور ثانوي.** The user reversed the old owner-only rule for «اذاعة» only; «تحديث البوت», «اعادة تشغيل» and «تغير يوزر المطور» stay OWNER_IDS only.
+  - `broadcast.can_broadcast` uses `roles.developer_group_power >= 900` (a group-raised developer rank or a dev-team member with power ≥ 300).
+  - `_is_command` is now async and checks the text first.
+  - «ايقاف الاذاعة»: a developer stops only his own jobs (`started_by`); the owner stops all.
+  - Menu: new Dev section «📣 إذاعة المطورين» (`d_bcast`); the broadcast lines were removed from «👑 أوامر مطور البوت».
+- **Music:** «❌ فشل التجهيز: 'ChatInviteJoinResultOk' object has no attribute 'chats'».
+  - Cause: a pyrogrammod bug. `join_chat` succeeds, but parsing Telegram's new `ChatInviteJoinResultOk` raises AttributeError, so the second play worked.
+  - Fix: `ensure_assistant` catches that AttributeError, confirms membership via `_assistant_joined` (up to 3 tries, 1s apart), and continues, so playback starts from one command. If the assistant really didn't join, it shows a clear Arabic message.
+- Tests: `tests/test_music_assistant_join.py` (2) and 2 new broadcast tests.

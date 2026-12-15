@@ -1,4 +1,4 @@
-"""📣 الإذاعة — لمالك البوت (OWNER_IDS) بس.
+"""📣 الإذاعة — لمالك البوت (OWNER_IDS) والمطور والمطور الثانوي (المرفوعين بأي قروب أو من فريق المطورين).
 
 بالرد على أي رسالة (نص/صورة/فيديو/صوت…) أو بكتابة الكلام بعد الأمر:
 - «اذاعة خاص»               ← لكل مشتركين البوت (اللي ضغطوا Start) توصلهم بخاصهم.
@@ -6,7 +6,7 @@
 - «اذاعة قروبات بالتثبيت»   ← لكل القروبات والقنوات وتتثبت.
 - «اذاعة عام»               ← للكل: القروبات والقنوات + المشتركين بالخاص (بدون تثبيت).
 - «اذاعة عام بالتثبيت»      ← للكل، وتتثبت بالقروبات والقنوات.
-- «ايقاف الاذاعة»           ← يوقف الإذاعة الشغالة.
+- «ايقاف الاذاعة»           ← يوقف الإذاعة الشغالة (المطور يوقف إذاعته هو، ومالك البوت يوقف الكل).
 
 الإذاعة تنحفظ بقاعدة البيانات أول بأول: لو البوت انعاد تشغيله (تحديث/ريستارت الاستضافة) تكمل من حيث وقفت.
 """
@@ -52,6 +52,20 @@ _PACE = asyncio.Lock()
 
 def is_owner(user) -> bool:
     return bool(user) and user.id in OWNER_IDS
+
+
+async def can_broadcast(user) -> bool:
+    """مالك البوت + المطور والمطور الثانوي (رتبة عامة من «رفع مطور» أو فريق المطورين). «تحديث البوت» يبقى للمالك بس."""
+    if not user:
+        return False
+    if is_owner(user):
+        return True
+    try:
+        from zina.roles import GLOBAL_DEVELOPER_POWER, developer_group_power
+
+        return await developer_group_power(user.id) >= GLOBAL_DEVELOPER_POWER
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def parse(text: str) -> tuple[str, bool, str] | None:
@@ -294,19 +308,26 @@ async def resume_jobs(bot: Bot) -> int:
 
 
 # ═══════════════════════════ الأوامر ═══════════════════════════
-def _is_command(message: Message) -> bool:
+async def _is_command(message: Message) -> bool:
     text = message.text or ""
-    return is_owner(message.from_user) and (parse(text) is not None or bool(_STOP.match(text.strip())))
+    if parse(text) is None and not _STOP.match(text.strip()):
+        return False                                 # أول شي النص (سريع) — بعدين الرتبة
+    return await can_broadcast(message.from_user)
 
 
 @router.message(F.text, _is_command)
 async def broadcast_command(message: Message):
     text = (message.text or "").strip()
     if _STOP.match(text):
-        if not RUNNING:
+        mine = set(RUNNING)
+        if not is_owner(message.from_user):          # المطور يوقف إذاعته هو بس
+            rows = await all_rows("SELECT id FROM broadcast_jobs WHERE started_by=? AND done=0",
+                                  (message.from_user.id,))
+            mine &= {int(row[0]) for row in rows}
+        if not mine:
             await message.reply("ما فيه إذاعة شغالة الحين.")
             return
-        STOPPED.update(RUNNING)
+        STOPPED.update(mine)
         await message.reply("⏹ تم إيقاف الإذاعة.")
         return
     kind, pin, content = parse(text)

@@ -240,7 +240,7 @@ NODES: dict[str, Node] = {
 
     # ═══════════════════════════ 7) Dev ═══════════════════════════
     "dev": Node("🧑‍💻 7. أوامر Dev", "🧑‍💻 <b>أوامر Dev</b> — للمطورين بس\nاختر القسم:",
-                ("d_panel", "d_global", "d_owner"), pickable=False),
+                ("d_panel", "d_global", "d_bcast", "d_owner"), pickable=False),
     "d_panel": Node("🧰 لوحة المطورين", """🧰 <b>لوحة المطورين</b>
 <code>/dev</code> / <code>لوحة المطورين</code>، <code>فريق زينا</code>، <code>سجل المطورين</code>، <code>فحص زينا</code>، <code>إحصائيات زينا</code>.
 <code>تعيين مطور الرتبة الآيدي</code> و<code>سحب رتبة مطور الآيدي</code>، <code>فريق المطورين</code>، <code>رتبتي المطور</code> / <code>صلاحياتي كمطور</code>.
@@ -254,8 +254,14 @@ NODES: dict[str, Node] = {
 <code>كتم عام</code> — رسايله تنحذف وينكتم بكل القروبات. <code>الغاء كتم عام</code> يرجعه.
 <code>المحظورين عام</code> / <code>المكتومين عام</code> — القوائم.""",
                      pickable=False),
+    "d_bcast": Node("📣 إذاعة المطورين", """📣 <b>إذاعة المطورين</b> — للمطور والمطور الثانوي ومالك البوت
+رد على الرسالة اللي تبي تذيعها (نص، صورة، فيديو، صوت…) أو اكتب الكلام بعد الأمر:
+<code>اذاعة خاص</code> — لكل مشتركين البوت بخاصهم.
+<code>اذاعة قروبات</code> — لكل القروبات والقنوات، و<code>اذاعة قروبات بالتثبيت</code> مع التثبيت.
+<code>اذاعة عام</code> — للكل (القروبات والقنوات + المشتركين)، و<code>اذاعة عام بالتثبيت</code>.
+<code>ايقاف الاذاعة</code> — يوقف إذاعتك (ومالك البوت يوقف أي إذاعة).
+لو البوت انعاد تشغيله الإذاعة تكمل من حيث وقفت.""", pickable=False),
     "d_owner": Node("👑 أوامر مطور البوت", """👑 <b>أوامر مطور البوت الأساسي</b>
-<code>اذاعة خاص</code> / <code>اذاعة قروبات</code> / <code>اذاعة عام</code> (+ <code>بالتثبيت</code>) بالرد على الرسالة أو بعد الأمر، و<code>ايقاف الاذاعة</code>.
 <code>تحديث البوت</code> — يسحب آخر تحديث ويرجع يكمل من حيث وقف. <code>اعادة تشغيل البوت</code>.
 <code>ضع قروب المطور</code> أو <code>ضع قناة المطور</code> — قروب أو قناة يوصلها «نادي المطور» و«صيح» لك، إضافة زينا وحظرها والمشتركين الجدد (يوزر/آيدي/منشور محوّل)، و<code>حذف قروب المطور</code> / <code>حذف قناة المطور</code> (الاسم القديم: <code>ضع اشعارات المطورين</code>).
 <code>تغير يوزر المطور</code> — يغيّر اللي يطلع بأمر «المطور».
@@ -336,7 +342,7 @@ LEGACY_SECTIONS = {
     "services": "g_service", "shortcuts": "shortcuts", "custom": "shortcuts", "channels": "fun",
     "profile": "g_member", "economy": "g_bank", "media": "g_music", "developers": "dev",
 }
-DEV_NODES = {"dev", "d_panel", "d_global", "d_owner"}
+DEV_NODES = {"dev", "d_panel", "d_global", "d_bcast", "d_owner"}
 _PARENTS: dict[str, str] = {}
 for _key, _node in NODES.items():
     for _child in _node.children:
