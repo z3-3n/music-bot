@@ -1242,3 +1242,6 @@
 - Linking accepts @username, t.me link, numeric `-100…` id, or the bare command followed by a forwarded post (works for private channels).
   Zeena must be admin in the channel; a welcome post confirms posting rights.
 - Tests: `tests/test_log_channels.py`.
+- Round 29 follow-up: the destination can be a channel OR a group, and every command has a «قروب» spelling too:
+  `ضع قروب المطور` / `حذف قروب المطور` and `ضع قروب السجل` / `حذف قروب السجل`. The «قناة» spellings still work.
+  Per the user, ONLY the group log was added to «✨ ميزات بوت زينا» (node `f_log`, «📡 قروب السجل»). The developer channel/group is NOT listed there.

@@ -55,8 +55,8 @@ async def _is_bot_admin(bot, chat_id: int) -> bool:
 async def _save_destination(message: Message, key: str, raw: str):
     target = raw if not isinstance(raw, str) else _link_target(raw)
     if not target:
-        await message.reply("اكتب يوزر القناة (@username) أو رابطها أو آيديها (-100…)، "
-                            "أو اكتب الأمر لحاله وحوّل لي أي منشور من القناة (للقنوات الخاصة).")
+        await message.reply("اكتب يوزر القناة أو القروب (@username) أو رابطه أو آيديه (-100…)، "
+                            "أو اكتب الأمر لحاله وحوّل لي أي رسالة منه (للقنوات والقروبات الخاصة).")
         return
     try:
         chat = await message.bot.get_chat(target)
@@ -69,10 +69,10 @@ async def _save_destination(message: Message, key: str, raw: str):
         if key == "group" and chat.id == message.chat.id:
             await message.reply("اختر قناة أو قروب ثاني غير القروب نفسه.")
             return
-        hello = ("📡 <b>تم ربط هذي القناة بإشعارات مطور زينا</b>\n"
+        hello = ("📡 <b>تم الربط بإشعارات مطور زينا</b>\n"
                  "هنا يوصل: «نادي المطور»، «صيح» للمطور، إضافة زينا لقروب/قناة أو رفعها مشرفة، حظرها وإزالتها، "
                  "والمشتركين الجدد.") if key == "developers" else (
-                 f"📡 <b>تم ربط هذي القناة بسجل {html.escape(message.chat.title or 'المجموعة')}</b>\n"
+                 f"📡 <b>تم الربط بسجل {html.escape(message.chat.title or 'المجموعة')}</b>\n"
                  "هنا يوصل: الحظر والكتم والطرد والتحذير، رفع وتنزيل الرتب، دخول وخروج الأعضاء، "
                  "تغيير اسم وصورة القروب والتثبيت، تقرير نشاط كل يوم، وتقرير نايا الأسبوعي.")
         await message.bot.send_message(chat.id, hello, disable_web_page_preview=True)
@@ -221,20 +221,21 @@ async def call_developer(message: Message):
     await _send_dev_channel(message.bot, notice)
 
 
-GROUP_SET_RE = re.compile(r"^\.?(?:ضع قروب الانذارات|ضع قناة السجل|ضع قناة الانذارات)(?:\s+(.+))?$")
-DEV_SET_RE = re.compile(r"^\.?(?:ضع اشعارات المطورين|ضع قناة المطور|ضع قناة اشعارات المطور)(?:\s+(.+))?$")
-GROUP_DEL_RE = re.compile(r"^\.?(?:حذف قروب الانذارات|حذف قناة السجل|حذف قناة الانذارات)$")
-DEV_DEL_RE = re.compile(r"^\.?(?:حذف اشعارات المطورين|حذف قناة المطور|حذف قناة اشعارات المطور)$")
+# الوجهة تقدر تكون قناة أو قروب — والأمر ينكتب بالاثنين («قناة» أو «قروب»)
+GROUP_SET_RE = re.compile(r"^\.?(?:ضع قروب الانذارات|ضع (?:قناة|قروب) السجل|ضع قناة الانذارات)(?:\s+(.+))?$")
+DEV_SET_RE = re.compile(r"^\.?(?:ضع اشعارات المطورين|ضع (?:قناة|قروب) المطور|ضع (?:قناة|قروب) اشعارات المطور)(?:\s+(.+))?$")
+GROUP_DEL_RE = re.compile(r"^\.?(?:حذف قروب الانذارات|حذف (?:قناة|قروب) السجل|حذف قناة الانذارات)$")
+DEV_DEL_RE = re.compile(r"^\.?(?:حذف اشعارات المطورين|حذف (?:قناة|قروب) المطور|حذف (?:قناة|قروب) اشعارات المطور)$")
 PENDING_SECONDS = 300
 # (الشات، الشخص) ← (النوع، وقت الانتهاء): الأمر لحاله ← ينتظر منشور محوّل من القناة
 _PENDING: dict[tuple[int, int], tuple[str, float]] = {}
-_ASK_FORWARD = ("📡 حوّل لي هنا أي منشور من القناة (خلال 5 دقايق)، أو اكتب يوزرها/رابطها/آيديها بعد الأمر.\n"
-                "ولا تنسى ترفع زينا مشرفة فيها بصلاحية النشر.")
+_ASK_FORWARD = ("📡 حوّل لي هنا أي رسالة من القناة أو القروب (خلال 5 دقايق)، أو اكتب يوزره/رابطه/آيديه بعد الأمر.\n"
+                "ولا تنسى ترفع زينا مشرفة فيه (وبالقناة بصلاحية النشر).")
 
 
 async def _group_log_allowed(message: Message) -> bool:
     if not message.from_user or message.chat.type == "private":
-        await message.reply("نفّذ الأمر داخل المجموعة التي تريد ربطها بقناة السجل.")
+        await message.reply("نفّذ الأمر داخل المجموعة التي تريد لها قروب أو قناة سجل.")
         return False
     if await power(message.bot, message.chat.id, message.from_user.id) >= BASIC_POWER:
         return True
@@ -244,7 +245,7 @@ async def _group_log_allowed(message: Message) -> bool:
             return True
     except TelegramAPIError:
         pass
-    await message.reply("ضبط قناة السجل متاح للمالك الأساسي ومالك المجموعة وما فوق.")
+    await message.reply("ضبط قروب/قناة السجل متاح للمالك الأساسي ومالك المجموعة وما فوق.")
     return False
 
 
@@ -279,7 +280,7 @@ async def remove_group_alerts(message: Message):
         return
     await execute("DELETE FROM developer_alert_destinations WHERE scope='group' AND source_chat_id=?",
                   (message.chat.id,))
-    await message.reply("🗑 تم حذف قناة سجل المجموعة.")
+    await message.reply("🗑 تم حذف قناة/قروب سجل المجموعة.")
 
 
 @router.message(F.text.regexp(DEV_DEL_RE))
@@ -288,7 +289,7 @@ async def remove_developer_alerts(message: Message):
         await message.reply("هذا الأمر مخصص للمالك الأساسي للبوت.")
         return
     await execute("DELETE FROM developer_alert_destinations WHERE scope='developers' AND source_chat_id=0")
-    await message.reply("🗑 تم حذف قناة إشعارات المطور — يبقى يوصلك بالخاص مثل قبل.")
+    await message.reply("🗑 تم حذف قناة/قروب إشعارات المطور — يبقى يوصلك بالخاص مثل قبل.")
 
 
 def _forwarded_chat(message: Message):

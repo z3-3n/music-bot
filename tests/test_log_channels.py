@@ -100,6 +100,31 @@ class DestinationTests(DbCase):
         self.assertEqual(row[0], -1009000001)
         self.assertFalse(await developer_alerts.PendingForwardFilter()(forwarded))      # مرة وحدة بس
 
+    async def test_group_names_and_group_destination(self):
+        group = SimpleNamespace(id=-1009000002, type="supergroup", title="Log group", username="log_group")
+        message = _message("ضع قروب السجل @log_group", bot=_bot(get_chat=AsyncMock(return_value=group)))
+        with patch.object(developer_alerts, "power", new=AsyncMock(return_value=800)):
+            await developer_alerts.set_group_alerts(message)
+        row = await one("SELECT target_chat_id FROM developer_alert_destinations WHERE scope='group'")
+        self.assertEqual(row[0], -1009000002)
+        dev = _message("ضع قروب المطور -1009000002", bot=_bot(get_chat=AsyncMock(return_value=group)))
+        with patch.object(developer_alerts, "OWNER_IDS", {77}):
+            await developer_alerts.set_developer_alerts(dev)
+        row = await one("SELECT target_chat_id FROM developer_alert_destinations WHERE scope='developers'")
+        self.assertEqual(row[0], -1009000002)
+        for text in ("ضع قروب السجل", "حذف قروب السجل", "ضع قروب المطور", "حذف قروب المطور", "ضع قناة السجل @x_chan"):
+            pattern = (developer_alerts.GROUP_SET_RE, developer_alerts.GROUP_DEL_RE,
+                       developer_alerts.DEV_SET_RE, developer_alerts.DEV_DEL_RE)
+            self.assertTrue(any(p.match(text) for p in pattern), text)
+
+    def test_only_group_log_is_in_zeena_features(self):
+        from zina import command_menu
+
+        children = command_menu.NODES["feat"].children
+        self.assertIn("f_log", children)
+        self.assertIn("ضع قروب السجل", command_menu.NODES["f_log"].text)
+        self.assertNotIn("المطور", command_menu.NODES["f_log"].text)
+
     async def test_group_log_needs_basic_or_creator(self):
         bot = _bot(get_chat_member=AsyncMock(return_value=SimpleNamespace(status=ChatMemberStatus.MEMBER)))
         message = _message("ضع قناة السجل @logs_channel", bot=bot)
@@ -197,5 +222,8 @@ class DispatcherRoutingTests(__import__("dispatcher_harness").DispatcherHarness)
         self.assertTrue(any("الأساسي" in (t or "") for t in self.replies()), self.replies())
         self.calls.clear()
         with patch.object(developer_alerts, "OWNER_IDS", {OWNER_ID}):
-            await self.say(owner, "حذف قناة المطور")
-        self.assertTrue(any("حذف قناة إشعارات المطور" in (t or "") for t in self.replies()), self.replies())
+            await self.say(owner, "حذف قروب المطور")
+        self.assertTrue(any("إشعارات المطور" in (t or "") for t in self.replies()), self.replies())
+        self.calls.clear()
+        await self.say(owner, "ضع قروب السجل")
+        self.assertTrue(any("حوّل" in (t or "") for t in self.replies()), self.replies())
