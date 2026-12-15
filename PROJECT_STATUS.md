@@ -1250,3 +1250,14 @@
 - Bug: `command_menu.is_developer` only checked `developer_team` («تعيين مطور»). Members raised with «رفع مطور / رفع مطور ثانوي» in a group got «هذا الزر خاص بالمطورين فقط».
 - Fix: it now also accepts `roles.group_developer_role` (a global developer rank raised in any group). The permissions of the commands themselves are unchanged.
 - Test: `test_dev_button_opens_for_members_raised_as_developer`.
+
+## Round 31 — real developer rank + global ban/mute (secondary developer + bot owner)
+- «رفع مطور / رفع مطور ثانوي» (by reply, username or id) was already a REAL global rank, not a fun rank: power 900/1000 in every group.
+  It opens the Dev buttons (Round 30) and allows «ضع تفاعل / ضع تفاعل عام». `roles.group_developer_role` now also reads `extra_roles`, so a rank kept as a saved rank still counts.
+- New `zina/global_bans.py` (power ≥ 1000: group-raised مطور ثانوي, or OWNER_IDS):
+  - `حظر عام` / `الغاء حظر عام`, `كتم عام` / `الغاء كتم عام` (by reply, username or id), and the lists `المحظورين عام` / `المكتومين عام`.
+  - Applied immediately in the current group, then in the background to every group where the bot saw the user (`user_group_directory`).
+  - `GlobalSanctionsMiddleware` (message + chat_member): a globally banned user who writes or joins any group is deleted and banned; a globally muted user's messages are deleted and he is restricted once per group.
+  - Cannot target the bot owner, the bot itself, yourself, or anyone with an equal or higher developer rank.
+  - Table `global_sanctions` (with an in-memory cache).
+- Tests: `tests/test_global_bans.py` (6).

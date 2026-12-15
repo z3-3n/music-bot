@@ -297,6 +297,13 @@ CREATE TABLE IF NOT EXISTS developer_alert_destinations(
  target_username TEXT,
  PRIMARY KEY(scope,source_chat_id)
 );
+CREATE TABLE IF NOT EXISTS global_sanctions(
+ user_id INTEGER NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('ban','mute')),
+ by_user INTEGER,
+ at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(user_id,kind)
+);
 CREATE TABLE IF NOT EXISTS group_daily_reports(
  chat_id INTEGER NOT NULL,
  day INTEGER NOT NULL,
