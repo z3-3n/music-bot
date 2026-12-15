@@ -8,6 +8,9 @@
 - «اذاعة عام بالتثبيت»      ← للكل، وتتثبت بالقروبات والقنوات.
 - «ايقاف الاذاعة»           ← يوقف الإذاعة الشغالة (المطور يوقف إذاعته هو، ومالك البوت يوقف الكل).
 
+بالأزرار (الجولة 36): «اذاعة» لحالها بخاص البوت (أو زر «📣 ابدأ إذاعة» بقسم أوامر Dev)
+← أزرار أنواع الإذاعة ← تختار ← ترسل الرسالة ← البوت يطلب التأكيد ← «✅ تأكيد الإرسال» يرسلها.
+
 الإذاعة تنحفظ بقاعدة البيانات أول بأول: لو البوت انعاد تشغيله (تحديث/ريستارت الاستضافة) تكمل من حيث وقفت.
 """
 
@@ -21,7 +24,8 @@ import time
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import Message
+from aiogram.filters import BaseFilter
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from zina.config import OWNER_IDS
 from zina.db import all_rows, execute, one
@@ -332,6 +336,12 @@ async def broadcast_command(message: Message):
         return
     kind, pin, content = parse(text)
     reply = message.reply_to_message
+    if not kind and not content and not reply:
+        if message.chat.type == "private":           # «اذاعة» لحالها بالخاص ← الأزرار
+            await message.answer(KINDS_TEXT, reply_markup=kinds_markup(message.from_user.id))
+            return
+        await message.reply(USAGE + "\n\n💡 أو أرسل <code>اذاعة</code> بخاص البوت وتطلع لك الأزرار.")
+        return
     if not kind or (not reply and not content):
         await message.reply(USAGE)
         return
@@ -348,3 +358,149 @@ async def broadcast_command(message: Message):
         status_message_id=status.message_id if status else 0, started_by=message.from_user.id,
         command_key=command_key)
     log.info("📣 إذاعة %s بدأت (%s، تثبيت=%s)", job_id, kind, pin)
+
+
+# ═══════════════════════════ الإذاعة بالأزرار (خاص البوت) ═══════════════════════════
+WIZARD_TTL = 15 * 60
+DRAFTS: dict[int, dict] = {}         # user_id ← {"step": content/confirm, kind, pin, chat_id, message_id, expires}
+KIND_BUTTONS = (
+    ("📩 للمشتركين بالخاص", PRIVATE, 0),
+    ("👥 للقروبات والقنوات", GROUPS, 0),
+    ("📌 للقروبات والقنوات بالتثبيت", GROUPS, 1),
+    ("🌍 للكل (القروبات والقنوات + المشتركين)", ALL, 0),
+    ("🌍📌 للكل بالتثبيت", ALL, 1),
+)
+KINDS_TEXT = "📣 <b>الإذاعة</b>\nاختر لمين تبي ترسل الإذاعة:"
+NOT_ALLOWED = "⛔ الإذاعة للمطورين ومالك البوت بس."
+
+
+def _btn(text: str, data: str, style: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=data, style=style)
+
+
+def kinds_markup(user_id: int) -> InlineKeyboardMarkup:
+    rows = [[_btn(label, f"bc:{user_id}:k:{kind}:{pin}", "primary")] for label, kind, pin in KIND_BUTTONS]
+    rows.append([_btn("❌ إلغاء", f"bc:{user_id}:x", "danger")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _label(draft: dict) -> str:
+    return KIND_LABELS[draft["kind"]] + (" (مع التثبيت)" if draft["pin"] else "")
+
+
+def _draft(user_id: int, step: str) -> dict | None:
+    draft = DRAFTS.get(user_id)
+    if not draft or draft["step"] != step:
+        return None
+    if draft["expires"] < time.monotonic():
+        DRAFTS.pop(user_id, None)
+        return None
+    return draft
+
+
+class DraftContent(BaseFilter):
+    """رسالته الجاية بالخاص (بعد ما اختار نوع الإذاعة) = محتوى الإذاعة."""
+
+    async def __call__(self, message: Message) -> bool:
+        if message.chat.type != "private" or not message.from_user or not _draft(message.from_user.id, "content"):
+            return False
+        text = (message.text or "").strip()
+        return not (text and (parse(text) is not None or _STOP.match(text)))
+
+
+@router.message(DraftContent())
+async def draft_content(message: Message):
+    draft = DRAFTS[message.from_user.id]
+    if not await can_broadcast(message.from_user):
+        DRAFTS.pop(message.from_user.id, None)
+        return
+    draft.update(step="confirm", chat_id=message.chat.id, message_id=message.message_id,
+                 expires=time.monotonic() + WIZARD_TTL)
+    count = len(await targets_for(message.bot, draft["kind"]))
+    uid = message.from_user.id
+    await message.reply(
+        f"👆 هذي رسالة الإذاعة.\n• لـ: {_label(draft)}\n• توصل لـ: <b>{count}</b>\n\nأكيد ترسلها؟",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [_btn("✅ تأكيد الإرسال", f"bc:{uid}:ok", "success")],
+            [_btn("✏️ غيّر الرسالة", f"bc:{uid}:e", "primary"), _btn("❌ إلغاء", f"bc:{uid}:x", "danger")],
+        ]),
+    )
+
+
+async def _edit(query: CallbackQuery, text: str, markup=None) -> None:
+    try:
+        await query.message.edit_text(text, reply_markup=markup)
+    except TelegramAPIError:
+        pass
+
+
+@router.callback_query(F.data.startswith("bc:"))
+async def wizard_callback(query: CallbackQuery):
+    parts = (query.data or "").split(":")
+    user = query.from_user
+    if len(parts) < 3 or not parts[1].isdigit() or not user or int(parts[1]) != user.id:
+        await query.answer("هذي الأزرار تخص اللي فتحها.", show_alert=True)
+        return
+    if not await can_broadcast(user):
+        await query.answer(NOT_ALLOWED, show_alert=True)
+        return
+    action = parts[2]
+    message = query.message
+    private = bool(message) and message.chat.type == "private"
+    if action == "start":                                   # زر «📣 ابدأ إذاعة» من قسم أوامر Dev
+        DRAFTS.pop(user.id, None)
+        if private:
+            await _edit(query, KINDS_TEXT, kinds_markup(user.id))
+            await query.answer()
+            return
+        try:
+            await query.bot.send_message(user.id, KINDS_TEXT, reply_markup=kinds_markup(user.id))
+        except TelegramAPIError:
+            await query.answer("افتح خاص البوت واضغط Start، بعدها أرسل «اذاعة» هناك.", show_alert=True)
+            return
+        await query.answer("📩 أرسلت لك أزرار الإذاعة بالخاص", show_alert=True)
+        return
+    if not message:
+        await query.answer("⌛ الرسالة قديمة.", show_alert=True)
+        return
+    if action == "k" and len(parts) >= 5 and parts[3] in KIND_LABELS:
+        kind, pin = parts[3], parts[4] == "1" and parts[3] != PRIVATE
+        DRAFTS[user.id] = {"step": "content", "kind": kind, "pin": pin, "expires": time.monotonic() + WIZARD_TTL}
+        await _edit(query, f"✍️ أرسل الحين الرسالة اللي تبي تذيعها لـ {_label(DRAFTS[user.id])}\n"
+                           "(نص، صورة، فيديو، صوت، ملف… مثل ما هي)",
+                    InlineKeyboardMarkup(inline_keyboard=[[_btn("❌ إلغاء", f"bc:{user.id}:x", "danger")]]))
+        await query.answer()
+        return
+    if action == "e":
+        draft = _draft(user.id, "confirm")
+        if not draft:
+            await query.answer("⌛ انتهت الإذاعة، أرسل «اذاعة» من جديد.", show_alert=True)
+            return
+        draft.update(step="content", expires=time.monotonic() + WIZARD_TTL)
+        await _edit(query, f"✍️ أرسل الرسالة الجديدة لـ {_label(draft)}",
+                    InlineKeyboardMarkup(inline_keyboard=[[_btn("❌ إلغاء", f"bc:{user.id}:x", "danger")]]))
+        await query.answer()
+        return
+    if action == "x":
+        DRAFTS.pop(user.id, None)
+        await _edit(query, "❌ انلغت الإذاعة.")
+        await query.answer("انلغت")
+        return
+    if action == "ok":
+        draft = _draft(user.id, "confirm")
+        if not draft:
+            await query.answer("⌛ انتهت الإذاعة أو انرسلت، أرسل «اذاعة» من جديد.", show_alert=True)
+            return
+        DRAFTS.pop(user.id, None)
+        command_key = f"wiz:{draft['chat_id']}:{draft['message_id']}"
+        if await one("SELECT 1 FROM broadcast_jobs WHERE command_key=?", (command_key,)):
+            await query.answer("انرسلت من قبل ✅")
+            return
+        await _edit(query, f"📣 <b>بدأت الإذاعة</b> لـ {_label(draft)}…")
+        await query.answer("📣 بدأت الإذاعة")
+        job_id = await start_job(query.bot, kind=draft["kind"], pin=draft["pin"], from_chat_id=draft["chat_id"],
+                                 message_id=draft["message_id"], status_chat_id=message.chat.id,
+                                 status_message_id=message.message_id, started_by=user.id, command_key=command_key)
+        log.info("📣 إذاعة %s بدأت بالأزرار (%s، تثبيت=%s)", job_id, draft["kind"], draft["pin"])
+        return
+    await query.answer()

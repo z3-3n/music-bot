@@ -84,12 +84,12 @@ class ChatBlockTests(Base):
         adder = self.member()
         for _ in range(2):
             self.calls.clear()
-            with patch.object(DB_, "developer_link", return_value='<a href="https://t.me/devx">@devx</a>'):
+            with patch.object(DB_, "owner_link", return_value='<a href="https://t.me/devx">Dev Name</a>'):
                 await self.dp.feed_update(self.bot, self.added(-1009998887, adder))
             sends = [c for c in self.calls if isinstance(c, M.SendMessage)]
             self.assertEqual({c.chat_id for c in sends}, {-1009998887, adder.id})     # بالقروب وبخاص اللي أضافها
             self.assertTrue(sends[0].text.startswith("اسفة🌹 تم منعي من الانضمام لهذه المجموعة او القناة"))
-            self.assertIn("@devx", sends[0].text)
+            self.assertIn('<a href="https://t.me/devx">Dev Name</a>', sends[0].text)
             self.assertIn("راسل المطور لحل المشكلة", sends[0].text)
             self.assertTrue([c for c in self.calls if isinstance(c, M.LeaveChat)])
         self.calls.clear()
@@ -115,7 +115,7 @@ class IgnoredUserTests(Base):
         await self.reply_say(owner, "منع من البوت", bad)
         self.assertTrue(any("تم منع" in t for t in self.replies()), self.replies())
         self.calls.clear()
-        with patch.object(DB_, "developer_link", return_value="@devx"):
+        with patch.object(DB_, "owner_link", return_value="Dev"):
             await self.say(bad, "ايدي")
             await self.say(bad, "ايدي")
         texts = self.replies()

@@ -84,26 +84,31 @@ def reset_cache() -> None:
     _LEAVING.clear()
 
 
-async def developer_link(bot) -> str:
-    """رابط المطور الأساسي باليوزر (اللي حدده «تغير يوزر المطور»، أو حساب مالك البوت)."""
-    username = ""
+async def owner_link(bot, owner_id: int | None = None) -> str:
+    """اسم مطور البوت الأساسي (اللي منع) برابط يفتح ملفه الشخصي — مو «تغير يوزر المطور»."""
+    owner_id = owner_id if owner_id in OWNER_IDS else (min(OWNER_IDS) if OWNER_IDS else 0)
+    name, username = "", ""
     try:
-        from zina.developer_profile import shown_developer
-
-        shown = await shown_developer()
-        username = shown[1] if shown else ""
-        if not username and OWNER_IDS:
-            username = getattr(await bot.get_chat(min(OWNER_IDS)), "username", None) or ""
+        chat = await bot.get_chat(owner_id)
+        name = getattr(chat, "full_name", None) or getattr(chat, "first_name", None) or ""
+        username = getattr(chat, "username", None) or ""
     except Exception:  # noqa: BLE001
-        logger.debug("developer username unavailable", exc_info=True)
-    if username:
-        return f'<a href="https://t.me/{username}">@{html.escape(username)}</a>'
-    owner = min(OWNER_IDS) if OWNER_IDS else 0
-    return f'<a href="tg://user?id={owner}">المطور</a>'
+        logger.debug("owner profile unavailable", exc_info=True)
+    url = f"https://t.me/{username}" if username else f"tg://user?id={owner_id}"
+    return f'<a href="{url}">{html.escape(name or (("@" + username) if username else "المطور"))}</a>'
 
 
-async def apology_text(bot) -> str:
-    return (f"اسفة🌹 تم منعي من الانضمام لهذه المجموعة او القناة من قبل المطور الاساسي {await developer_link(bot)}\n"
+async def _blocked_by(table: str, key: str, value: int) -> int | None:
+    try:
+        row = await one(f"SELECT by_user FROM {table} WHERE {key}=?", (value,))
+    except Exception:  # noqa: BLE001
+        return None
+    return int(row[0]) if row and row[0] else None
+
+
+async def apology_text(bot, chat_id: int = 0) -> str:
+    owner = await owner_link(bot, await _blocked_by("zeena_blocked_chats", "chat_id", chat_id))
+    return (f"اسفة🌹 تم منعي من الانضمام لهذه المجموعة او القناة من قبل المطور الاساسي {owner}\n"
             "راسل المطور لحل المشكلة")
 
 
@@ -111,8 +116,9 @@ async def ignored_text(bot, user) -> str:
     from zina.member_names import member_link
 
     name = member_link(user.id, getattr(user, "full_name", None) or getattr(user, "first_name", None))
-    return (f"🚫 {name} تم منعك من استخدام زينا (الأوامر والميوزك ونايا) من قبل المطور الاساسي "
-            f"{await developer_link(bot)}\nراسل المطور لحل المشكلة")
+    owner = await owner_link(bot, await _blocked_by("zeena_ignored_users", "user_id", user.id))
+    return (f"🚫 {name} تم منعك من استخدام زينا (الأوامر والميوزك ونايا) من قبل المطور الاساسي {owner}\n"
+            "راسل المطور لحل المشكلة")
 
 
 async def leave_blocked_chat(bot, chat_id: int, adder=None) -> None:
@@ -121,7 +127,7 @@ async def leave_blocked_chat(bot, chat_id: int, adder=None) -> None:
         return
     _LEAVING.add(chat_id)
     try:
-        text = await apology_text(bot)
+        text = await apology_text(bot, chat_id)
         try:
             await bot.send_message(chat_id, text)
         except TelegramAPIError:

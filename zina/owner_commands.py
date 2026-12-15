@@ -116,6 +116,14 @@ async def featured_picker_command(message: Message):
     await command_menu.open_picker(message)
 
 
+REMOVER_COMMANDS = {f"{dot}{verb} ميزات زينا" for dot in ("", ".") for verb in ("ازالة", "إزالة", "حذف", "مسح", "شيل")}
+
+
+@router.message(F.text.in_(REMOVER_COMMANDS))
+async def featured_remover_command(message: Message):
+    await command_menu.open_remover(message)
+
+
 async def _open_settings_panel(query: CallbackQuery, parts):
     if not parts[1].isdigit() or not query.from_user or int(parts[1]) != query.from_user.id:
         await query.answer("هذه الأزرار تخص صاحب الأمر الذي فتح القائمة.", show_alert=True)

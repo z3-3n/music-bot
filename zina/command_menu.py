@@ -262,24 +262,31 @@ NODES: dict[str, Node] = {
 <code>المحظورين عام</code> / <code>المكتومين عام</code> — القوائم.""",
                      pickable=False),
     "d_bcast": Node("📣 إذاعة المطورين", """📣 <b>إذاعة المطورين</b> — للمطور والمطور الثانوي ومالك البوت
-رد على الرسالة اللي تبي تذيعها (نص، صورة، فيديو، صوت…) أو اكتب الكلام بعد الأمر:
+<b>بالأزرار:</b> اضغط «📣 ابدأ إذاعة» تحت (أو أرسل <code>اذاعة</code> بخاص البوت) ← تختار لمين ← ترسل الرسالة ← تأكد ← تنرسل.
+<b>أو بالأوامر:</b> رد على الرسالة اللي تبي تذيعها (نص، صورة، فيديو، صوت…) أو اكتب الكلام بعد الأمر:
 <code>اذاعة خاص</code> — لكل مشتركين البوت بخاصهم.
 <code>اذاعة قروبات</code> — لكل القروبات والقنوات، و<code>اذاعة قروبات بالتثبيت</code> مع التثبيت.
 <code>اذاعة عام</code> — للكل (القروبات والقنوات + المشتركين)، و<code>اذاعة عام بالتثبيت</code>.
 <code>ايقاف الاذاعة</code> — يوقف إذاعتك (ومالك البوت يوقف أي إذاعة).
-لو البوت انعاد تشغيله الإذاعة تكمل من حيث وقفت.""", pickable=False),
+لو البوت انعاد تشغيله الإذاعة تكمل من حيث وقفت.""", pickable=False, action=("📣 ابدأ إذاعة", "bc:start")),
     "d_owner": Node("👑 أوامر مطور البوت", """👑 <b>أوامر مطور البوت الأساسي</b>
 <code>تحديث البوت</code> — يسحب آخر تحديث ويرجع يكمل من حيث وقف. <code>اعادة تشغيل البوت</code>.
 <code>ضع قروب المطور</code> أو <code>ضع قناة المطور</code> — قروب أو قناة يوصلها «نادي المطور» و«صيح» لك، إضافة زينا وحظرها والمشتركين الجدد (يوزر/آيدي/منشور محوّل)، و<code>حذف قروب المطور</code> / <code>حذف قناة المطور</code> (الاسم القديم: <code>ضع اشعارات المطورين</code>).
 <code>تغير يوزر المطور</code> — يغيّر اللي يطلع بأمر «المطور».
-<code>اختيار ميزات زينا</code> — تختار أي أوامر تطلع بزر «ميزات بوت زينا».
+<code>اختيار ميزات زينا</code> — تختار أي أوامر تطلع بزر «ميزات بوت زينا»، و<code>ازالة ميزات زينا</code> — تشيل أي ميزة منه (حتى الأساسية).
 ⛔ <code>منع زينا</code> + رابط القروب/القناة (أو يوزرها أو آيديها، أو الأمر لحاله داخل القروب) — كل ما أحد يضيفها تعتذر وتغادر، و<code>الغاء منع زينا</code> + الرابط، و<code>القروبات الممنوعة</code>.
 🚫 <code>منع من البوت</code> بالرد أو اليوزر أو الآيدي — زينا ما تنفذ له أي شي بأي قروب (أوامر، ميوزك، نايا، أزرار) بدون كتم ولا حظر، و<code>الغاء منع من البوت</code>، و<code>الممنوعين من البوت</code>.""", pickable=False),
 
     # ═══════════════════════════ ✨ ميزات بوت زينا ═══════════════════════════
     "feat": Node("✨ ميزات بوت زينا ✨", "✨ <b>ميزات بوت زينا</b>\nإضافات ما تلقاها بأي بوت ثاني:",
-                 ("f_contests", "naya", "f_music_panel", "f_favs", "f_top", "f_ai", "g_question", "wh", "f_log"),
+                 ("f_contests", "naya", "f_music_panel", "f_favs", "f_top", "f_ai", "g_question", "wh", "f_log",
+                  "f_likes"),
                  style=GREEN, pickable=False),
+    "f_likes": Node("🖤 إهداء الإعجابات", """🖤 <b>إهداء الإعجابات</b>
+الإعجابات صار لها قيمة: كل واحد يقدر يهدي من إعجاباته لأي أحد.
+<code>اهداء 100 اعجاب</code> بالرد على الشخص — تنخصم منك وتنضاف له.
+<code>اعجاباتي</code> — تشوف كم إعجاب عندك، و<code>توب الاعجابات</code> لأكثر الناس إعجابات.
+والمطور يهدي اللي يضيفون زينا وينشرونها 🎁"""),
     "f_log": Node("📡 قروب السجل", """📡 <b>قروب السجل</b> — لمالك القروب والأساسي وفوق
 اكتب داخل قروبك <code>ضع قروب السجل</code> وبعده يوزر القروب أو القناة (أو الأمر لحاله وحوّل رسالة منه)، وزينا لازم تكون مشرفة فيه.
 يوصله كل اللي يصير بقروبك:
@@ -415,6 +422,23 @@ async def _featured_table() -> None:
                   "added_at DATETIME DEFAULT CURRENT_TIMESTAMP)")
 
 
+async def hidden_builtin() -> set[str]:
+    """ميزات زينا الأساسية اللي شالها المطور بـ«ازالة ميزات زينا»."""
+    try:
+        await execute("CREATE TABLE IF NOT EXISTS zeena_featured_hidden(node TEXT PRIMARY KEY)")
+        rows = await all_rows("SELECT node FROM zeena_featured_hidden")
+    except Exception:  # noqa: BLE001
+        return set()
+    return {row[0] for row in rows}
+
+
+async def current_features() -> list[str]:
+    """اللي يطلع بزر «ميزات بوت زينا» الحين: الأساسية (إلا المشالة) + اللي اختارها المطور."""
+    builtin = NODES["feat"].children
+    hidden = await hidden_builtin()
+    return [key for key in builtin if key not in hidden] + [key for key in await featured_nodes() if key not in builtin]
+
+
 async def featured_nodes() -> list[str]:
     try:
         await _featured_table()
@@ -521,7 +545,7 @@ async def node_view(key: str, owner_id: int, page: int, chat_id: int | None,
     page = max(0, min(page, len(pages) - 1))
     body = pages[page]
     if key == "feat":
-        children = list(node.children) + [k for k in await featured_nodes() if k not in node.children]
+        children = await current_features()
     else:
         children = list(node.children)
     for index in range(0, len(children), 2):
@@ -590,8 +614,8 @@ PICK_PAGE = 8
 
 
 async def picker_view(owner_id: int, page: int) -> tuple[str, InlineKeyboardMarkup]:
-    keys = pickable_nodes()
-    chosen = set(await featured_nodes())
+    keys = pickable_nodes() + list(NODES["feat"].children)     # الأساسية آخر شي (تقدر تشيلها وترجعها)
+    chosen = set(await current_features())
     pages = max(1, (len(keys) + PICK_PAGE - 1) // PICK_PAGE)
     page = max(0, min(page, pages - 1))
     rows = []
@@ -613,12 +637,60 @@ async def picker_view(owner_id: int, page: int) -> tuple[str, InlineKeyboardMark
 
 
 async def toggle_featured(key: str) -> bool:
+    if key in NODES["feat"].children:                          # ميزة أساسية: نخفيها أو نرجعها
+        await hidden_builtin()
+        if await one("SELECT 1 FROM zeena_featured_hidden WHERE node=?", (key,)):
+            await execute("DELETE FROM zeena_featured_hidden WHERE node=?", (key,))
+            return True
+        await execute("INSERT INTO zeena_featured_hidden(node) VALUES(?)", (key,))
+        return False
     await _featured_table()
     if await one("SELECT 1 FROM zeena_featured WHERE node=?", (key,)):
         await execute("DELETE FROM zeena_featured WHERE node=?", (key,))
         return False
     await execute("INSERT INTO zeena_featured(node) VALUES(?)", (key,))
     return True
+
+
+async def remove_feature(key: str) -> bool:
+    """يشيل الميزة من «ميزات زينا» (أساسية أو مختارة). False لو مو موجودة أصلاً."""
+    if key not in await current_features():
+        return False
+    if key in NODES["feat"].children:
+        await execute("INSERT OR IGNORE INTO zeena_featured_hidden(node) VALUES(?)", (key,))
+    else:
+        await execute("DELETE FROM zeena_featured WHERE node=?", (key,))
+    return True
+
+
+async def remover_view(owner_id: int, page: int) -> tuple[str, InlineKeyboardMarkup]:
+    keys = await current_features()
+    pages = max(1, (len(keys) + PICK_PAGE - 1) // PICK_PAGE)
+    page = max(0, min(page, pages - 1))
+    rows = [[button(f"❌ {NODES[key].label}", _cb(owner_id, f"rm:{key}:{page}"), RED)]
+            for key in keys[page * PICK_PAGE:(page + 1) * PICK_PAGE]]
+    nav = []
+    if page > 0:
+        nav.append(button("⬅️ السابق", _cb(owner_id, f"rk:{page - 1}"), BLUE))
+    if pages > 1:
+        nav.append(button(f"{page + 1}/{pages}", _cb(owner_id, "noop")))
+    if page < pages - 1:
+        nav.append(button("التالي ➡️", _cb(owner_id, f"rk:{page + 1}"), BLUE))
+    if nav:
+        rows.append(nav)
+    rows.append([button("✨ معاينة ميزات زينا", _cb(owner_id, "n:feat"), GREEN)])
+    text = ("🗑 <b>ازالة ميزات زينا</b>\n"
+            + (f"اضغط ❌ على الميزة اللي تبي تشيلها من زر «ميزات بوت زينا». الموجود: {len(keys)}\n"
+               "<i>ترجعها بأمر «اختيار ميزات زينا».</i>" if keys else "ما فيه ميزات بزر «ميزات بوت زينا» الحين."))
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def open_remover(message: Message) -> None:
+    if not message.from_user or message.from_user.id not in OWNER_IDS:
+        await message.reply("⛔ «ازالة ميزات زينا» لمطور البوت الأساسي بس.")
+        return
+    text, markup = await remover_view(message.from_user.id, 0)
+    await message.answer(text, reply_markup=markup)
 
 
 async def open_picker(message: Message) -> None:
@@ -652,6 +724,22 @@ async def handle_callback(query: CallbackQuery) -> None:
         await query.answer("هذي معاينة بس 👀")
     elif action == "report":
         await query.answer("المطور ما حط يوزر لحسابه بعد — جرّب أمر «المطور» ومنه تفتح خاصه.", show_alert=True)
+    elif action in {"rk", "rm"}:
+        if user_id not in OWNER_IDS:
+            await query.answer("لمطور البوت الأساسي بس.", show_alert=True)
+            return
+        note = None
+        if action == "rm" and len(parts) >= 4 and parts[3] in NODES:
+            note = "🗑 انشالت من ميزات زينا" if await remove_feature(parts[3]) else "انشالت من قبل"
+            page = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
+        else:
+            page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+        text, markup = await remover_view(user_id, page)
+        try:
+            await query.message.edit_text(text, reply_markup=markup)
+        except TelegramAPIError:
+            pass
+        await query.answer(note or "")
     elif action in {"pk", "pt"}:
         if user_id not in OWNER_IDS:
             await query.answer("لمطور البوت الأساسي بس.", show_alert=True)
