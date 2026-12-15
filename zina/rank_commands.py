@@ -18,7 +18,7 @@ from zina.group_controls import is_feature_enabled
 from zina.member_names import member_label, member_link
 from zina.member_targets import resolve_member_target
 from zina.reply_templates import render_reply_template
-from zina.roles import ROLE_POWER, get_role, power
+from zina.roles import ALL_ROLE_ROWS, ROLE_POWER, get_role, power
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -111,7 +111,7 @@ async def role_list(m: Message):
     names = ROLE_ALIASES[command_name]
     placeholders = ",".join("?" for _ in names)
     rows = await all_rows(
-        f"SELECT r.user_id,r.role,d.username,d.display_name FROM roles AS r "
+        f"SELECT r.user_id,r.role,d.username,d.display_name FROM {ALL_ROLE_ROWS} AS r "
         "LEFT JOIN user_group_directory AS d ON d.chat_id=r.chat_id AND d.user_id=r.user_id "
         f"WHERE r.chat_id=? AND r.role IN ({placeholders}) ORDER BY r.user_id",
         (m.chat.id, *names),

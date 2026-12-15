@@ -43,6 +43,11 @@ from zina.member_targets import resolve_member_target, strip_target_reference
 from zina.protection import apply_protection_punishment, protection_is_enabled
 from zina.reply_templates import render_reply_template
 from zina.roles import (
+    ALL_ROLE_ROWS,
+    add_member_role,
+    member_roles,
+    remove_member_role,
+    remove_role_everywhere,
     BASIC_POWER,
     GROUP_DEVELOPER_ROLES,
     clear_developer_cache,
@@ -258,6 +263,17 @@ def contains_link(text: str, entities=None) -> bool:
         if entity_type in ("url", "text_link"):
             return True
     return False
+
+async def _remember_ban(chat_id, target, actor_id):
+    """يسجل المحظور بقائمة «المحظورين» (الحظر الفعلي عند تيليجرام نفسه)."""
+    name = " ".join(filter(None, [getattr(target, "first_name", None), getattr(target, "last_name", None)]))
+    await execute(
+        "INSERT INTO group_bans(chat_id,user_id,name,username,actor) VALUES(?,?,?,?,?) "
+        "ON CONFLICT(chat_id,user_id) DO UPDATE SET name=excluded.name,username=excluded.username,"
+        "actor=excluded.actor,created_at=CURRENT_TIMESTAMP",
+        (chat_id, target.id, name or None, getattr(target, "username", None), actor_id),
+    )
+
 
 async def target_reply(m):
     return await resolve_member_target(m)
@@ -1254,7 +1270,7 @@ async def settings_callback(q: CallbackQuery):
         return
     if action == "roles_list":
         rows = await all_rows(
-            "SELECT user_id,role FROM roles WHERE chat_id=?",
+            f"SELECT user_id,role FROM {ALL_ROLE_ROWS} WHERE chat_id=?",
             (chat_id,),
         )
         rows.sort(key=lambda item: ROLE_POWER.get(item[1], 0), reverse=True)
@@ -1652,7 +1668,7 @@ async def tag_specific_role(m: Message):
         except TelegramAPIError:
             pass
         rows = await all_rows(
-            "SELECT user_id FROM roles WHERE chat_id=? AND role IN ('ادمن','مدير','منشئ','مالك','مالك اساسي','اساسي','أساسي','مالك المجموعة')",
+            f"SELECT DISTINCT user_id FROM {ALL_ROLE_ROWS} WHERE chat_id=? AND role IN ('ادمن','مدير','منشئ','مالك','مالك اساسي','اساسي','أساسي','مالك المجموعة')",
             (m.chat.id,),
         )
     elif label == "مستثنين":
@@ -1662,7 +1678,7 @@ async def tag_specific_role(m: Message):
         roles = role_map.get(label, [])
         placeholders = ",".join("?" for _ in roles)
         rows = await all_rows(
-            f"SELECT user_id FROM roles WHERE chat_id=? AND role IN ({placeholders})",
+            f"SELECT DISTINCT user_id FROM {ALL_ROLE_ROWS} WHERE chat_id=? AND role IN ({placeholders})",
             (m.chat.id, *roles),
         ) if roles else []
         ids = []
@@ -2060,8 +2076,7 @@ async def text_handler(m: Message):
         target = await target_reply(m)
         if not target:
             await m.reply(
-                "رد على رسالة العضو أو اكتب @username معروفاً للبوت أو الآيدي الرقمي بعد الأمر. "
-                "يجب أن يكون البوت قد شاهد العضو كي يحل @username؛ ويمكن إدخال الآيدي مباشرة."
+                "ما لقيت صاحب اليوزر ذا 🤷‍♀️ تأكد إن اليوزر صحيح، أو رد على رسالة العضو، أو اكتب آيديه بعد الأمر."
             )
             return
         raising = text.startswith(".رفع ")
@@ -2083,13 +2098,16 @@ async def text_handler(m: Message):
             await m.reply("الرتبة غير معروفة. الرتب المتاحة: " + "، ".join(r for r in ROLE_NAMES if r != "مالك المجموعة"))
             return
         actor_power = await power(m.bot, chat_id, uid)
-        target_power = await power(m.bot, chat_id, target.id)
         actor_is_creator = await is_group_creator(m.bot, chat_id, uid)
         bot_owner = uid in OWNER_IDS          # مالك البوت: يرفع/ينزّل أي أحد بأي رتبة — حتى نفسه
         if role_name == "اساسي" and bot_owner:
             actor_is_creator = True        # مالك البوت يرفع/ينزّل «اساسي» بأي قروب (مثل مالك القروب)
-        target_role = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, target.id))
-        target_is_basic = bool(target_role and target_role[0] in ("اساسي", "أساسي"))
+        target_roles = await member_roles(chat_id, target.id)
+        target_is_basic = any(name in ("اساسي", "أساسي") for name in target_roles)
+        # الرتب تتجمع (الرفع ما ينزّل أحد، والتنزيل يشيل رتبة وحدة بس) ← المهم إن الرتبة نفسها أقل من رتبتك.
+        # مثال: الأساسي يقدر يرفع المطور «مالك اساسي» (تنضاف له وتبقى رتبته الأعلى).
+        # التنزيل: لازم رتبتك أعلى من العضو نفسه (ما أحد ينزّل اللي فوقه)
+        target_power = 0 if raising else await power(m.bot, chat_id, target.id)
         if not bot_owner and not can_change_group_role(
             actor_power, target_power, role_name,
             actor_is_group_creator=actor_is_creator,
@@ -2101,39 +2119,64 @@ async def text_handler(m: Message):
             if not actor_is_creator:
                 await m.reply("تعيين رتبة أساسي محصور بمالك المجموعة الأصلي.")
                 return
-            count_row = await one("SELECT COUNT(*) FROM roles WHERE chat_id=? AND role IN ('اساسي','أساسي')", (chat_id,))
+            count_row = await one(f"SELECT COUNT(DISTINCT user_id) FROM {ALL_ROLE_ROWS} WHERE chat_id=? "
+                                  "AND role IN ('اساسي','أساسي')", (chat_id,))
             if raising and not bot_owner and not target_is_basic and count_row[0] >= 2:
                 await m.reply("لا يمكن تعيين رتبة أساسي لأكثر من شخصين في المجموعة.")
                 return
         if raising:
-            await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET role=excluded.role", (chat_id,target.id,role_name))
+            added, others = await add_member_role(chat_id, target.id, role_name)
             clear_developer_cache(target.id)
+            if not added:
+                await m.reply(f"العضو عنده رتبة <b>{html.escape(role_name)}</b> أصلاً.")
+                return
             await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,"رفع رتبة " + role_name,target.id))
             await notify_group_event(m.bot, m.chat, m.from_user, target, "رفع رتبة داخل زينا", f"الرتبة الجديدة: {role_name}")
-            await m.reply(f"تم تعيين رتبة <b>{html.escape(role_name)}</b> للعضو.")
+            kept = f"\nورتبته السابقة محفوظة: {html.escape('، '.join(others))}" if others else ""
+            await m.reply(f"تم تعيين رتبة <b>{html.escape(role_name)}</b> للعضو.{kept}")
         else:
-            current = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id,target.id))
+            current_roles = await member_roles(chat_id, target.id)
             if role_name in GROUP_DEVELOPER_ROLES:
-                # رتبة المطور عامة لكل القروبات ← تنزيلها من أي قروب يشيلها من الكل
-                cur = await execute("DELETE FROM roles WHERE user_id=? AND role=?", (target.id, role_name))
+                # رتبة المطور عامة لكل القروبات ← تنزيلها من أي قروب يشيلها من الكل (والرتب الثانية تبقى)
+                removed = await remove_role_everywhere(target.id, role_name)
                 clear_developer_cache(target.id)
-                if not cur.rowcount:
+                if not removed:
                     await m.reply(f"العضو ما عنده رتبة {html.escape(role_name)}.")
                     return
                 await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,"تنزيل رتبة " + role_name,target.id))
                 await notify_group_event(m.bot, m.chat, m.from_user, target, "تنزيل رتبة داخل زينا", f"الرتبة التي أزيلت: {role_name}")
                 await m.reply(f"تمت إزالة رتبة {html.escape(role_name)} عن العضو من كل القروبات.")
                 return
-            if not current:
+            if not current_roles:
                 await m.reply("هذا العضو لا يملك رتبة مخصصة من زينا.")
                 return
-            if current[0] != role_name:
-                await m.reply(f"رتبة العضو الحالية هي {html.escape(current[0])} وليست {html.escape(role_name)}.")
+            if role_name not in current_roles:
+                await m.reply(f"رتب العضو الحالية: {html.escape('، '.join(current_roles))} — وما فيها {html.escape(role_name)}.")
                 return
-            await execute("DELETE FROM roles WHERE chat_id=? AND user_id=?", (chat_id,target.id))
+            await remove_member_role(chat_id, target.id, role_name)
             await execute("INSERT INTO audit(chat_id,actor,action,target) VALUES(?,?,?,?)", (chat_id,uid,"تنزيل رتبة " + role_name,target.id))
             await notify_group_event(m.bot, m.chat, m.from_user, target, "تنزيل رتبة داخل زينا", f"الرتبة التي أزيلت: {role_name}")
-            await m.reply("تمت إزالة الرتبة المحددة عن العضو.")
+            left = [name for name in current_roles if name != role_name]
+            rest = f"\nوباقي له: {html.escape('، '.join(left))}" if left else ""
+            await m.reply(f"تمت إزالة الرتبة المحددة عن العضو.{rest}")
+        return
+
+    if text in {".المحظورين", ".قائمة المحظورين"}:
+        if not await require_moderator(m):
+            return
+        banned = await all_rows(
+            "SELECT user_id,name FROM group_bans WHERE chat_id=? ORDER BY created_at DESC LIMIT 100",
+            (chat_id,),
+        )
+        if not banned:
+            await m.reply("ما فيه أحد محظور بزينا في القروب ذا.")
+            return
+        lines = [f"🚫 <b>قائمة المحظورين</b> ({len(banned)})"]
+        lines.extend(
+            f"{index}. <a href=\"tg://user?id={banned_id}\">{html.escape(name or str(banned_id))}</a>"
+            for index, (banned_id, name) in enumerate(banned, 1)
+        )
+        await m.reply("\n".join(lines))
         return
 
     actions = {".حظر":"ban", ".فك حظر":"unban", ".طرد":"kick",
@@ -2166,8 +2209,7 @@ async def text_handler(m: Message):
                 return
             if not target:
                 await m.reply(
-                    "رد على رسالة العضو أو اكتب @username معروفاً للبوت أو الآيدي الرقمي بعد الأمر. "
-                    "يجب أن يكون البوت قد شاهد العضو كي يحل @username؛ ويمكن إدخال الآيدي مباشرة."
+                    "ما لقيت صاحب اليوزر ذا 🤷‍♀️ تأكد إن اليوزر صحيح، أو رد على رسالة العضو، أو اكتب آيديه بعد الأمر."
                 )
                 return
             target_role = await get_role(chat_id, target.id)
@@ -2183,13 +2225,16 @@ async def text_handler(m: Message):
                 return
             try:
                 if action == "ban":
+                    # يشتغل حتى لو العضو مو داخل القروب ← تيليجرام يحطه بقائمة المحظورين وما يقدر يدخل
                     await m.bot.ban_chat_member(chat_id, target.id)
                     await execute(
                         "DELETE FROM mute_permission_snapshots WHERE chat_id=? AND user_id=?",
                         (chat_id, target.id),
                     )
+                    await _remember_ban(chat_id, target, uid)
                 elif action == "unban":
                     await m.bot.unban_chat_member(chat_id, target.id, only_if_banned=True)
+                    await execute("DELETE FROM group_bans WHERE chat_id=? AND user_id=?", (chat_id, target.id))
                     # A restored member starts a fresh warning cycle.
                     await execute("DELETE FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id))
                     await execute(
@@ -2237,6 +2282,7 @@ async def text_handler(m: Message):
                     )
                     if count >= 3 and not target_role:
                         await m.bot.ban_chat_member(chat_id, target.id)
+                        await _remember_ban(chat_id, target, uid)
                         # Clear only after Telegram confirms the automatic ban.
                         # If the API call fails, retain the count so the next
                         # warning attempt can retry the ban instead of losing it.
@@ -2254,7 +2300,12 @@ async def text_handler(m: Message):
                 if action != "warn":
                     await m.reply("تم تنفيذ الأمر بنجاح.")
             except TelegramAPIError as e:
-                await m.reply("تعذر تنفيذ الأمر. تأكد أن زينا مشرف ولديه الصلاحية المطلوبة.")
+                error_text = str(e).upper()
+                if action in {"mute", "unmute"} and ("PARTICIPANT" in error_text or "USER NOT FOUND" in error_text
+                                                     or "MEMBER NOT FOUND" in error_text):
+                    await m.reply("العضو مو داخل القروب، والكتم يحتاجه يكون داخل. تقدر تحظره (حظر) وينضاف لقائمة المحظورين.")
+                else:
+                    await m.reply("تعذر تنفيذ الأمر. تأكد أن زينا مشرف ولديه الصلاحية المطلوبة.")
                 logger.warning("Telegram moderation error: %s", e)
             return
 

@@ -70,32 +70,10 @@ async def _from_directory(username: str = "", user_id: int = 0) -> User | None:
 
 async def _from_accounts(username: str) -> User | None:
     """اليوزر ما مر على البوت: نسأل حساب المساعد أو حساب نايا (يقدرون يفتحون أي يوزر عام)."""
-    clients = []
-    try:
-        from zina.music import engine
+    from zina.member_targets import resolve_username_anywhere
 
-        if engine.ASSISTANT is not None and engine.ENABLED:
-            clients.append(engine.ASSISTANT)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from zina.social import service
-
-        if service.CLIENT is not None and service.READY:
-            clients.append(service.CLIENT)
-    except Exception:  # noqa: BLE001
-        pass
-    for client in clients:
-        try:
-            found = await client.get_users(username)
-        except Exception as exc:  # noqa: BLE001
-            log.info("ما قدرت أفتح يوزر %s: %s", username, exc)
-            continue
-        if found and not getattr(found, "is_bot", False):
-            name = " ".join(part for part in (found.first_name, getattr(found, "last_name", None)) if part)
-            return User(id=int(found.id), is_bot=False, first_name=name or "المطور",
-                        username=getattr(found, "username", None) or username)
-    return None
+    found = await resolve_username_anywhere(username)
+    return None if found is None or found.is_bot else found
 
 
 async def resolve(message: Message, text: str) -> User | None:

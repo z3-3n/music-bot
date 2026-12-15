@@ -14,7 +14,7 @@ from aiogram.types import (
 )
 
 from zina.db import all_rows, execute, one
-from zina.roles import ROLE_POWER, power
+from zina.roles import ALL_ROLE_ROWS, ROLE_POWER, power, remove_member_role
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -1092,6 +1092,7 @@ CLEARABLE_LISTS = {
     "الصوتيات": ("audios", None, None),
     "المتفاعلين": ("stats", None, None),
     "عدد المسح": ("feature_settings", "feature", "purge_default_count"),
+    "المحظورين": ("group_bans", None, None),
 }
 
 
@@ -1105,10 +1106,35 @@ async def clear_named_list(message: Message):
         await message.reply(
             "هذه القائمة غير قابلة للمسح بهذا الأمر، أو أن بياناتها غير محفوظة في قاعدة زينا. "
             "استخدم اسماً من القوائم المدعومة: المالكون الأساسيون، المالكون، المدراء، الأدمنية، "
-            "المميزون، الأساسيون، المستثنون، المنشئون، المطورون، المطورون الثانويون، الردود، ردود الماركداون، الردود المميزة، الأوامر المضافة، الصوتيات، المتفاعلون."
+            "المميزون، الأساسيون، المستثنون، المحظورين، المنشئون، المطورون، المطورون الثانويون، الردود، ردود الماركداون، الردود المميزة، الأوامر المضافة، الصوتيات، المتفاعلون."
         )
         return
     table, column, value = spec
+    if table == "group_bans":
+        # فك الحظر عند تيليجرام نفسه، مو بس مسح السجل
+        banned = await all_rows("SELECT user_id FROM group_bans WHERE chat_id=?", (message.chat.id,))
+        freed = 0
+        for (banned_id,) in banned:
+            try:
+                await message.bot.unban_chat_member(message.chat.id, banned_id, only_if_banned=True)
+                freed += 1
+            except TelegramAPIError as error:
+                logger.warning("Could not unban %s: %s", banned_id, error)
+        await execute("DELETE FROM group_bans WHERE chat_id=?", (message.chat.id,))
+        await message.reply(f"✅ تم مسح قائمة المحظورين وفك الحظر عن {freed} عضو.")
+        return
+    if table == "roles":
+        # العضو ممكن عنده أكثر من رتبة ← نشيل الرتبة ذي بس، والباقي يبقى له
+        holders = await all_rows(
+            f"SELECT DISTINCT user_id FROM {ALL_ROLE_ROWS} WHERE chat_id=? AND role=?",
+            (message.chat.id, value),
+        )
+        for (holder_id,) in holders:
+            await remove_member_role(message.chat.id, holder_id, value)
+        await message.reply(
+            f"🧹 تم مسح قائمة {html.escape(name)} لهذه المجموعة. السجلات المحذوفة: {len(holders)}."
+        )
+        return
     if column:
         cur = await execute(
             f"DELETE FROM {table} WHERE chat_id=? AND {column}=?",

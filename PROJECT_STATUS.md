@@ -1210,3 +1210,11 @@
 - يلقى اليوزر من الناس اللي مروا على البوت، وإلا عن طريق حساب المساعد/نايا (أي يوزر عام).
 - للعرض بس: صلاحيات المطور الحقيقية (OWNER_IDS) ما تتغير. جدول جديد صغير `bot_developer_profile` (صف واحد).
 - غيره (حتى مالك القروب) يطلع له «⛔ … لمطور البوت الأساسي بس».
+
+## Round 26 — moderation by username, banned list, multiple ranks
+- **Unseen usernames:** `حظر/طرد/كتم/تقييد/رفع… @يوزر` now resolve even if Zeena never saw the user. Lookup order: this group → any group → bot subscribers → the assistant/Naya user account (`get_users`, cached 6h, misses 10min) — `member_targets.resolve_username_anywhere`. Private chats still never resolve. Permission is checked before the lookup, so members get the permission message.
+- **Banned list:** `حظر` works on non-members (Telegram ban, so they can't join) and is recorded in `group_bans`. `المحظورين` (ادمن+) lists them as name links; `فك حظر` removes the entry; `مسح المحظورين` (اساسي+, same as the other `مسح <list>`) unbans everyone. The 3-warning auto-ban is recorded too.
+- **Multiple ranks:** new `extra_roles` table. `roles` keeps the highest rank (drives power); other ranks are kept. Raising adds a rank and keeps the old ones; lowering removes only that rank, and the best saved rank becomes main. Rank lists, tags and `مسح <rank list>` include saved ranks.
+- **Rank rule fix:** raising only requires the given rank to be below yours (the target's current power is no longer compared), so e.g. an اساسي can raise someone مالك اساسي even if that person is a Telegram admin or already higher. Lowering still requires outranking the target.
+- `رتب التسلية` was checked: it exists (a list of 28 entertainment sections); unchanged.
+- Tests: `tests/test_targets_and_multi_ranks.py` (11). Suite 1096 OK.

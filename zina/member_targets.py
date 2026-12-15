@@ -1,5 +1,12 @@
-"""Resolve group members by reply, text mention, or previously observed ID/username."""
+"""Resolve group members by reply, text mention, or previously observed ID/username.
+
+لو اليوزر ما مر على البوت: ندوره بكل القروبات والمشتركين، وإلا نسأل حساب المساعد/نايا
+(يقدرون يفتحون أي يوزر عام) — عشان «حظر @user» يشتغل حتى لو العضو ما دخل القروب أبد.
+"""
+import asyncio
+import logging
 import re
+import time
 
 from aiogram.types import Message, User
 
@@ -7,6 +14,68 @@ from zina.db import one
 
 _USERNAME_PATTERN = re.compile(r"(?<![\w@])@([A-Za-z0-9_]{5,32})")
 _USER_ID_PATTERN = re.compile(r"(?<!\w)([1-9][0-9]{4,19})(?!\w)")
+log = logging.getLogger(__name__)
+REMOTE_TIMEOUT = 8.0
+_REMOTE_CACHE: dict[str, tuple[float, User | None]] = {}
+_FOUND_TTL, _MISSING_TTL = 6 * 3600.0, 600.0
+
+
+def _user_accounts() -> list:
+    """حسابات المستخدم المتاحة (المساعد ثم نايا) — تقدر تحل أي @يوزر عام."""
+    clients = []
+    try:
+        from zina.music import engine
+
+        if engine.ASSISTANT is not None and engine.ENABLED:
+            clients.append(engine.ASSISTANT)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from zina.social import service
+
+        if service.CLIENT is not None and service.READY:
+            clients.append(service.CLIENT)
+    except Exception:  # noqa: BLE001
+        pass
+    return clients
+
+
+async def resolve_username_anywhere(username: str) -> User | None:
+    """@يوزر ← حساب، حتى لو البوت ما شافه بهالقروب (أي قروب/مشترك/حساب المساعد أو نايا)."""
+    key = (username or "").lower().lstrip("@")
+    if not key:
+        return None
+    row = await one(
+        "SELECT user_id,username,display_name FROM user_group_directory "
+        "WHERE username=? COLLATE NOCASE ORDER BY updated_at DESC LIMIT 1", (key,))
+    if not row:
+        try:
+            row = await one("SELECT user_id,username,display_name FROM bot_subscribers "
+                            "WHERE username=? COLLATE NOCASE LIMIT 1", (key,))
+        except Exception:  # noqa: BLE001
+            row = None
+    if row:
+        return User(id=int(row[0]), is_bot=False, first_name=row[2] or row[1] or key, username=row[1] or key)
+    cached = _REMOTE_CACHE.get(key)
+    if cached and cached[0] > time.monotonic():
+        return cached[1]
+    found_user = None
+    for client in _user_accounts():
+        try:
+            found = await asyncio.wait_for(client.get_users(key), REMOTE_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001 — مو موجود/قناة/حد تلجرام: نجرب الحساب الثاني
+            log.info("ما قدرت أفتح @%s: %s", key, exc.__class__.__name__)
+            continue
+        if isinstance(found, list):
+            found = found[0] if found else None
+        if found and getattr(found, "id", None):
+            name = " ".join(part for part in (getattr(found, "first_name", None),
+                                              getattr(found, "last_name", None)) if part)
+            found_user = User(id=int(found.id), is_bot=bool(getattr(found, "is_bot", False)),
+                              first_name=name or key, username=getattr(found, "username", None) or key)
+            break
+    _REMOTE_CACHE[key] = (time.monotonic() + (_FOUND_TTL if found_user else _MISSING_TTL), found_user)
+    return found_user
 
 
 def strip_target_reference(value: str, target: User | None) -> str:
@@ -79,5 +148,9 @@ async def resolve_member_target(message: Message) -> User | None:
                 first_name=row[2] or username,
                 username=row[1] or username,
             )
+    for username in usernames:                 # ما شافه بهالقروب: ندوره بأي مكان (حتى لو ما دخل القروب)
+        found = await resolve_username_anywhere(username)
+        if found:
+            return found
 
     return None
