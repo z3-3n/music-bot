@@ -81,7 +81,14 @@ class CallChatGuardTests(unittest.IsolatedAsyncioTestCase):
         return [c.args[0].messages for c in self.assistant.invoke.await_args_list
                 if isinstance(c.args[0], functions.phone.DeleteGroupCallMessages)]
 
-    async def test_off_by_default(self):
+    async def test_on_by_default_because_swear_lock_is_default(self):
+        # الجولة 34: «قفل السب» مقفول من البداية، فدردشة المكالمة محمية افتراضياً
+        self.assertTrue(await G.protection_enabled(CHAT))
+
+    async def test_off_when_swear_lock_opened(self):
+        await db.execute("INSERT INTO content_locks(chat_id,content_type,enabled,updated_by) VALUES(?,?,0,1)",
+                         (CHAT, "insults"))
+        G.invalidate()
         self.assertFalse(await G.handle_call_message(CALL, call_message("يا حمار")))
         self.assertEqual(self._deleted_ids(), [])
 

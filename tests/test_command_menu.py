@@ -87,8 +87,14 @@ class MenuStructureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("حظر", text)
         self.assertIn("cmdmenu:7:n:own", [b.callback_data for b in _buttons(markup)])
         _text, markup = await cm.node_view("p_locks", 7, 0, -100)
-        self.assertIn(("🔐 لوحة الأقفال", "zina:7:locks", "success"),
+        self.assertIn(("🔐 أزرار قفل وفتح المحتوى", "zina:7:content_locks", "success"),   # أقفال المحتوى (مو قفل الأوامر)
                       [(b.text, b.callback_data, b.style) for b in _buttons(markup)])
+        _text, markup = await cm.node_view("prot", 7, 0, -100)
+        callbacks = [b.callback_data for b in _buttons(markup)]
+        for child in ("p_locks", "p_guard", "m_toggles", "p_cmdlock", "p_words", "p_clean", "p_alerts"):
+            self.assertIn(f"cmdmenu:7:n:{child}:0:prot", callbacks)              # كل الحماية بزر الحماية
+        _text, markup = await cm.node_view("m_toggles", 7, 0, -100, "prot")
+        self.assertIn("zina:7:features", [b.callback_data for b in _buttons(markup)])
         _text, markup = await cm.node_view("f_contests", 7, 0, -100)
         self.assertIn("comp:owner:7:home", [b.callback_data for b in _buttons(markup)])
 
@@ -146,6 +152,23 @@ class MenuFlowTests(DispatcherHarness):
         self.assertFalse([c for c in self.calls if isinstance(c, M.EditMessageText)])
         await self.press(OWNER, f"cmdmenu:{OWNER_ID}:n:dev")
         self.assertIn("أوامر Dev", self.last_markup().text)
+
+    async def test_dev_button_opens_for_members_raised_as_developer(self):
+        from zina.db import execute
+
+        dev, second = self.member(), self.member()
+        await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?)", (GROUP.id, dev.id, "مطور"))
+        await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?)", (-100999, second.id, "مطور ثانوي"))
+        for user in (dev, second):                       # «رفع مطور» بأي قروب يفتح زر Dev
+            await self.press(user, f"cmdmenu:{user.id}:n:dev")
+            self.assertEqual(self.alerts(), [])
+            self.assertIn("أوامر Dev", self.last_markup().text)
+            await self.press(user, f"cmdmenu:{user.id}:n:d_panel")
+            self.assertIn("لوحة المطورين", self.last_markup().text)
+        team = self.member()
+        await execute("INSERT INTO developer_team(user_id,role,assigned_by) VALUES(?,?,?)", (team.id, "مطور", OWNER_ID))
+        self.assertTrue(await cm.is_developer(team.id))
+        self.assertFalse(await cm.is_developer(self.member().id))
 
     async def test_buttons_belong_to_menu_owner_and_old_start_button_works(self):
         member = self.member()

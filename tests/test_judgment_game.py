@@ -87,3 +87,24 @@ class JudgmentGameTests(DispatcherHarness):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JudgmentEndTests(DispatcherHarness):
+    async def asyncSetUp(self):
+        judgment_game.GAMES.clear()
+        await super().asyncSetUp()
+
+    async def test_only_the_starter_ends_the_game_even_against_the_group_owner(self):
+        from dispatcher_harness import OWNER_ID
+
+        starter = User(id=81, is_bot=False, first_name="Member")              # عضو عادي
+        owner = User(id=OWNER_ID, is_bot=False, first_name="Owner")            # مالك القروب
+        await self.say(starter, "احكام")
+        self.calls.clear()
+        await self.say(owner, "انهاء احكام")
+        self.assertIn("اللعبة ينهيها اللي بدأها بس.", self.replies())
+        self.assertEqual(len(judgment_game.GAMES), 1)
+        self.calls.clear()
+        await self.say(starter, "انهاء احكام")
+        self.assertIn("🏁 انتهت لعبة احكام (0 جولة).", self.replies())
+        self.assertEqual(len(judgment_game.GAMES), 0)

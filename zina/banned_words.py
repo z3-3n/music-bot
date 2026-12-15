@@ -26,8 +26,10 @@ MAX_WORDS = 200
 MAX_WORD_LEN = 60
 # «منع الروابط تشغيل» / «منع التكرار ايقاف» are existing protection toggles.
 _RESERVED = ("الروابط", "التكرار")
-ADD_RE = re.compile(r"^\.?منع\s+(.+)$", re.DOTALL)
-REMOVE_RE = re.compile(r"^\.?(?:الغاء|إلغاء|حذف|فك)\s+منع\s+(.+)$", re.DOTALL)
+# «منع زينا …» و«منع من البوت» أوامر المطور (developer_blocks) — مو كلمات ممنوعة
+_NOT_WORD = r"(?!زينا(?:\s|$)|من\s+(?:البوت|زينا)(?:\s|$))"
+ADD_RE = re.compile(r"^\.?منع\s+" + _NOT_WORD + r"(.+)$", re.DOTALL)
+REMOVE_RE = re.compile(r"^\.?(?:الغاء|إلغاء|حذف|فك)\s+منع\s+" + _NOT_WORD + r"(.+)$", re.DOTALL)
 LIST_WORDS = {"الكلمات الممنوعة", "قائمة المنع", "الممنوعات"}
 CLEAR_WORDS = {"مسح الكلمات الممنوعة", "مسح قائمة المنع"}
 _DIACRITICS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")

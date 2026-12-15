@@ -169,9 +169,16 @@ def user_name(user) -> str:
     return getattr(user, "full_name", None) or "عضو"     # الاسم بس — مش @يوزر ولا آيدي
 
 
-def btn(text: str, data: str) -> InlineKeyboardButton:
+# ألوان أزرار الميوزك (Bot API 9.4) — مختلفة عن أزرار الأوامر (الأوامر أغلبها أزرق):
+#   التحكم بالأغاني: أخضر للتشغيل والتنقل، أحمر للإيقاف.
+#   المفضلة ❤️: أحمر (لون القلب)، و«➕ جديدة» و«▶️ تشغيل الكل» أخضر.
+GO, STOP, FAV = "success", "danger", "danger"
+
+
+def btn(text: str, data: str, style: str | None = None) -> InlineKeyboardButton:
     data = "mu:" + data
-    return InlineKeyboardButton(text=text, callback_data=data[:64])
+    extra = {"style": style} if style else {}
+    return InlineKeyboardButton(text=text, callback_data=data[:64], **extra)
 
 
 def kb(rows) -> InlineKeyboardMarkup:
@@ -894,18 +901,18 @@ def panel_text(st: ChatState) -> str:
 def panel_markup(st: ChatState) -> InlineKeyboardMarkup:
     uid = st.current.uid if st.current else "0"
     return kb([
-        [btn("▶️ تشغيل", "c:resume"), btn("⏸ ايقاف مؤقت", "c:pause")],
-        [btn("⏮ السابق", "c:prev"), btn("⏹ ايقاف", "c:stop"), btn("⏭ تخطي", "c:skip")],
-        [btn("⏪ -10 ث", "c:back"), btn("🔄 من البداية", "c:replay"), btn("⏩ +10 ث", "c:fwd")],
-        [btn(LOOP_BUTTONS[st.loop_mode], "c:loop"), btn("🔀 عشوائي", "c:shuffle")],
-        [btn("📜 قائمة الانتظار", "c:queue"), btn("❤️ مفضلة", f"fv:{uid}")],
+        [btn("▶️ تشغيل", "c:resume", GO), btn("⏸ ايقاف مؤقت", "c:pause", STOP)],
+        [btn("⏮ السابق", "c:prev", GO), btn("⏹ ايقاف", "c:stop", STOP), btn("⏭ تخطي", "c:skip", GO)],
+        [btn("⏪ -10 ث", "c:back", GO), btn("🔄 من البداية", "c:replay", GO), btn("⏩ +10 ث", "c:fwd", GO)],
+        [btn(LOOP_BUTTONS[st.loop_mode], "c:loop", GO), btn("🔀 عشوائي", "c:shuffle", GO)],
+        [btn("📜 قائمة الانتظار", "c:queue", GO), btn("❤️ مفضلة", f"fv:{uid}", FAV)],
     ])
 
 
 def track_markup(track: Track, with_play: bool = False) -> InlineKeyboardMarkup:
-    row = [btn("❤️ مفضلة", f"fv:{track.uid}")]
+    row = [btn("❤️ مفضلة", f"fv:{track.uid}", FAV)]
     if with_play:
-        row.insert(0, btn("▶️ شغّل بالمكالمة", f"pl:{track.uid}"))
+        row.insert(0, btn("▶️ شغّل بالمكالمة", f"pl:{track.uid}", GO))
     return kb([row])
 
 
@@ -1078,11 +1085,11 @@ FAV_NAME_EXAMPLES = "مثلاً: عود، جلسات يمني، قرآن، خل�
 def fav_menu(user_id: int, name: str):
     """صفحة «مفضلاتي»: أزرار القوائم، وتحتها زر إضافة مفضلة جديدة."""
     lists = fav_lists(user_id)
-    rows = [[btn(f"📂 {short(fav['name'], 28)} ({len(fav['items'])})", f"fo:{user_id}:{fav['id']}:0:0")]
+    rows = [[btn(f"📂 {short(fav['name'], 28)} ({len(fav['items'])})", f"fo:{user_id}:{fav['id']}:0:0", FAV)]
             for fav in lists]
     if len(lists) < MAX_FAV_LISTS:
-        rows.append([btn("➕ إضافة مفضلة جديدة", f"fn:{user_id}")])
-    rows.append([btn("❌ إغلاق", "x")])
+        rows.append([btn("➕ إضافة مفضلة جديدة", f"fn:{user_id}", GO)])
+    rows.append([btn("❌ إغلاق", "x", FAV)])
     if lists:
         total = sum(len(fav["items"]) for fav in lists)
         text = (f"❤️ <b>مفضلاتي</b>\n👤 {mention(user_id, name)} — {len(lists)} قائمة، {total} مقطع\n"
@@ -1109,8 +1116,8 @@ def fav_page(user_id: int, name: str, page: int, delete_mode: bool = False, list
     title = esc(short(fav["name"], 30))
     if not items:
         rows = [
-            [btn("🗑 حذف القائمة", f"fr:{user_id}:{lid}:0")],
-            [btn("🔙 رجوع لقوائمي", f"fm:{user_id}")],
+            [btn("🗑 حذف القائمة", f"fr:{user_id}:{lid}:0", FAV)],
+            [btn("🔙 رجوع لقوائمي", f"fm:{user_id}", FAV)],
         ]
         return (f"📂 <b>{title}</b>\n👤 {mention(user_id, name)}\n"
                 f"القائمة فاضية؛ اضغط ❤️ مفضلة تحت أي أغنية واختر «{title}».", kb(rows))
@@ -1121,23 +1128,23 @@ def fav_page(user_id: int, name: str, page: int, delete_mode: bool = False, list
     rows = []
     for i, item in enumerate(items[start: start + FAV_PAGE_SIZE], start):
         label = f"{i + 1}. {short(item.get('title'), 38)}"
-        rows.append([btn(f"🗑 {label}", f"fx:{user_id}:{lid}:{i}:{page}")] if delete_mode
-                    else [btn(f"🎵 {label}", f"fq:{user_id}:{lid}:{i}")])
+        rows.append([btn(f"🗑 {label}", f"fx:{user_id}:{lid}:{i}:{page}", FAV)] if delete_mode
+                    else [btn(f"🎵 {label}", f"fq:{user_id}:{lid}:{i}", FAV)])
     nav = []
     if page > 0:
-        nav.append(btn("⬅️ السابق", f"fo:{user_id}:{lid}:{page - 1}:{mode}"))
+        nav.append(btn("⬅️ السابق", f"fo:{user_id}:{lid}:{page - 1}:{mode}", FAV))
     if page < pages - 1:
-        nav.append(btn("التالي ➡️", f"fo:{user_id}:{lid}:{page + 1}:{mode}"))
+        nav.append(btn("التالي ➡️", f"fo:{user_id}:{lid}:{page + 1}:{mode}", FAV))
     if nav:
         rows.append(nav)
     if delete_mode:
-        rows.append([btn("🗑 حذف القائمة كلها", f"fr:{user_id}:{lid}:0")])
-        rows.append([btn("✅ تم (رجوع للقائمة)", f"fo:{user_id}:{lid}:{page}:0")])
+        rows.append([btn("🗑 حذف القائمة كلها", f"fr:{user_id}:{lid}:0", FAV)])
+        rows.append([btn("✅ تم (رجوع للقائمة)", f"fo:{user_id}:{lid}:{page}:0", GO)])
         header, hint = f"🗑 <b>اضغط على الأغنية اللي تبي تمسحها من «{title}»</b>", ""
     else:
-        rows.append([btn("🗑 مسح اغنية", f"fo:{user_id}:{lid}:{page}:1"),
-                     btn(f"▶️ تشغيل الكل ({len(items)})", f"fz:{user_id}:{lid}")])
-        rows.append([btn("🔙 رجوع لقوائمي", f"fm:{user_id}")])
+        rows.append([btn("🗑 مسح اغنية", f"fo:{user_id}:{lid}:{page}:1", FAV),
+                     btn(f"▶️ تشغيل الكل ({len(items)})", f"fz:{user_id}:{lid}", GO)])
+        rows.append([btn("🔙 رجوع لقوائمي", f"fm:{user_id}", FAV)])
         header = f"📂 <b>{title}</b>"
         hint = "\n🎵 اضغط أي أغنية تنضاف لقائمة الانتظار (وتشتغل فوراً لو ما فيه شي شغال)"
     text = f"{header}\n👤 {mention(user_id, name)} — {len(items)} مقطع\n📄 صفحة {page + 1} من {pages}{hint}"
@@ -1151,7 +1158,7 @@ def fav_delete_confirm(user_id: int, list_id: int):
     text = (f"⚠️ متأكد تبي تحذف قائمة «<b>{esc(short(fav['name'], 30))}</b>» "
             f"وفيها {len(fav['items'])} مقطع؟")
     return text, kb([
-        [btn("✅ ايوه احذفها", f"fr:{user_id}:{list_id}:1"), btn("↩️ لا", f"fo:{user_id}:{list_id}:0:0")],
+        [btn("✅ ايوه احذفها", f"fr:{user_id}:{list_id}:1", FAV), btn("↩️ لا", f"fo:{user_id}:{list_id}:0:0", GO)],
     ])
 
 
@@ -1162,10 +1169,10 @@ def fav_picker(user_id: int, name: str, track: Track):
     for fav in lists:
         mark = "✅ " if fav_contains(user_id, fav["id"], track) else "📂 "
         rows.append([btn(f"{mark}{short(fav['name'], 28)} ({len(fav['items'])})",
-                         f"fs:{user_id}:{track.uid}:{fav['id']}")])
+                         f"fs:{user_id}:{track.uid}:{fav['id']}", FAV)])
     if len(lists) < MAX_FAV_LISTS:
-        rows.append([btn("➕ قائمة جديدة", f"fw:{user_id}:{track.uid}")])
-    rows.append([btn("❌ إلغاء", "x")])
+        rows.append([btn("➕ قائمة جديدة", f"fw:{user_id}:{track.uid}", GO)])
+    rows.append([btn("❌ إلغاء", "x", FAV)])
     text = (f"❤️ {mention(user_id, name)} وين تبي تحفظ:\n🎵 <b>{esc(short(track.title, 60))}</b>\n"
             "اختر القائمة (✅ = موجودة فيها):")
     return text, kb(rows)
@@ -1244,17 +1251,17 @@ def search_page(sid: str, page: int):
     page = max(0, min(page, pages - 1))
     start = page * SEARCH_PAGE_SIZE
     rows = [
-        [btn(f"{i + 1}. {short(item['title'], 34)} ({fmt_time(item['duration'])})", f"sp:{sid}:{i}")]
+        [btn(f"{i + 1}. {short(item['title'], 34)} ({fmt_time(item['duration'])})", f"sp:{sid}:{i}", GO)]
         for i, item in enumerate(results[start: start + SEARCH_PAGE_SIZE], start)
     ]
     nav = []
     if page > 0:
-        nav.append(btn("⬅️ السابق", f"sn:{sid}:{page - 1}"))
+        nav.append(btn("⬅️ السابق", f"sn:{sid}:{page - 1}", GO))
     if page < pages - 1:
-        nav.append(btn("التالي ➡️", f"sn:{sid}:{page + 1}"))
+        nav.append(btn("التالي ➡️", f"sn:{sid}:{page + 1}", GO))
     if nav:
         rows.append(nav)
-    rows.append([btn("❌ إغلاق", "x")])
+    rows.append([btn("❌ إغلاق", "x", STOP)])
     text = (
         f"🔎 نتائج البحث عن: <b>{esc(short(data['query'], 60))}</b>\n"
         f"📄 صفحة {page + 1} من {pages} — اضغط على أي أغنية لتشغيلها"
@@ -1264,6 +1271,21 @@ def search_page(sid: str, page: int):
 
 # ═══════════════════════════ حساب المساعد ═══════════════════════════
 ASSISTANT_READY: set[int] = set()
+
+
+async def _assistant_joined(chat_id: int, tries: int = 3) -> bool:
+    """بعد الانضمام: يتأكد من زينا إن المساعد صار عضو (تلجرام أحياناً يتأخر ثانية)."""
+    for attempt in range(tries):
+        try:
+            member = await BOT.get_chat_member(chat_id, ASSISTANT_ID)
+            status = str(getattr(member, "status", ""))
+            if not status.endswith(("left", "kicked")):
+                return True
+        except TelegramAPIError:
+            pass
+        if attempt + 1 < tries:
+            await asyncio.sleep(1)
+    return False
 
 
 async def ensure_assistant(chat_id: int) -> None:
@@ -1302,6 +1324,11 @@ async def ensure_assistant(chat_id: int) -> None:
             await ASSISTANT.join_chat(link.lstrip("@") if link.startswith("@") else link)
         except UserAlreadyParticipant:
             pass
+        except AttributeError as exc:
+            # خلل بمكتبة pyrogrammod: تلجرام صار يرجّع ChatInviteJoinResultOk (ما فيه .chats) — الانضمام نفسه تم.
+            # قبل: تطلع «❌ فشل التجهيز» ويحتاج تعيد الأمر. الحين نتأكد إنه دخل ونكمل التشغيل بنفس الأمر.
+            if not await _assistant_joined(chat_id):
+                raise MusicError("تعذّر إضافة حساب المساعد للقروب، أعد المحاولة بعد شوي.") from exc
         except InviteRequestSent:
             try:
                 await BOT.approve_chat_join_request(chat_id, ASSISTANT_ID)

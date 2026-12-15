@@ -252,7 +252,7 @@ async def group_developer_role(user_id: int) -> str | None:
     """أعلى رتبة مطور انرفع لها العضو بأي قروب (مطور ثانوي > مطور)."""
     try:
         row = await one(
-            "SELECT role FROM roles WHERE user_id=? AND role IN (?,?) "
+            f"SELECT role FROM {ALL_ROLE_ROWS} WHERE user_id=? AND role IN (?,?) "      # الرتبة الأعلى أو المحفوظة
             "ORDER BY CASE role WHEN 'مطور ثانوي' THEN 0 ELSE 1 END LIMIT 1",
             (user_id, *GROUP_DEVELOPER_ROLES),
         )

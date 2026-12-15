@@ -30,6 +30,7 @@ from zina.auto_clean import router as auto_clean_router
 from zina.banned_words import BannedWordsMiddleware
 from zina.banned_words import router as banned_words_router
 from zina.blur_commands import OutgoingPhotoBlurMiddleware
+from zina.button_colors import ButtonColorMiddleware
 from zina.blur_commands import router as blur_router
 from zina.command_locks import CommandLockMiddleware, CommandTextMiddleware
 from zina.community import giveaway_worker
@@ -76,6 +77,12 @@ from zina.owner_notify import router as owner_notify_router
 from zina import runtime_state, updater
 from zina.broadcast import init_broadcast_db, resume_jobs
 from zina.broadcast import router as broadcast_router
+from zina.global_bans import GlobalSanctionsMiddleware
+from zina.global_bans import router as global_bans_router
+from zina.developer_blocks import DeveloperBlocksMiddleware
+from zina.developer_blocks import router as developer_blocks_router
+from zina.like_gifts import router as like_gifts_router
+from zina.like_gifts import seed_owner_likes
 from zina.updater import router as updater_router
 from zina.developer_profile import router as developer_profile_router
 
@@ -144,6 +151,9 @@ def build_dispatcher() -> Dispatcher:
     dp = Dispatcher()
     # نايا (زينا الاجتماعية): أول فحص — يعد النشاط، ورسائل حساب نايا نفسها زينا يتجاهلها.
     dp.message.outer_middleware(SocialObserverMiddleware())
+    # 🌐 الحظر/الكتم العام: المحظور عام ينحظر أول ما يكتب أو يدخل أي قروب
+    dp.message.outer_middleware(GlobalSanctionsMiddleware())
+    dp.chat_member.outer_middleware(GlobalSanctionsMiddleware())
     dp.message.outer_middleware(CommandTextMiddleware())
     # Apply command and content locks before handler filters, including to media.
     dp.message.outer_middleware(CommandLockMiddleware())
@@ -152,12 +162,20 @@ def build_dispatcher() -> Dispatcher:
     dp.edited_message.outer_middleware(BannedWordsMiddleware())
     # التنظيف التلقائي/الذكي: يجدول الحذف فقط ولا يوقف بقية المعالجات.
     dp.message.outer_middleware(AutoCleanMiddleware())
+    # آخر شي: الحماية اشتغلت، بعدها الممنوع من البوت ما ينفذ له شي، والقروب الممنوع تغادره
+    dp.message.outer_middleware(DeveloperBlocksMiddleware())
+    dp.callback_query.outer_middleware(DeveloperBlocksMiddleware())
+    dp.my_chat_member.outer_middleware(DeveloperBlocksMiddleware())
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
     # تسجيل المشتركين الجدد (/start بالخاص) ثم يكمل لباقي المعالجات
     dp.include_router(owner_notify_router)
     # 📣 الإذاعة و🔄 التحديث: لمالك البوت بس (غيره ما ينمسك)
     dp.include_router(broadcast_router)
+    # 🌐 «حظر عام / كتم عام» (للمطور الثانوي ومالك البوت) — قبل «حظر» العادي عشان ما يفهم «عام» كيوزر
+    dp.include_router(global_bans_router)
+    dp.include_router(developer_blocks_router)       # قبل «منع <كلمة>» (banned_words)
+    dp.include_router(like_gifts_router)
     dp.include_router(updater_router)
     # «تغير يوزر المطور» (لمالك البوت بس) — مين يطلع بأمر «المطور»
     dp.include_router(developer_profile_router)
@@ -245,8 +263,10 @@ async def main():
     await init_auto_clean_db()
     await init_football_db()
     await init_broadcast_db()
+    await seed_owner_likes()                         # إعجابات مطور البوت 10,000,000,000 (مرة وحدة)
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(OutgoingPhotoBlurMiddleware())
+    bot.session.middleware(ButtonColorMiddleware())   # كل الأزرار ملوّنة (اللوحات الملوّنة تبقى مثل ما هي)
     await restore_contest_timers(bot)
     dp = build_dispatcher()
     updater.DISPATCHER = dp

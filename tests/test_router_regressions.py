@@ -853,7 +853,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         try:
             with (
                 patch("zina.command_locks.record_group_message", new=AsyncMock()) as record,
-                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos",)])) as rows,
+                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos", 1)])) as rows,
             ):
                 await CommandTextMiddleware()(handler, message, {})
                 await CommandLockMiddleware()(handler, message, {})
@@ -1013,7 +1013,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         handler = AsyncMock()
         try:
             with (
-                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos",)])),
+                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos", 1)])),
                 patch("zina.command_locks.can_manage_group", new=AsyncMock(return_value=False)),
                 patch("zina.command_locks.has_bot_role", new=AsyncMock(return_value=False)),
                 patch("zina.command_locks.protection_is_enabled", new=AsyncMock(return_value=True)),
@@ -1038,7 +1038,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         handler = AsyncMock(return_value="passed")
         try:
             with (
-                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos",)])),
+                patch("zina.command_locks.all_rows", new=AsyncMock(return_value=[("photos", 1)])),
                 patch("zina.command_locks.has_bot_role", new=AsyncMock(return_value=True)),
                 patch("zina.command_locks.can_manage_group", new=AsyncMock(return_value=False)),
                 patch.object(Message, "delete", new=AsyncMock()) as delete,
@@ -1064,7 +1064,8 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=True)),
             patch("zina.handlers.ensure_group", new=AsyncMock()),
-            patch("zina.handlers.one", new=AsyncMock(side_effect=[(1, 1, 0), (0,)])),
+            patch("zina.handlers.one", new=AsyncMock(side_effect=[(1, 1, 0)])),
+            patch("zina.handlers.is_content_locked", new=AsyncMock(return_value=False)),   # الصور مفتوحة
             patch("zina.handlers.all_rows", new=AsyncMock(return_value=[("photos", 1)])),
             patch("zina.handlers.execute", new=AsyncMock()) as execute,
         ):
@@ -1106,7 +1107,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch("zina.handlers.one", new=AsyncMock(return_value=(0,))),
-            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[("photos",)])),
+            patch("zina.handlers.all_rows", new=AsyncMock(return_value=[("photos", 1)])),
             patch("zina.handlers.has_bot_role", new=AsyncMock(return_value=False)),
             patch("zina.handlers.can_manage_group", new=AsyncMock(return_value=False)),
             patch("zina.handlers.apply_protection_punishment", new=AsyncMock()),

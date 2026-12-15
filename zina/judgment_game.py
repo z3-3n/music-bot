@@ -4,7 +4,7 @@
 - الزر يفتح البوت بالخاص، والعضو يضغط Start ← البوت يكتب بالقروب «🎮 <اسمه> دخل في اللعبة».
 - اللي بدأ اللعبة يكتب «نعم» ← البوت يختار شخصين عشوائياً:
   «⚖️ تم اختيار <الأول> ليتم الحكم عليه من قبل <الثاني>».
-  «نعم» مرة ثانية = جولة جديدة (يتجنب نفس الزوج مرتين ورا بعض)، و«انهاء احكام» ينهيها.
+  «نعم» مرة ثانية = جولة جديدة (يتجنب نفس الزوج مرتين ورا بعض)، و«انهاء احكام» ينهيها (اللي بدأها بس).
 - أكثر من لعبة بنفس القروب عادي (كل واحد لعبته)؛ لو نفس الشخص بدأ لعبة جديدة تحل محل لعبته القديمة.
 - الأسماء روابط باسم العضو — بدون @يوزر ولا آيدي.
 """
@@ -24,7 +24,6 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from zina.group_controls import is_feature_enabled
 from zina.member_names import member_link
-from zina.roles import ROLE_POWER, power
 
 router = Router(name="judgment_game")
 log = logging.getLogger(__name__)
@@ -204,13 +203,11 @@ async def judgment_round(message: Message):
 
 @router.message(_GroupText(END_TEXTS))
 async def end_judgment(message: Message):
+    # اللي بدأ اللعبة بس ينهيها (حتى لو عضو عادي) — ولا أحد غيره ينهي لعبته
     game = _game_of(message.chat.id, message.from_user.id)
     if not game:
-        games = [g for g in GAMES.values() if g.chat_id == message.chat.id]
-        if games and await power(message.bot, message.chat.id, message.from_user.id) >= ROLE_POWER["مدير"]:
-            game = max(games, key=lambda g: g.touched)
-    if not game:
-        await message.reply("ما عندك لعبة احكام شغالة.")
+        others = any(g.chat_id == message.chat.id for g in GAMES.values())
+        await message.reply("اللعبة ينهيها اللي بدأها بس." if others else "ما عندك لعبة احكام شغالة.")
         return
     GAMES.pop(game.game_id, None)
     try:

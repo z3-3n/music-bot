@@ -498,6 +498,20 @@ def seek_announcement(action: str, title: str, user_id: int, name: str) -> str:
     )
 
 
+def control_announcement(action: str, text: str, title: str, user_id: int, name: str) -> str:
+    """إعلان للقروب: وش صار بالأغنية ومين سواه (ايقاف/استئناف/ايقاف مؤقت/تكرار …)."""
+    lines = [text.rstrip(".")]
+    if action in ("pause", "resume", "stop", "replay"):
+        lines.append(f"🎵 <b>{E.esc(E.short(title, 60))}</b>")
+    lines.append(f"👤 بواسطة: {E.mention(user_id, name)}")
+    return "\n".join(lines)
+
+
+CONTROL_TOASTS = {"skip": "⏭ تم التخطي", "fwd": "⏩ تم التقديم", "back": "⏪ تم التأخير",
+                  "pause": "⏸ تم الإيقاف المؤقت", "resume": "▶️ تم الاستئناف", "stop": "⏹ تم الإيقاف",
+                  "prev": "⏮ رجعنا للسابقة", "replay": "🔄 من البداية", "loop": "🔁 تم", "shuffle": "🔀 تم الخلط"}
+
+
 async def control_action(bot: Bot, chat_id: int, user_id: int, action: str, actor=None) -> tuple[str, bool]:
     st = E.STATES.get(chat_id)
     if not st or not st.current:
@@ -512,8 +526,10 @@ async def control_action(bot: Bot, chat_id: int, user_id: int, action: str, acto
         return f"❌ خطأ: {str(exc)[:150]}", True
     if action == "skip" and not alert and actor is not None:
         text = skip_announcement(skipped_title, user_id, E.user_name(actor))
-    if action in ("fwd", "back") and not alert and actor is not None:
+    elif action in ("fwd", "back") and not alert and actor is not None:
         text = seek_announcement(action, skipped_title, user_id, E.user_name(actor))
+    elif not alert and actor is not None and "أصلاً" not in text:     # «متوقف أصلاً» ما يحتاج إعلان
+        text = control_announcement(action, text, skipped_title, user_id, E.user_name(actor))
     return text, alert
 
 
@@ -560,17 +576,12 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
             if parts[1] == "queue":
                 await answer(cq)
                 await E.send(chat_id, E.queue_text(E.STATES.get(chat_id)),
-                             E.kb([[E.btn("❌ إغلاق", "x")]]), reply_to=message.message_id)
+                             E.kb([[E.btn("❌ إغلاق", "x", E.STOP)]]), reply_to=message.message_id)
                 return
             text, alert = await control_action(bot, chat_id, user.id, parts[1], actor=user)
-            if parts[1] == "skip" and not alert:
-                # إشعار الزر يظهر للضاغط بس، فنعلن بالقروب مين تخطى
-                await answer(cq, "⏭ تم التخطي")
-                await E.send(chat_id, text)
-                return
-            if parts[1] in ("fwd", "back") and not alert:
-                # نعلن بالقروب مين قدّم/أخّر عشان يعرفون الأعضاء
-                await answer(cq, "⏩ تم التقديم" if parts[1] == "fwd" else "⏪ تم التأخير")
+            if not alert and "بواسطة" in text:
+                # إشعار الزر يظهر للضاغط بس، فنعلن بالقروب مين تحكم (تخطي/ايقاف/استئناف/مؤقت/تقديم …)
+                await answer(cq, CONTROL_TOASTS.get(parts[1], "✅ تم"))
                 await E.send(chat_id, text)
                 return
             await answer(cq, text, alert)
@@ -661,7 +672,7 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
                     return
                 await answer(cq, "✍️ أرسل اسم القائمة")
                 await E.edit(chat_id, message.message_id, name_prompt_text(owner, name),
-                             E.kb([[E.btn("🔙 رجوع لقوائمي", f"fm:{owner}")]]))
+                             E.kb([[E.btn("🔙 رجوع لقوائمي", f"fm:{owner}", E.FAV)]]))
                 ask_list_name(chat_id, owner, None, message.message_id)
                 return
 

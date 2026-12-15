@@ -408,8 +408,8 @@ async def delete_member_reply(message: Message):
         return
     if target.id != message.from_user.id and await power(
         message.bot, message.chat.id, message.from_user.id
-    ) < ROLE_POWER["مدير"]:
-        await message.reply("يمكنك حذف ردك أنت فقط؛ حذف رد عضو آخر للمدير والرتب الأعلى.")
+    ) < ROLE_POWER["مالك"]:
+        await message.reply("تقدر تحذف ردك أنت بس؛ حذف رد عضو ثاني للمالك والمالك الأساسي وفوق.")
         return
     cur = await execute(
         "DELETE FROM member_replies WHERE chat_id=? AND user_id=?",

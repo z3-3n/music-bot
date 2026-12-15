@@ -37,13 +37,15 @@ def _profile_keyboard(user_id: int, full_name: str, username: str | None, likes:
     label = (full_name or "عضو")[:45]
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"👤 {label}", url=profile_url)],
-        [InlineKeyboardButton(text=f"🖤 إعجاب ({likes})", callback_data=f"profile:like:{user_id}")],
+        [InlineKeyboardButton(text=f"🖤 إعجاب ({likes:,})", callback_data=f"profile:like:{user_id}")],
     ])
 
 
 async def _profile_likes_count(user_id: int) -> int:
+    from zina.like_gifts import _bonus           # + الرصيد (إهداءات / رصيد المطور)
+
     row = await one("SELECT COUNT(*) FROM profile_likes WHERE target_user_id=?", (user_id,))
-    return int(row[0] if row else 0)
+    return max(0, int(row[0] if row else 0) + await _bonus(user_id))
 
 
 @router.callback_query(F.data.startswith("profile:like:"))
@@ -76,7 +78,7 @@ async def profile_like_callback(query):
     await query.message.edit_reply_markup(
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [profile_button],
-            [InlineKeyboardButton(text=f"🖤 إعجاب ({likes})", callback_data=f"profile:like:{target_id}")],
+            [InlineKeyboardButton(text=f"🖤 إعجاب ({likes:,})", callback_data=f"profile:like:{target_id}")],
         ])
     )
     await query.answer("وصل إعجابك 🖤")

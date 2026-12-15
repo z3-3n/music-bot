@@ -1245,3 +1245,67 @@
 - Round 29 follow-up: the destination can be a channel OR a group, and every command has a «قروب» spelling too:
   `ضع قروب المطور` / `حذف قروب المطور` and `ضع قروب السجل` / `حذف قروب السجل`. The «قناة» spellings still work.
   Per the user, ONLY the group log was added to «✨ ميزات بوت زينا» (node `f_log`, «📡 قروب السجل»). The developer channel/group is NOT listed there.
+
+## Round 30 — the «🧑‍💻 7. أوامر Dev» button opens for members raised as developer
+- Bug: `command_menu.is_developer` only checked `developer_team` («تعيين مطور»). Members raised with «رفع مطور / رفع مطور ثانوي» in a group got «هذا الزر خاص بالمطورين فقط».
+- Fix: it now also accepts `roles.group_developer_role` (a global developer rank raised in any group). The permissions of the commands themselves are unchanged.
+- Test: `test_dev_button_opens_for_members_raised_as_developer`.
+
+## Round 31 — real developer rank + global ban/mute (secondary developer + bot owner)
+- «رفع مطور / رفع مطور ثانوي» (by reply, username or id) was already a REAL global rank, not a fun rank: power 900/1000 in every group.
+  It opens the Dev buttons (Round 30) and allows «ضع تفاعل / ضع تفاعل عام». `roles.group_developer_role` now also reads `extra_roles`, so a rank kept as a saved rank still counts.
+- New `zina/global_bans.py` (power ≥ 1000: group-raised مطور ثانوي, or OWNER_IDS):
+  - `حظر عام` / `الغاء حظر عام`, `كتم عام` / `الغاء كتم عام` (by reply, username or id), and the lists `المحظورين عام` / `المكتومين عام`.
+  - Applied immediately in the current group, then in the background to every group where the bot saw the user (`user_group_directory`).
+  - `GlobalSanctionsMiddleware` (message + chat_member): a globally banned user who writes or joins any group is deleted and banned; a globally muted user's messages are deleted and he is restricted once per group.
+  - Cannot target the bot owner, the bot itself, yourself, or anyone with an equal or higher developer rank.
+  - Table `global_sanctions` (with an in-memory cache).
+- Tests: `tests/test_global_bans.py` (6).
+
+## Round 32 — developer broadcast + assistant join bug
+- **Broadcast is now allowed for the bot owner + مطور + مطور ثانوي.** The user reversed the old owner-only rule for «اذاعة» only; «تحديث البوت», «اعادة تشغيل» and «تغير يوزر المطور» stay OWNER_IDS only.
+  - `broadcast.can_broadcast` uses `roles.developer_group_power >= 900` (a group-raised developer rank or a dev-team member with power ≥ 300).
+  - `_is_command` is now async and checks the text first.
+  - «ايقاف الاذاعة»: a developer stops only his own jobs (`started_by`); the owner stops all.
+  - Menu: new Dev section «📣 إذاعة المطورين» (`d_bcast`); the broadcast lines were removed from «👑 أوامر مطور البوت».
+- **Music:** «❌ فشل التجهيز: 'ChatInviteJoinResultOk' object has no attribute 'chats'».
+  - Cause: a pyrogrammod bug. `join_chat` succeeds, but parsing Telegram's new `ChatInviteJoinResultOk` raises AttributeError, so the second play worked.
+  - Fix: `ensure_assistant` catches that AttributeError, confirms membership via `_assistant_joined` (up to 3 tries, 1s apart), and continues, so playback starts from one command. If the assistant really didn't join, it shows a clear Arabic message.
+- Tests: `tests/test_music_assistant_join.py` (2) and 2 new broadcast tests.
+
+## Round 33 — أوامر الحماية + ألوان الأزرار
+- «🛡 أوامر الحماية» صار فيه كل أوامر الحماية: أقفال المحتوى، الحماية، 🎛 التفعيل والتعطيل (رجع)، 🔒 قفل الأوامر، الكلمات، التنظيف، الانذارات، الترحيب، الاستثناء.
+- إصلاح: زر «قفل وفتح المحتوى» كان يفتح لوحة قفل الأوامر؛ الحين يفتح `zina:content_locks` (أزرار قفل/فتح).
+- ألوان الأزرار التفاعلية: أخضر (success) = شغال/مفتوح/مفعّل، أحمر (danger) = واقف/مقفول/معطّل — بلوحات الحماية، أقفال المحتوى، التفعيل والتعطيل، الترحيب، الروابط، التنبيهات، الذكاء.
+- «حذف ردي» على عضو ثاني: للمالك (500) وفوق (كان مدير). حذف ردك أنت للكل.
+- «انهاء احكام»: اللي بدأ اللعبة بس (حتى لو عضو عادي)؛ انشال استثناء المدير.
+- اختبارات: tests/test_protection_colors.py + JudgmentEndTests. الكل 1137 OK.
+
+## Round 34 — حماية افتراضية + ألوان كل الأزرار + إعلان التحكم بالميوزك
+- أقفال ضرورية مقفولة من البداية بكل قروب: السب، المحتوى الإباحي، الكفر (`DEFAULT_CONTENT_LOCKS` في command_locks.py).
+  القروب يقدر يفتحها (ينحفظ صف enabled=0 فما ترجع تتقفل). الحماية الرئيسية ومنع التكرار كانت شغالة افتراضياً أصلاً.
+  «قفل السب» الافتراضي يشمل دردشة المكالمة (لما المساعد داخل للأغاني). مراقبة سب المكالمات بحساب نايا باقية معطّلة افتراضياً.
+- ألوان الميوزك: التحكم أخضر (تشغيل/تنقّل) وأحمر (ايقاف/مؤقت)، المفضلة ❤️ أحمر و«➕/▶️ تشغيل الكل» أخضر، نتائج البحث أخضر — بدون أزرق عشان تختلف عن الأوامر.
+- لوحة نايا: مفعّلة/تتذكر أخضر، معطّلة/موقفة/مسح أحمر، التنقّل أزرق.
+- `zina/button_colors.py`: أي لوحة بالبوت ما فيها ولا لون تتلوّن قبل الإرسال حسب المعنى (أحمر إغلاق/حذف/واقف، أخضر ادخل/تشغيل/مفعّل، أزرق الباقي). اللوحات الملوّنة تنرسل مثل ما هي.
+- أي تحكم بأزرار الميوزك (ايقاف، استئناف، مؤقت، سابق، من البداية، تكرار، عشوائي، تخطي، تقديم/تأخير) يرسل رسالة بالقروب: وش صار + «👤 بواسطة: الاسم».
+- اختبارات: tests/test_round34_colors_defaults.py. الكل 1147 OK.
+
+## Round 35 — الإعجابات والإهداء + منع زينا من قروبات + منع أعضاء من البوت
+- `zina/like_gifts.py`: الإعجابات = اللي ضغطوا «🖤 إعجاب» + رصيد (`like_balance.bonus`).
+  مطور البوت (OWNER_IDS) يبدأ بـ 10,000,000,000 مرة وحدة عند التشغيل (`seed_owner_likes`). «اهداء N اعجاب» بالرد (للكل، من رصيده، أرقام عربية مقبولة)، و«اعجاباتي». التوب يحسب الرصيد.
+- `zina/developer_blocks.py` (OWNER_IDS بس):
+  - «منع زينا» + رابط عام/يوزر/آيدي -100… (أو داخل القروب؛ الرابط الخاص + يتحول عن طريق حساب المساعد/نايا لو داخلين) ← كل ما تنضاف: «اسفة🌹 تم منعي …» بالقروب وبخاص اللي أضافها + يوزر المطور برابط، وتغادر. «الغاء منع زينا»، «القروبات الممنوعة».
+  - «منع من البوت» بالرد/يوزر/آيدي ← ما ينفذ له شي (أوامر، ميوزك، أزرار، نايا بالدردشة والبصمات والمكالمة) بدون كتم/حظر؛ الحماية تشتغل عليه عادي (الـ middleware آخر وحدة). تنبيه وحد كل 30 دقيقة لما يكتب أمر. «الغاء منع من البوت»، «الممنوعين من البوت».
+  - «منع <كلمة>» (banned_words) ما ياخذ «منع زينا» و«منع من البوت».
+- اختبارات: tests/test_round35_likes_blocks.py. الكل 1154 OK.
+
+## Round 36 — الإذاعة بالأزرار + ازالة ميزات زينا + اسم المطور برابط
+- الإذاعة بالأزرار: «اذاعة» لحالها بخاص البوت (أو زر «📣 ابدأ إذاعة» بأوامر Dev ← إذاعة المطورين) ← أزرار الأنواع
+  (خاص / قروبات / قروبات بالتثبيت / الكل / الكل بالتثبيت) ← يرسل الرسالة (أي نوع) ← «✅ تأكيد الإرسال» / «✏️ غيّر الرسالة» / «❌ إلغاء».
+  ما ينرسل شي بدون تأكيد. نفس الصلاحية: مالك البوت + المطور والمطور الثانوي. أوامر الإذاعة المكتوبة القديمة باقية.
+- ما فيه أي رسالة إذاعة جاهزة أو إجبارية — المالك يكتب إذاعته بنفسه.
+- «منع زينا» و«منع من البوت»: لمالك البوت (OWNER_IDS) بس، ورسالة الاعتذار فيها اسمه الحقيقي (اللي منع) برابط ملفه (t.me/يوزره)، مو «تغير يوزر المطور».
+- «ميزات زينا»: انضافت «🖤 إهداء الإعجابات». أمر «ازالة ميزات زينا» يشيل أي ميزة (حتى الأساسية — جدول zeena_featured_hidden)،
+  و«اختيار ميزات زينا» صار يعرض الأساسية بعد عشان ترجعها.
+- اختبارات: tests/test_round36_broadcast_features.py. الكل 1159 OK.

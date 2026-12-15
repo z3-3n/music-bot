@@ -58,16 +58,23 @@ _LOCK_NAMES = "، ".join(label for _key, label in CONTENT_LOCK_TYPES)
 NODES: dict[str, Node] = {
     # ═══════════════════════════ 1) الحماية ═══════════════════════════
     "prot": Node("🛡 أوامر الحماية", "🛡 <b>أوامر الحماية</b>\nاختر القسم:",
-                 ("p_locks", "p_guard", "p_words", "p_clean", "p_alerts", "p_welcome", "p_exempt"), pickable=False),
+                 ("p_locks", "p_guard", "m_toggles", "p_cmdlock", "p_words", "p_clean", "p_alerts", "p_welcome",
+                  "p_exempt"), pickable=False),
     "p_locks": Node("🔐 قفل وفتح المحتوى", f"""🔐 <b>قفل وفتح المحتوى</b> — للمدير وفوق
 <code>قفل</code> + النوع يحذف أي رسالة من هالنوع، و<code>فتح</code> + النوع يرجعه. مثال: <code>قفل الصور</code> / <code>فتح الصور</code>.
 الأنواع: {_LOCK_NAMES}.
-أصحاب الرتب والمشرفين ما ينحذف لهم شي، والمستثنى (رفع استثناء) بعد.""", action=("🔐 لوحة الأقفال", "zina:locks")),
+أصحاب الرتب والمشرفين ما ينحذف لهم شي، والمستثنى (رفع استثناء) بعد.
+أو من الأزرار تحت: 🟢 أخضر = مفتوح، 🔴 أحمر = مقفول.
+🛡 من البداية بكل قروب: السب والمحتوى الإباحي والكفر مقفولة، والحماية ومنع التكرار شغالة.""", action=("🔐 أزرار قفل وفتح المحتوى", "zina:content_locks")),
+    "p_cmdlock": Node("🔒 قفل الأوامر", """🔒 <b>قفل الأوامر</b> — للأساسي ومالك القروب وفوق
+<code>قفل امر</code> + اسم الأمر ← تختار أقل رتبة تقدر تستخدمه، و<code>فتح امر</code> + اسم الأمر يرجعه للكل.
+أوامر الإدارة (حظر، كتم، طرد…) افتراضياً للمالك وفوق.""", action=("🔒 لوحة قفل الأوامر", "zina:locks")),
     "p_guard": Node("🛡 الحماية والروابط والتكرار", """🛡 <b>الحماية والروابط والتكرار</b> — للمدير وفوق
 <code>تفعيل الحماية</code> / <code>تعطيل الحماية</code> — مفتاح الحماية الرئيسي.
 <code>منع الروابط تشغيل</code> / <code>منع الروابط ايقاف</code>
 <code>منع التكرار تشغيل</code> / <code>منع التكرار ايقاف</code>
-وعقوبة المخالف (حذف/كتم/تقييد/طرد) تتحدد من لوحة الحماية.""", action=("🛡 إعدادات الحماية", "zina:security")),
+وعقوبة المخالف (حذف/كتم/تقييد/طرد) تتحدد من لوحة الحماية.
+بالأزرار: 🟢 أخضر = شغال، 🔴 أحمر = واقف.""", action=("🛡 إعدادات الحماية", "zina:security")),
     "p_words": Node("🚫 منع الكلمات", """🚫 <b>منع الكلمات</b> — للمدير وفوق
 <code>منع الكلمة</code> — أي رسالة فيها الكلمة تنحذف.
 <code>الغاء منع الكلمة</code> (أو حذف منع / فك منع) — يرجعها مسموحة.
@@ -105,7 +112,7 @@ NODES: dict[str, Node] = {
 
     # ═══════════════════════════ 3) المدراء ═══════════════════════════
     "mgr": Node("🧑‍💼 أوامر المدراء", "🧑‍💼 <b>أوامر المدراء</b> — للمدير وما فوق\nاختر القسم:",
-                ("m_ranks", "m_toggles", "m_settings", "m_whisper", "m_contests", "m_points", "m_misc"), pickable=False),
+                ("m_ranks", "m_settings", "m_whisper", "m_contests", "m_points", "m_misc"), pickable=False),
     "m_ranks": Node("👑 رفع وتنزيل الرتب", """👑 <b>رفع وتنزيل الرتب</b> — للمدير وفوق
 بالرد أو اليوزر أو الآيدي: <code>رفع</code> + الرتبة أو <code>تنزيل</code> + الرتبة.
 الرتب من الأعلى: مطور ثانوي، مطور، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز.
@@ -113,7 +120,7 @@ NODES: dict[str, Node] = {
 «رفع اساسي» لمالك القروب الأصلي ومطور البوت بس.
 القوائم: <code>المالكين</code>، <code>المالكين الأساسيين</code>، <code>الأساسيين</code>، <code>المنشئين</code>، <code>المدراء</code>، <code>الادمنية</code>، <code>المميزين</code>، <code>المطورين</code>، <code>المطورين الثانويين</code>.""",
                     action=("👑 إدارة الرتب", "zina:roles")),
-    "m_toggles": Node("🎛 التفعيل والتعطيل", """🎛 <b>التفعيل والتعطيل</b> — للمدير وفوق
+    "m_toggles": Node("🎛 التفعيل والتعطيل", """🎛 <b>التفعيل والتعطيل</b> — للمدير وفوق (أو من الأزرار تحت: 🟢 مفعّل، 🔴 معطّل)
 <code>تفعيل</code> / <code>تعطيل</code> + : الحماية، الرابط، الآيدي، الردود، الردود العامة، الهمس، الرفع، الطرد، من ضافني، اطردني، الالعاب، الموسيقى.
 مثال: <code>تفعيل الرابط</code> / <code>تعطيل الرابط</code>، <code>تفعيل الردود العامة</code> / <code>تعطيل الردود العامة</code>، <code>تفعيل الالعاب</code> / <code>تعطيل الالعاب</code>، <code>تشغيل الموسيقى</code> / <code>ايقاف الموسيقى</code>.
 <code>تشغيل المراقب</code> / <code>ايقاف المراقب</code> — مراقب مناداة المالك.
@@ -134,8 +141,7 @@ NODES: dict[str, Node] = {
 <code>اضف نقاط</code> / <code>خصم نقاط</code> بالرد على العضو ثم العدد.""", action=("⭐ النقاط والمتصدرون", "zina:points")),
     "m_misc": Node("🧩 أوامر ثانية للمدراء", """🧩 <b>أوامر ثانية للمدراء</b>
 <code>تفعيل التشويش</code> / <code>تعطيل التشويش</code> بالرد على صورة.
-<code>حذف ردي</code> بالرد — يحذف رد عضو.
-<code>انهاء احكام</code> لإنهاء لعبة احكام."""),
+<code>حذف ردي</code> — تحذف ردك أنت، وبالرد على عضو تحذف رده (للمالك وفوق)."""),
 
     # ═══════════════════════════ 4) المالكين ═══════════════════════════
     "own": Node("👑 أوامر المالكين", "👑 <b>أوامر المالكين</b> — للمالك وما فوق\nاختر القسم:",
@@ -220,6 +226,7 @@ NODES: dict[str, Node] = {
 <code>ايدي</code> / <code>ا</code> — بطاقة الآيدي. <code>رتبتي</code>، <code>صلاحياتي</code>، <code>تعديلاتي</code>، <code>تفاعلي</code>.
 <code>اسمي</code>، <code>لقبي</code>، <code>البايو</code> / <code>نبذتي</code>، <code>افتار</code>، <code>معرف ايموجي</code>.
 <code>انا ولد</code> / <code>انا بنت</code> عشان يخاطبك الذكاء بصيغتك، <code>جنسي</code> و<code>مسح جنسي</code>.
+🖤 <code>اعجاباتي</code> — عدد إعجاباتك. <code>اهداء 100 اعجاب</code> بالرد على شخص — تهديه من إعجاباتك.
 <code>اضف ردي</code> / <code>ردي</code> / <code>إعدادات ردي</code> — ردك الشخصي، و<code>تفعيل ردي</code> / <code>تعطيل ردي</code>، <code>تفعيل ردي بالصورة</code> / <code>تعطيل ردي بالصورة</code>.
 <code>الساعة</code>، <code>التاريخ</code>، <code>المالك</code>، <code>المطور</code>، <code>زينا</code>."""),
     "g_bank": Node("💰 البنك والنقاط", """💰 <b>البنك والنقاط</b>
@@ -240,26 +247,46 @@ NODES: dict[str, Node] = {
 
     # ═══════════════════════════ 7) Dev ═══════════════════════════
     "dev": Node("🧑‍💻 7. أوامر Dev", "🧑‍💻 <b>أوامر Dev</b> — للمطورين بس\nاختر القسم:",
-                ("d_panel", "d_global", "d_owner"), pickable=False),
+                ("d_panel", "d_global", "d_bcast", "d_owner"), pickable=False),
     "d_panel": Node("🧰 لوحة المطورين", """🧰 <b>لوحة المطورين</b>
 <code>/dev</code> / <code>لوحة المطورين</code>، <code>فريق زينا</code>، <code>سجل المطورين</code>، <code>فحص زينا</code>، <code>إحصائيات زينا</code>.
 <code>تعيين مطور الرتبة الآيدي</code> و<code>سحب رتبة مطور الآيدي</code>، <code>فريق المطورين</code>، <code>رتبتي المطور</code> / <code>صلاحياتي كمطور</code>.
 رتبة «مطور» المرفوعة من أي قروب تشتغل بكل القروبات.""", pickable=False),
     "d_global": Node("🌐 الأوامر العامة", """🌐 <b>الأوامر العامة (كل القروبات)</b> — للمطورين
 <code>اضف رد عام</code>، <code>اضف رد مميز عام</code> / <code>مسح رد مميز عام الكلمة</code>، <code>اضف امر عام</code>، <code>ضع تفاعل عام</code>.
-<code>تشغيل الذكاء للجميع</code> / <code>ايقاف الذكاء للجميع</code> — الذكاء بكل القروبات.""",
+<code>تشغيل الذكاء للجميع</code> / <code>ايقاف الذكاء للجميع</code> — الذكاء بكل القروبات.
+للمطور وفوق: <code>ضع تفاعل</code> / <code>ضع تفاعل عام</code> تفاعلات الكلمات.
+🌐 للمطور الثانوي ومالك البوت بس (بالرد أو اليوزر أو الآيدي):
+<code>حظر عام</code> — ينحظر من كل القروبات اللي فيها زينا، وأي قروب يدخله بعدين. <code>الغاء حظر عام</code> يرجعه.
+<code>كتم عام</code> — رسايله تنحذف وينكتم بكل القروبات. <code>الغاء كتم عام</code> يرجعه.
+<code>المحظورين عام</code> / <code>المكتومين عام</code> — القوائم.""",
                      pickable=False),
+    "d_bcast": Node("📣 إذاعة المطورين", """📣 <b>إذاعة المطورين</b> — للمطور والمطور الثانوي ومالك البوت
+<b>بالأزرار:</b> اضغط «📣 ابدأ إذاعة» تحت (أو أرسل <code>اذاعة</code> بخاص البوت) ← تختار لمين ← ترسل الرسالة ← تأكد ← تنرسل.
+<b>أو بالأوامر:</b> رد على الرسالة اللي تبي تذيعها (نص، صورة، فيديو، صوت…) أو اكتب الكلام بعد الأمر:
+<code>اذاعة خاص</code> — لكل مشتركين البوت بخاصهم.
+<code>اذاعة قروبات</code> — لكل القروبات والقنوات، و<code>اذاعة قروبات بالتثبيت</code> مع التثبيت.
+<code>اذاعة عام</code> — للكل (القروبات والقنوات + المشتركين)، و<code>اذاعة عام بالتثبيت</code>.
+<code>ايقاف الاذاعة</code> — يوقف إذاعتك (ومالك البوت يوقف أي إذاعة).
+لو البوت انعاد تشغيله الإذاعة تكمل من حيث وقفت.""", pickable=False, action=("📣 ابدأ إذاعة", "bc:start")),
     "d_owner": Node("👑 أوامر مطور البوت", """👑 <b>أوامر مطور البوت الأساسي</b>
-<code>اذاعة خاص</code> / <code>اذاعة قروبات</code> / <code>اذاعة عام</code> (+ <code>بالتثبيت</code>) بالرد على الرسالة أو بعد الأمر، و<code>ايقاف الاذاعة</code>.
 <code>تحديث البوت</code> — يسحب آخر تحديث ويرجع يكمل من حيث وقف. <code>اعادة تشغيل البوت</code>.
 <code>ضع قروب المطور</code> أو <code>ضع قناة المطور</code> — قروب أو قناة يوصلها «نادي المطور» و«صيح» لك، إضافة زينا وحظرها والمشتركين الجدد (يوزر/آيدي/منشور محوّل)، و<code>حذف قروب المطور</code> / <code>حذف قناة المطور</code> (الاسم القديم: <code>ضع اشعارات المطورين</code>).
 <code>تغير يوزر المطور</code> — يغيّر اللي يطلع بأمر «المطور».
-<code>اختيار ميزات زينا</code> — تختار أي أوامر تطلع بزر «ميزات بوت زينا».""", pickable=False),
+<code>اختيار ميزات زينا</code> — تختار أي أوامر تطلع بزر «ميزات بوت زينا»، و<code>ازالة ميزات زينا</code> — تشيل أي ميزة منه (حتى الأساسية).
+⛔ <code>منع زينا</code> + رابط القروب/القناة (أو يوزرها أو آيديها، أو الأمر لحاله داخل القروب) — كل ما أحد يضيفها تعتذر وتغادر، و<code>الغاء منع زينا</code> + الرابط، و<code>القروبات الممنوعة</code>.
+🚫 <code>منع من البوت</code> بالرد أو اليوزر أو الآيدي — زينا ما تنفذ له أي شي بأي قروب (أوامر، ميوزك، نايا، أزرار) بدون كتم ولا حظر، و<code>الغاء منع من البوت</code>، و<code>الممنوعين من البوت</code>.""", pickable=False),
 
     # ═══════════════════════════ ✨ ميزات بوت زينا ═══════════════════════════
     "feat": Node("✨ ميزات بوت زينا ✨", "✨ <b>ميزات بوت زينا</b>\nإضافات ما تلقاها بأي بوت ثاني:",
-                 ("f_contests", "naya", "f_music_panel", "f_favs", "f_top", "f_ai", "g_question", "wh", "f_log"),
+                 ("f_contests", "naya", "f_music_panel", "f_favs", "f_top", "f_ai", "g_question", "wh", "f_log",
+                  "f_likes"),
                  style=GREEN, pickable=False),
+    "f_likes": Node("🖤 إهداء الإعجابات", """🖤 <b>إهداء الإعجابات</b>
+الإعجابات صار لها قيمة: كل واحد يقدر يهدي من إعجاباته لأي أحد.
+<code>اهداء 100 اعجاب</code> بالرد على الشخص — تنخصم منك وتنضاف له.
+<code>اعجاباتي</code> — تشوف كم إعجاب عندك، و<code>توب الاعجابات</code> لأكثر الناس إعجابات.
+والمطور يهدي اللي يضيفون زينا وينشرونها 🎁"""),
     "f_log": Node("📡 قروب السجل", """📡 <b>قروب السجل</b> — لمالك القروب والأساسي وفوق
 اكتب داخل قروبك <code>ضع قروب السجل</code> وبعده يوزر القروب أو القناة (أو الأمر لحاله وحوّل رسالة منه)، وزينا لازم تكون مشرفة فيه.
 يوصله كل اللي يصير بقروبك:
@@ -331,7 +358,7 @@ LEGACY_SECTIONS = {
     "services": "g_service", "shortcuts": "shortcuts", "custom": "shortcuts", "channels": "fun",
     "profile": "g_member", "economy": "g_bank", "media": "g_music", "developers": "dev",
 }
-DEV_NODES = {"dev", "d_panel", "d_global", "d_owner"}
+DEV_NODES = {"dev", "d_panel", "d_global", "d_bcast", "d_owner"}
 _PARENTS: dict[str, str] = {}
 for _key, _node in NODES.items():
     for _child in _node.children:
@@ -353,7 +380,13 @@ async def is_developer(user_id: int) -> bool:
         return True
     try:
         from zina.developers import is_developer as team_member
-        return await team_member(user_id)
+        if await team_member(user_id):                      # فريق المطورين («تعيين مطور»)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from zina.roles import group_developer_role       # «رفع مطور / رفع مطور ثانوي» بأي قروب
+        return bool(await group_developer_role(user_id))
     except Exception:  # noqa: BLE001
         return False
 
@@ -387,6 +420,23 @@ async def developer_url(bot) -> str | None:
 async def _featured_table() -> None:
     await execute("CREATE TABLE IF NOT EXISTS zeena_featured(node TEXT PRIMARY KEY, "
                   "added_at DATETIME DEFAULT CURRENT_TIMESTAMP)")
+
+
+async def hidden_builtin() -> set[str]:
+    """ميزات زينا الأساسية اللي شالها المطور بـ«ازالة ميزات زينا»."""
+    try:
+        await execute("CREATE TABLE IF NOT EXISTS zeena_featured_hidden(node TEXT PRIMARY KEY)")
+        rows = await all_rows("SELECT node FROM zeena_featured_hidden")
+    except Exception:  # noqa: BLE001
+        return set()
+    return {row[0] for row in rows}
+
+
+async def current_features() -> list[str]:
+    """اللي يطلع بزر «ميزات بوت زينا» الحين: الأساسية (إلا المشالة) + اللي اختارها المطور."""
+    builtin = NODES["feat"].children
+    hidden = await hidden_builtin()
+    return [key for key in builtin if key not in hidden] + [key for key in await featured_nodes() if key not in builtin]
 
 
 async def featured_nodes() -> list[str]:
@@ -495,7 +545,7 @@ async def node_view(key: str, owner_id: int, page: int, chat_id: int | None,
     page = max(0, min(page, len(pages) - 1))
     body = pages[page]
     if key == "feat":
-        children = list(node.children) + [k for k in await featured_nodes() if k not in node.children]
+        children = await current_features()
     else:
         children = list(node.children)
     for index in range(0, len(children), 2):
@@ -564,8 +614,8 @@ PICK_PAGE = 8
 
 
 async def picker_view(owner_id: int, page: int) -> tuple[str, InlineKeyboardMarkup]:
-    keys = pickable_nodes()
-    chosen = set(await featured_nodes())
+    keys = pickable_nodes() + list(NODES["feat"].children)     # الأساسية آخر شي (تقدر تشيلها وترجعها)
+    chosen = set(await current_features())
     pages = max(1, (len(keys) + PICK_PAGE - 1) // PICK_PAGE)
     page = max(0, min(page, pages - 1))
     rows = []
@@ -587,12 +637,60 @@ async def picker_view(owner_id: int, page: int) -> tuple[str, InlineKeyboardMark
 
 
 async def toggle_featured(key: str) -> bool:
+    if key in NODES["feat"].children:                          # ميزة أساسية: نخفيها أو نرجعها
+        await hidden_builtin()
+        if await one("SELECT 1 FROM zeena_featured_hidden WHERE node=?", (key,)):
+            await execute("DELETE FROM zeena_featured_hidden WHERE node=?", (key,))
+            return True
+        await execute("INSERT INTO zeena_featured_hidden(node) VALUES(?)", (key,))
+        return False
     await _featured_table()
     if await one("SELECT 1 FROM zeena_featured WHERE node=?", (key,)):
         await execute("DELETE FROM zeena_featured WHERE node=?", (key,))
         return False
     await execute("INSERT INTO zeena_featured(node) VALUES(?)", (key,))
     return True
+
+
+async def remove_feature(key: str) -> bool:
+    """يشيل الميزة من «ميزات زينا» (أساسية أو مختارة). False لو مو موجودة أصلاً."""
+    if key not in await current_features():
+        return False
+    if key in NODES["feat"].children:
+        await execute("INSERT OR IGNORE INTO zeena_featured_hidden(node) VALUES(?)", (key,))
+    else:
+        await execute("DELETE FROM zeena_featured WHERE node=?", (key,))
+    return True
+
+
+async def remover_view(owner_id: int, page: int) -> tuple[str, InlineKeyboardMarkup]:
+    keys = await current_features()
+    pages = max(1, (len(keys) + PICK_PAGE - 1) // PICK_PAGE)
+    page = max(0, min(page, pages - 1))
+    rows = [[button(f"❌ {NODES[key].label}", _cb(owner_id, f"rm:{key}:{page}"), RED)]
+            for key in keys[page * PICK_PAGE:(page + 1) * PICK_PAGE]]
+    nav = []
+    if page > 0:
+        nav.append(button("⬅️ السابق", _cb(owner_id, f"rk:{page - 1}"), BLUE))
+    if pages > 1:
+        nav.append(button(f"{page + 1}/{pages}", _cb(owner_id, "noop")))
+    if page < pages - 1:
+        nav.append(button("التالي ➡️", _cb(owner_id, f"rk:{page + 1}"), BLUE))
+    if nav:
+        rows.append(nav)
+    rows.append([button("✨ معاينة ميزات زينا", _cb(owner_id, "n:feat"), GREEN)])
+    text = ("🗑 <b>ازالة ميزات زينا</b>\n"
+            + (f"اضغط ❌ على الميزة اللي تبي تشيلها من زر «ميزات بوت زينا». الموجود: {len(keys)}\n"
+               "<i>ترجعها بأمر «اختيار ميزات زينا».</i>" if keys else "ما فيه ميزات بزر «ميزات بوت زينا» الحين."))
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def open_remover(message: Message) -> None:
+    if not message.from_user or message.from_user.id not in OWNER_IDS:
+        await message.reply("⛔ «ازالة ميزات زينا» لمطور البوت الأساسي بس.")
+        return
+    text, markup = await remover_view(message.from_user.id, 0)
+    await message.answer(text, reply_markup=markup)
 
 
 async def open_picker(message: Message) -> None:
@@ -626,6 +724,22 @@ async def handle_callback(query: CallbackQuery) -> None:
         await query.answer("هذي معاينة بس 👀")
     elif action == "report":
         await query.answer("المطور ما حط يوزر لحسابه بعد — جرّب أمر «المطور» ومنه تفتح خاصه.", show_alert=True)
+    elif action in {"rk", "rm"}:
+        if user_id not in OWNER_IDS:
+            await query.answer("لمطور البوت الأساسي بس.", show_alert=True)
+            return
+        note = None
+        if action == "rm" and len(parts) >= 4 and parts[3] in NODES:
+            note = "🗑 انشالت من ميزات زينا" if await remove_feature(parts[3]) else "انشالت من قبل"
+            page = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
+        else:
+            page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+        text, markup = await remover_view(user_id, page)
+        try:
+            await query.message.edit_text(text, reply_markup=markup)
+        except TelegramAPIError:
+            pass
+        await query.answer(note or "")
     elif action in {"pk", "pt"}:
         if user_id not in OWNER_IDS:
             await query.answer("لمطور البوت الأساسي بس.", show_alert=True)
