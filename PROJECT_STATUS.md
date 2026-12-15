@@ -1245,3 +1245,8 @@
 - Round 29 follow-up: the destination can be a channel OR a group, and every command has a «قروب» spelling too:
   `ضع قروب المطور` / `حذف قروب المطور` and `ضع قروب السجل` / `حذف قروب السجل`. The «قناة» spellings still work.
   Per the user, ONLY the group log was added to «✨ ميزات بوت زينا» (node `f_log`, «📡 قروب السجل»). The developer channel/group is NOT listed there.
+
+## Round 30 — the «🧑‍💻 7. أوامر Dev» button opens for members raised as developer
+- Bug: `command_menu.is_developer` only checked `developer_team` («تعيين مطور»). Members raised with «رفع مطور / رفع مطور ثانوي» in a group got «هذا الزر خاص بالمطورين فقط».
+- Fix: it now also accepts `roles.group_developer_role` (a global developer rank raised in any group). The permissions of the commands themselves are unchanged.
+- Test: `test_dev_button_opens_for_members_raised_as_developer`.

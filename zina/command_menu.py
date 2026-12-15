@@ -353,7 +353,13 @@ async def is_developer(user_id: int) -> bool:
         return True
     try:
         from zina.developers import is_developer as team_member
-        return await team_member(user_id)
+        if await team_member(user_id):                      # فريق المطورين («تعيين مطور»)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from zina.roles import group_developer_role       # «رفع مطور / رفع مطور ثانوي» بأي قروب
+        return bool(await group_developer_role(user_id))
     except Exception:  # noqa: BLE001
         return False
 

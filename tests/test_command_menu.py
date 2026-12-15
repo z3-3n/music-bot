@@ -147,6 +147,23 @@ class MenuFlowTests(DispatcherHarness):
         await self.press(OWNER, f"cmdmenu:{OWNER_ID}:n:dev")
         self.assertIn("أوامر Dev", self.last_markup().text)
 
+    async def test_dev_button_opens_for_members_raised_as_developer(self):
+        from zina.db import execute
+
+        dev, second = self.member(), self.member()
+        await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?)", (GROUP.id, dev.id, "مطور"))
+        await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?)", (-100999, second.id, "مطور ثانوي"))
+        for user in (dev, second):                       # «رفع مطور» بأي قروب يفتح زر Dev
+            await self.press(user, f"cmdmenu:{user.id}:n:dev")
+            self.assertEqual(self.alerts(), [])
+            self.assertIn("أوامر Dev", self.last_markup().text)
+            await self.press(user, f"cmdmenu:{user.id}:n:d_panel")
+            self.assertIn("لوحة المطورين", self.last_markup().text)
+        team = self.member()
+        await execute("INSERT INTO developer_team(user_id,role,assigned_by) VALUES(?,?,?)", (team.id, "مطور", OWNER_ID))
+        self.assertTrue(await cm.is_developer(team.id))
+        self.assertFalse(await cm.is_developer(self.member().id))
+
     async def test_buttons_belong_to_menu_owner_and_old_start_button_works(self):
         member = self.member()
         await self.press(member, f"cmdmenu:{OWNER_ID}:n:prot")
