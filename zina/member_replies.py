@@ -210,6 +210,10 @@ async def save_member_reply_keyword(message: Message):
 async def _notify_reply_owner(message: Message, owner_id: int):
     if not message.from_user or message.from_user.id == owner_id:
         return
+    from zina.config import OWNER_IDS
+
+    if owner_id in OWNER_IDS:      # طلب المطور: ما ينبهه إلا «نادي المطور» و«صيح»
+        return
     requester = message.from_user
     requester_link = f'<a href="tg://user?id={requester.id}">{html.escape(requester.full_name)}</a>'
     group_link = ""

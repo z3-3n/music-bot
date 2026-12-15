@@ -1,6 +1,7 @@
 import html
 import logging
 import re
+import time
 
 from aiogram import F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
@@ -27,6 +28,8 @@ MENTION_RE = re.compile(r"(?<!\w)@([A-Za-z0-9_]{5,})")
 
 def _link_target(value: str):
     value = (value or "").strip().lstrip("+").strip()
+    if re.fullmatch(r"-100\d{5,}", value):         # آيدي القناة الخاصة (-100…)
+        return int(value)
     if value.startswith("@"):
         username = value[1:]
         return "@" + username if re.fullmatch(r"[A-Za-z0-9_]{5,}", username) else None
@@ -50,9 +53,10 @@ async def _is_bot_admin(bot, chat_id: int) -> bool:
 
 
 async def _save_destination(message: Message, key: str, raw: str):
-    target = _link_target(raw)
+    target = raw if not isinstance(raw, str) else _link_target(raw)
     if not target:
-        await message.reply("أرسل رابطاً عاماً بصيغة @username أو https://t.me/username. روابط الدعوة الخاصة لا يمكن التحقق منها تلقائياً.")
+        await message.reply("اكتب يوزر القناة (@username) أو رابطها أو آيديها (-100…)، "
+                            "أو اكتب الأمر لحاله وحوّل لي أي منشور من القناة (للقنوات الخاصة).")
         return
     try:
         chat = await message.bot.get_chat(target)
@@ -62,6 +66,16 @@ async def _save_destination(message: Message, key: str, raw: str):
         if not await _is_bot_admin(message.bot, chat.id):
             await message.reply("يجب إضافة زينا إلى الوجهة ورفعه مشرفاً أولاً.")
             return
+        if key == "group" and chat.id == message.chat.id:
+            await message.reply("اختر قناة أو قروب ثاني غير القروب نفسه.")
+            return
+        hello = ("📡 <b>تم ربط هذي القناة بإشعارات مطور زينا</b>\n"
+                 "هنا يوصل: «نادي المطور»، «صيح» للمطور، إضافة زينا لقروب/قناة أو رفعها مشرفة، حظرها وإزالتها، "
+                 "والمشتركين الجدد.") if key == "developers" else (
+                 f"📡 <b>تم ربط هذي القناة بسجل {html.escape(message.chat.title or 'المجموعة')}</b>\n"
+                 "هنا يوصل: الحظر والكتم والطرد والتحذير، رفع وتنزيل الرتب، دخول وخروج الأعضاء، "
+                 "تغيير اسم وصورة القروب والتثبيت، تقرير نشاط كل يوم، وتقرير نايا الأسبوعي.")
+        await message.bot.send_message(chat.id, hello, disable_web_page_preview=True)
         await execute(
             "INSERT INTO developer_alert_destinations(scope,source_chat_id,target_chat_id,target_title,target_username) "
             "VALUES(?,?,?,?,?) ON CONFLICT(scope,source_chat_id) DO UPDATE SET "
@@ -81,15 +95,46 @@ async def _send_owner_dm(bot, text: str):
             logger.info("Could not DM configured ZEENA owner %s; owner may not have started the bot", owner_id)
 
 
-async def _send_dev_channel(bot, text: str):
+async def _send_dev_channel(bot, text: str) -> bool:
     row = await one(
         "SELECT target_chat_id FROM developer_alert_destinations WHERE scope='developers' AND source_chat_id=0"
     )
     if row:
         try:
             await bot.send_message(row[0], text, disable_web_page_preview=True)
+            return True
         except TelegramAPIError:
             logger.exception("Could not deliver ZEENA developer alert channel notification")
+    return False
+
+
+async def send_group_log(bot, chat_id: int, text: str) -> bool:
+    """منشور جاهز (تقرير نايا/تقرير النشاط) لقناة سجل القروب — بدون ترويسة التنبيه."""
+    setting = await one("SELECT enabled FROM group_alert_settings WHERE chat_id=?", (chat_id,))
+    if setting and not setting[0]:
+        return False
+    row = await one(
+        "SELECT target_chat_id FROM developer_alert_destinations WHERE scope='group' AND source_chat_id=?",
+        (chat_id,),
+    )
+    if not row:
+        return False
+    try:
+        await bot.send_message(row[0], text, disable_web_page_preview=True)
+        return True
+    except TelegramAPIError:
+        logger.info("Could not deliver group log post for %s", chat_id)
+        return False
+
+
+async def notify_owner_shout(bot, message: Message, target_id: int) -> None:
+    """«صيح» على مطور البوت: يوصل كمان لقناة إشعارات المطور."""
+    if target_id not in OWNER_IDS or not message.from_user:
+        return
+    chat = message.chat
+    group = f'<a href="{_chat_link(chat)}">{html.escape(chat.title or "المجموعة")}</a>'
+    await _send_dev_channel(bot, f"📣 <b>صيح للمطور</b>\nالمنادي: {await _format_person(bot, message.from_user)}\n"
+                                 f"المجموعة: {group}")
 
 
 async def notify_group_event(bot, chat, actor, target, action: str, details: str = ""):
@@ -176,23 +221,100 @@ async def call_developer(message: Message):
     await _send_dev_channel(message.bot, notice)
 
 
-@router.message(F.text.regexp(r"^(?:\.)?ضع قروب الانذارات(?:\s+)(.+)$"))
-async def set_group_alerts(message: Message):
+GROUP_SET_RE = re.compile(r"^\.?(?:ضع قروب الانذارات|ضع قناة السجل|ضع قناة الانذارات)(?:\s+(.+))?$")
+DEV_SET_RE = re.compile(r"^\.?(?:ضع اشعارات المطورين|ضع قناة المطور|ضع قناة اشعارات المطور)(?:\s+(.+))?$")
+GROUP_DEL_RE = re.compile(r"^\.?(?:حذف قروب الانذارات|حذف قناة السجل|حذف قناة الانذارات)$")
+DEV_DEL_RE = re.compile(r"^\.?(?:حذف اشعارات المطورين|حذف قناة المطور|حذف قناة اشعارات المطور)$")
+PENDING_SECONDS = 300
+# (الشات، الشخص) ← (النوع، وقت الانتهاء): الأمر لحاله ← ينتظر منشور محوّل من القناة
+_PENDING: dict[tuple[int, int], tuple[str, float]] = {}
+_ASK_FORWARD = ("📡 حوّل لي هنا أي منشور من القناة (خلال 5 دقايق)، أو اكتب يوزرها/رابطها/آيديها بعد الأمر.\n"
+                "ولا تنسى ترفع زينا مشرفة فيها بصلاحية النشر.")
+
+
+async def _group_log_allowed(message: Message) -> bool:
     if not message.from_user or message.chat.type == "private":
-        await message.reply("نفّذ الأمر داخل المجموعة التي تريد ربطها بقروب الإنذارات.")
-        return
-    if await power(message.bot, message.chat.id, message.from_user.id) < BASIC_POWER:
-        await message.reply("ضبط قروب الإنذارات متاح للمالك الأساسي وما فوق.")
-        return
-    await _save_destination(message, "group", message.text.split(maxsplit=3)[3])
+        await message.reply("نفّذ الأمر داخل المجموعة التي تريد ربطها بقناة السجل.")
+        return False
+    if await power(message.bot, message.chat.id, message.from_user.id) >= BASIC_POWER:
+        return True
+    try:
+        member = await message.bot.get_chat_member(message.chat.id, message.from_user.id)
+        if getattr(member.status, "value", member.status) == "creator":
+            return True
+    except TelegramAPIError:
+        pass
+    await message.reply("ضبط قناة السجل متاح للمالك الأساسي ومالك المجموعة وما فوق.")
+    return False
 
 
-@router.message(F.text.regexp(r"^(?:\.)?ضع اشعارات المطورين(?:\s+)(.+)$"))
+@router.message(F.text.regexp(GROUP_SET_RE))
+async def set_group_alerts(message: Message):
+    if not await _group_log_allowed(message):
+        return
+    raw = GROUP_SET_RE.match(message.text.strip()).group(1)
+    if not raw:
+        _PENDING[(message.chat.id, message.from_user.id)] = ("group", time.monotonic() + PENDING_SECONDS)
+        await message.reply(_ASK_FORWARD)
+        return
+    await _save_destination(message, "group", raw)
+
+
+@router.message(F.text.regexp(DEV_SET_RE))
 async def set_developer_alerts(message: Message):
     if not message.from_user or message.from_user.id not in OWNER_IDS:
         await message.reply("هذا الأمر مخصص للمالك الأساسي للبوت.")
         return
-    await _save_destination(message, "developers", message.text.split(maxsplit=3)[3])
+    raw = DEV_SET_RE.match(message.text.strip()).group(1)
+    if not raw:
+        _PENDING[(message.chat.id, message.from_user.id)] = ("developers", time.monotonic() + PENDING_SECONDS)
+        await message.reply(_ASK_FORWARD)
+        return
+    await _save_destination(message, "developers", raw)
+
+
+@router.message(F.text.regexp(GROUP_DEL_RE))
+async def remove_group_alerts(message: Message):
+    if not await _group_log_allowed(message):
+        return
+    await execute("DELETE FROM developer_alert_destinations WHERE scope='group' AND source_chat_id=?",
+                  (message.chat.id,))
+    await message.reply("🗑 تم حذف قناة سجل المجموعة.")
+
+
+@router.message(F.text.regexp(DEV_DEL_RE))
+async def remove_developer_alerts(message: Message):
+    if not message.from_user or message.from_user.id not in OWNER_IDS:
+        await message.reply("هذا الأمر مخصص للمالك الأساسي للبوت.")
+        return
+    await execute("DELETE FROM developer_alert_destinations WHERE scope='developers' AND source_chat_id=0")
+    await message.reply("🗑 تم حذف قناة إشعارات المطور — يبقى يوصلك بالخاص مثل قبل.")
+
+
+def _forwarded_chat(message: Message):
+    origin = getattr(message, "forward_origin", None)
+    return getattr(origin, "chat", None) or getattr(origin, "sender_chat", None) or getattr(
+        message, "forward_from_chat", None)
+
+
+class PendingForwardFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.from_user or not _PENDING:
+            return False
+        key = (message.chat.id, message.from_user.id)
+        pending = _PENDING.get(key)
+        if not pending:
+            return False
+        if pending[1] < time.monotonic():
+            _PENDING.pop(key, None)
+            return False
+        return _forwarded_chat(message) is not None
+
+
+@router.message(PendingForwardFilter())
+async def pending_forward(message: Message):
+    scope, _expires = _PENDING.pop((message.chat.id, message.from_user.id))
+    await _save_destination(message, scope, _forwarded_chat(message).id)
 
 
 @router.message(F.text.in_({"المطور", ".المطور"}))
@@ -419,7 +541,7 @@ async def owner_mention_monitor(message: Message):
     details = await _format_person(message.bot, message.from_user)
     group = f'<a href="{_chat_link(message.chat)}">{html.escape(message.chat.title or "المجموعة")}</a>'
     report = f"👑 <b>تمت مناداة المالك</b>\nالمنادي: {details}\nالمجموعة: {group}"
-    await _send_owner_dm(message.bot, report)
+    # طلب المطور: ما يوصله خاص إلا «نادي المطور» و«صيح» — المنشن يروح لسجل القروب بس
     await _group_alert(message.bot, message.chat.id, report)
     # Alerts are an additional side effect; continue normal group routing so
     # commands, stats, reactions, and other handlers can process this message.

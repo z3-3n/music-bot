@@ -297,6 +297,11 @@ CREATE TABLE IF NOT EXISTS developer_alert_destinations(
  target_username TEXT,
  PRIMARY KEY(scope,source_chat_id)
 );
+CREATE TABLE IF NOT EXISTS group_daily_reports(
+ chat_id INTEGER NOT NULL,
+ day INTEGER NOT NULL,
+ PRIMARY KEY(chat_id,day)
+);
 CREATE TABLE IF NOT EXISTS group_alert_settings(
  chat_id INTEGER PRIMARY KEY,
  enabled INTEGER NOT NULL DEFAULT 1,

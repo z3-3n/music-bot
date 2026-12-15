@@ -1191,7 +1191,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaises(SkipHandler),
         ):
             await owner_mention_monitor(message)
-        send_dm.assert_awaited_once()
+        send_dm.assert_not_awaited()       # الجولة 29: المنشن ما يوصل خاص المطور — بس لسجل القروب
         group_alert.assert_awaited_once()
 
     async def test_welcome_greeting_uses_escaped_group_title(self):

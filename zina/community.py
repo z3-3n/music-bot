@@ -69,6 +69,9 @@ async def shout_to_member(message: Message):
         await message.answer("ما قدرت أوصل له بالخاص؛ خله يبدأ البوت برسالة /start أولاً.")
         return
     await message.answer(f"📣 تم تنبيه {html.escape(target.full_name)} بالخاص.")
+    from zina.developer_alerts import notify_owner_shout
+
+    await notify_owner_shout(message.bot, message, target.id)
 
 
 @router.message(F.text.startswith(".سحب "))

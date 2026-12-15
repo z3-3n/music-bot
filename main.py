@@ -57,7 +57,7 @@ from zina.member_replies import router as member_replies_router
 from zina.group_owner import router as group_owner_router
 from zina.judgment_game import router as judgment_game_router
 from zina.lookalike import router as lookalike_router
-from zina import channel_bridge
+from zina import channel_bridge, group_reports
 from zina.channel_bridge import router as channel_bridge_router
 from zina.member_lookup import router as member_lookup_router
 from zina.music import router as music_router
@@ -256,6 +256,7 @@ async def main():
     asyncio.create_task(auto_clean_worker(bot))
     asyncio.create_task(football_worker(bot), name="football-scores")
     asyncio.create_task(ai_memory_cleanup_worker())
+    asyncio.create_task(group_reports.worker(bot), name="group-daily-report")
     command_sync_task = asyncio.create_task(
         _set_bot_commands(bot), name="telegram-command-sync"
     )

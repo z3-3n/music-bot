@@ -160,6 +160,30 @@ async def send_private(user_id: int, text: str) -> bool:
         return False
 
 
+async def _group_log_target(chat_id: int) -> int | None:
+    from zina.db import one as main_one      # الوجهات بقاعدة زينا الأساسية (مش قاعدة نايا)
+
+    try:
+        row = await main_one("SELECT target_chat_id FROM developer_alert_destinations WHERE scope='group' "
+                             "AND source_chat_id=?", (chat_id,))
+    except Exception:  # noqa: BLE001
+        return None
+    return int(row[0]) if row else None
+
+
+async def _send_group_log(chat_id: int, text: str) -> bool:
+    from zina.developer_alerts import send_group_log
+    from zina.social import service
+
+    if service.BOT is None:
+        return False
+    try:
+        return await send_group_log(service.BOT, chat_id, "🌸 <b>تقرير نايا الأسبوعي</b>\n\n" + text)
+    except Exception as exc:  # noqa: BLE001
+        log.info("📊 ما قدرت أرسل التقرير لقناة سجل %s: %s", chat_id, exc)
+        return False
+
+
 async def weekly_tick(chat_id: int, now: float | None = None) -> int:
     """كل سبت الصبح: تقرير الأسبوع اللي خلص للمشتركين. يرجّع كم واحد وصله."""
     due = [p for p in stars.due_periods(now) if p[0] == "week"]
@@ -171,10 +195,13 @@ async def weekly_tick(chat_id: int, now: float | None = None) -> int:
         return 0
     subs = await subscribers(chat_id)
     sent = 0
-    if subs:
+    log_target = await _group_log_target(chat_id)
+    if subs or log_target:
         await stars.flush()
         text = await build(chat_id, stars.day_epoch(start_day), stars.day_epoch(end_day), "الأسبوع اللي خلص")
         for user_id in subs:
             sent += await send_private(user_id, text)
+        if log_target:                          # «ضع قناة السجل»: التقرير يوصل قناة القروب كمان
+            await _send_group_log(chat_id, text)
     await stars.mark_done(chat_id, key, f"sent {sent}/{len(subs)}")
     return sent

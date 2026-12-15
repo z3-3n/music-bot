@@ -1220,7 +1220,7 @@
 - `رتب التسلية` was checked: it exists (a list of 28 entertainment sections); unchanged.
 - Tests: `tests/test_targets_and_multi_ranks.py` (13). Suite 1098 OK.
 
-## Round 27 — colored command menu, ordered by rank
+## Round 28 — colored command menu, ordered by rank
 - New `zina/command_menu.py` (the old sections in `owner_commands.py` now delegate to it). Buttons use Bot API 9.4 `style` (primary/success/danger); aiogram 3.22 passes the extra field through, so no upgrade was needed.
 - Home: 1 أوامر الحماية · 2 أوامر الادمنية · 3 أوامر المدراء · 4 أوامر المالكين · 5 أوامر المالك الأساسي · 6 أوامر التسلية والألعاب (blue) · 7 أوامر Dev (visible to all; non-developers get the alert «هذا الزر خاص بالمطورين فقط.»), then two long buttons: «✨ ميزات بوت زينا ✨» (green) and «📩 ارسل ميزة او امر او خلل للمطور…» (red, opens `t.me/<developer username>` from «تغير يوزر المطور» or the owner's username; if neither has a username it shows an alert).
 - Each section has sub-buttons per command group, with real panel shortcuts (locks, security, roles, features, panel, competitions, responses, points). Back button «↩️ رجوع» plus «🏠 الرئيسية» (red). Shared nodes such as لعبة السؤال return to wherever they were opened from.
@@ -1230,3 +1230,15 @@
 - Test `test_every_known_command_is_in_the_menu` keeps every KNOWN_COMMANDS entry (minus synonyms) present in the menu.
 - Tests: `tests/test_command_menu.py` (15). Suite 1106 OK.
 - **Standing rule (owner):** for every new feature from now on, ask the owner whether it should be added to «ميزات بوت زينا».
+
+## Round 29 — notification channels (developer + group log) and fewer DMs to the developer
+- **Fewer DMs to the bot owner:** a member-reply keyword no longer DMs OWNER_IDS (other members are still notified as before).
+  An @mention of the owner no longer DMs him either; it only goes to the group log channel. The owner is DMed only by «نادي المطور» and «صيح» (reply to his message).
+- **Developer channel** (OWNER_IDS only): `ضع قناة المطور` (old name `ضع اشعارات المطورين` still works) / `حذف قناة المطور`.
+  It receives: «نادي المطور», «صيح» aimed at the owner, Zeena added/promoted/banned/removed, private block, and new subscribers (`owner_notify._dm_owners` → also `_send_dev_channel`). DMs continue as before.
+- **Group log channel** (basic+ or the group creator): `ضع قناة السجل` (old name `ضع قروب الانذارات`) / `حذف قناة السجل`; on/off is `تفعيل/تعطيل الانذارات`.
+  It already received ban/kick/mute/warn, rank raises and lowers, join/leave, title/photo/pin changes. New: the weekly Naya report (`social/report.weekly_tick`) and a **daily activity report**
+  (`zina/group_reports.py`: messages, active members, top 5 by linked name, moderation actions, Naya activity), sent once a day between 00:00 and 06:00 local time and skipped on empty days (table `group_daily_reports`).
+- Linking accepts @username, t.me link, numeric `-100…` id, or the bare command followed by a forwarded post (works for private channels).
+  Zeena must be admin in the channel; a welcome post confirms posting rights.
+- Tests: `tests/test_log_channels.py`.

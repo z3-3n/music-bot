@@ -127,7 +127,14 @@ async def notify_owner_membership(event: ChatMemberUpdated, bot) -> bool:
 
 
 async def _dm_owners(bot, text: str, skip: int | None = None) -> bool:
+    """خاص مالك البوت (مثل قبل) + قناة إشعارات المطور لو محددة («ضع قناة المطور»)."""
     sent = False
+    try:
+        from zina.developer_alerts import _send_dev_channel
+
+        sent = await _send_dev_channel(bot, text)
+    except Exception as exc:  # noqa: BLE001 — القناة إضافة؛ ما توقف الخاص
+        logger.info("قناة إشعارات المطور ما وصلت: %s", exc)
     for owner_id in OWNER_IDS:
         if owner_id == skip:  # المالك نفسه هو صاحب الحدث → ما نراسله عن نفسه
             continue
