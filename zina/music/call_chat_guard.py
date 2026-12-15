@@ -43,17 +43,15 @@ async def protection_enabled(chat_id: int) -> bool:
     cached = _ENABLED_CACHE.get(chat_id)
     if cached and now - cached[0] < _ENABLED_TTL:
         return cached[1]
-    from zina.db import one
     from zina.group_controls import is_feature_enabled
 
     enabled = False
     try:
         enabled = await is_feature_enabled(chat_id, "call_swear_monitor", False)
         if not enabled:
-            row = await one(
-                "SELECT enabled FROM content_locks WHERE chat_id=? AND content_type='insults'", (chat_id,)
-            )
-            enabled = bool(row and row[0])
+            from zina.command_locks import is_content_locked
+
+            enabled = await is_content_locked(chat_id, "insults")   # «قفل السب» مقفول افتراضياً
     except Exception:  # noqa: BLE001
         log.debug("call chat guard: settings unavailable", exc_info=True)
     _ENABLED_CACHE[chat_id] = (now, enabled)

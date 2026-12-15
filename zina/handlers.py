@@ -27,6 +27,9 @@ from zina.bank import record_message_activity
 from zina.command_locks import (
     BUILTIN_ALIASES,
     CONTENT_LOCK_TYPES,
+    content_lock_state,
+    effective_content_locks,
+    is_content_locked,
     KNOWN_COMMANDS,
     invalidate_command_lock_cache,
     invalidate_content_lock_cache,
@@ -1180,7 +1183,7 @@ async def settings_callback(q: CallbackQuery):
             "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
             (chat_id,),
         )
-        state = {content_type: bool(enabled) for content_type, enabled in rows}
+        state = content_lock_state(rows)
         await q.message.edit_text(
             "🔐 <b>أقفال أنواع المحتوى</b>\nاختر قفل أو فتح كل نوع مستقلاً. القصص والتفليش البصري لا يتيحهما Telegram Bot API كنوع قابل للفحص؛ السيلفي يندرج تحت الصور.",
             reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state, owner_id=q.from_user.id),
@@ -1196,11 +1199,7 @@ async def settings_callback(q: CallbackQuery):
             enabled = int(enabled_text)
         else:
             content_type = action.split(":", 1)[1]
-            row = await one(
-                "SELECT enabled FROM content_locks WHERE chat_id=? AND content_type=?",
-                (chat_id, content_type),
-            )
-            enabled = 0 if row and row[0] else 1
+            enabled = 0 if await is_content_locked(chat_id, content_type) else 1
         allowed_types = {key for key, _label in CONTENT_LOCK_TYPES}
         if content_type not in allowed_types:
             await q.answer("نوع القفل غير معروف.", show_alert=True)
@@ -1216,7 +1215,7 @@ async def settings_callback(q: CallbackQuery):
             "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
             (chat_id,),
         )
-        state = {key: bool(value) for key, value in rows}
+        state = content_lock_state(rows)
         await q.message.edit_text(
             "🔐 <b>أقفال أنواع المحتوى</b>\nتم حفظ الحالة لهذه المجموعة:",
             reply_markup=submenu_keyboard("content_locks", cfg, content_lock_state=state, owner_id=q.from_user.id),
@@ -1491,11 +1490,11 @@ async def edited_message_protection(m: Message):
     blocked_types = message_content_types(m)
     if cfg and cfg[0] and contains_link(m.text or m.caption or "", m.entities or m.caption_entities):
         blocked_types.add("links")
-    enabled_rows = await all_rows(
-        "SELECT content_type FROM content_locks WHERE chat_id=? AND enabled=1",
+    lock_rows = await all_rows(
+        "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
         (m.chat.id,),
     )
-    blocked_types.intersection_update({row[0] for row in enabled_rows} | {"links"})
+    blocked_types.intersection_update(effective_content_locks(lock_rows) | {"links"})
     if (
         not blocked_types
         or await has_bot_role(m.chat.id, m.from_user.id)

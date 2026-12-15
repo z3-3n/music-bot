@@ -65,6 +65,29 @@ CONTENT_LOCK_TYPES = (
     ("games", "الألعاب"), ("locations", "المواقع"),
 )
 
+# أقفال الحماية الضرورية: مقفولة من البداية بكل قروب (طلب المالك، الجولة 34).
+# أي قروب يقدر يفتحها بالأمر أو بالأزرار، وفتحه ينحفظ (صف enabled=0) فما يرجع يتقفل.
+DEFAULT_CONTENT_LOCKS = frozenset({"insults", "adult", "blasphemy"})
+
+
+def content_lock_state(rows) -> dict[str, bool]:
+    """حالة كل قفل = الافتراضي ثم اللي محفوظ للقروب (rows = content_type, enabled)."""
+    state = {key: True for key in DEFAULT_CONTENT_LOCKS}
+    state.update({content_type: bool(enabled) for content_type, enabled in rows})
+    return state
+
+
+def effective_content_locks(rows) -> set[str]:
+    return {key for key, locked in content_lock_state(rows).items() if locked}
+
+
+async def is_content_locked(chat_id: int, content_type: str) -> bool:
+    from zina.db import one
+
+    row = await one("SELECT enabled FROM content_locks WHERE chat_id=? AND content_type=?", (chat_id, content_type))
+    return bool(row[0]) if row else content_type in DEFAULT_CONTENT_LOCKS
+
+
 _TEXT_LOCK_PATTERNS = {
     "insults": re.compile(r"(?:يا\s*)?(?:كلب|حمار|غبي|احمق|أحمق|تافه|حقير|لعين)", re.IGNORECASE),
     "adult": re.compile(r"(?:إباحي|اباحي|سكس|porn|xxx|nudes?)", re.IGNORECASE),
@@ -509,10 +532,10 @@ class CommandLockMiddleware(BaseMiddleware):
                 rows = await _cached_rows(
                     self._query_cache,
                     ("content_locks", event.chat.id, _content_lock_cache_epochs.get(event.chat.id, 0)),
-                    "SELECT content_type FROM content_locks WHERE chat_id=? AND enabled=1",
+                    "SELECT content_type,enabled FROM content_locks WHERE chat_id=?",
                     (event.chat.id,),
                 )
-                locked_types = content_types.intersection(row[0] for row in rows)
+                locked_types = content_types.intersection(effective_content_locks(rows))
                 if (
                     locked_types
                     and not await has_bot_role(event.chat.id, event.from_user.id)
