@@ -42,9 +42,10 @@ def _profile_keyboard(user_id: int, full_name: str, username: str | None, likes:
 
 
 async def _profile_likes_count(user_id: int) -> int:
-    from zina.like_gifts import total_likes      # اللي ضغطوا إعجاب + الرصيد (إهداءات / رصيد المطور)
+    from zina.like_gifts import _bonus           # + الرصيد (إهداءات / رصيد المطور)
 
-    return await total_likes(user_id)
+    row = await one("SELECT COUNT(*) FROM profile_likes WHERE target_user_id=?", (user_id,))
+    return max(0, int(row[0] if row else 0) + await _bonus(user_id))
 
 
 @router.callback_query(F.data.startswith("profile:like:"))
