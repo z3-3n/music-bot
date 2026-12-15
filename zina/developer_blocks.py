@@ -34,10 +34,12 @@ USER_LIST_RE = re.compile(r"^\.?(?:الممنوعين من البوت|الممن
 _PUBLIC_LINK = re.compile(r"^(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{3,31})/?$")
 _PRIVATE_LINK = re.compile(r"^(?:https?://)?(?:t\.me|telegram\.me)/(?:\+|joinchat/)[\w-]+/?$")
 _USERNAME = re.compile(r"^@([A-Za-z][A-Za-z0-9_]{3,31})$")
-_CHAT_ID = re.compile(r"^-\d{5,20}$")
+_CHAT_ID = re.compile(r"^-?\d{6,20}$")
+_INVITE_HASH = re.compile(r"(?:\+|joinchat/)([\w-]+)")
 _USER_ID = re.compile(r"(?<![\d-])([1-9]\d{4,19})(?!\d)")
 WARN_EVERY = 30 * 60                       # تنبيه الممنوع مرة كل نص ساعة بالقروب
 _BLOCKED: set[int] | None = None
+_REFS: set[str] | None = None              # يوزرات/روابط قروبات ممنوعة زينا مو فيها — تتحول لآيدي أول ما تنضاف
 IGNORED: set[int] = set()                  # متزامن: يستخدمه مسار نايا بالمكالمات
 _IGNORED_LOADED = False
 _WARNED: dict[tuple[int, int], float] = {}
@@ -75,8 +77,65 @@ def is_ignored(user_id: int) -> bool:
     return bool(user_id) and user_id in IGNORED and user_id not in OWNER_IDS
 
 
+async def blocked_refs() -> set[str]:
+    global _REFS
+    if _REFS is None:
+        try:
+            _REFS = {str(r[0]) for r in await all_rows("SELECT ref FROM zeena_blocked_refs")}
+        except Exception:  # noqa: BLE001
+            logger.exception("ما قدرت أقرا روابط القروبات الممنوعة")
+            return set()
+    return _REFS
+
+
+def _ref_of(raw: str) -> str:
+    """«@User» / t.me/User ← «user». رابط خاص ← «+hash» (حساس للحروف)."""
+    raw = (raw or "").strip()
+    match = _USERNAME.match(raw) or _PUBLIC_LINK.match(raw)
+    if match:
+        return match.group(1).lower()
+    match = _INVITE_HASH.search(raw) if _PRIVATE_LINK.match(raw) else None
+    return "+" + match.group(1) if match else ""
+
+
+def _parse_chat_id(raw: str) -> int:
+    """-1001234567890 كما هو. لو انكتب بدون السالب نرجعه آيدي قروب صحيح."""
+    if raw.startswith("-"):
+        return int(raw)
+    return -int(raw) if raw.startswith("100") and len(raw) >= 13 else int("-100" + raw)
+
+
+async def match_ref(bot, chat) -> bool:
+    """قروب/قناة جديدة: يوزرها أو رابطها في قائمة الممنوعة؟ ← نحفظ آيديها (لو غيروا الرابط تظل ممنوعة)."""
+    refs = await blocked_refs()
+    if not refs or chat is None:
+        return False
+    found = [u.lower() for u in [getattr(chat, "username", None), *(getattr(chat, "active_usernames", None) or [])]
+             if isinstance(u, str) and u.lower() in refs]
+    if not found and any(r.startswith("+") for r in refs):
+        try:
+            full = await bot.get_chat(chat.id)
+            link = getattr(full, "invite_link", None)
+            match = _INVITE_HASH.search(link) if isinstance(link, str) else None
+            if match and "+" + match.group(1) in refs:
+                found = ["+" + match.group(1)]
+        except Exception:  # noqa: BLE001
+            pass
+    if not found:
+        return False
+    row = await one("SELECT title,by_user FROM zeena_blocked_refs WHERE ref=?", (found[0],))
+    await execute("INSERT INTO zeena_blocked_chats(chat_id,username,title,by_user) VALUES(?,?,?,?) "
+                  "ON CONFLICT(chat_id) DO NOTHING",
+                  (chat.id, getattr(chat, "username", None) or "", getattr(chat, "title", None) or (row[0] if row else ""),
+                   row[1] if row else None))
+    (await blocked_chats()).add(chat.id)
+    logger.info("⛔ القروب الممنوع %s انحفظ بالآيدي %s", found[0], chat.id)
+    return True
+
+
 def reset_cache() -> None:
-    global _BLOCKED, _IGNORED_LOADED
+    global _BLOCKED, _IGNORED_LOADED, _REFS
+    _REFS = None
     _BLOCKED = None
     _IGNORED_LOADED = False
     IGNORED.clear()
@@ -155,18 +214,13 @@ async def _resolve_chat(message: Message, raw: str | None):
             return message.chat.id, message.chat.title or "", message.chat.username or ""
         return None, "اكتب رابط القروب أو القناة: <code>منع زينا https://t.me/username</code> (أو يوزرها أو آيديها -100…)"
     if _CHAT_ID.match(raw):
-        target: int | str = int(raw)
+        target: int | str = _parse_chat_id(raw)
     elif _USERNAME.match(raw):
         target = raw
     elif _PUBLIC_LINK.match(raw):
         target = "@" + _PUBLIC_LINK.match(raw).group(1)
     elif _PRIVATE_LINK.match(raw):
-        found = await _resolve_private_link(raw)
-        if not found:
-            return None, ("الرابط خاص (+) وتلجرام ما يعطي آيدي القروب من رابط خاص 🙁\n"
-                          "أرسل <code>منع زينا</code> داخل القروب نفسه، أو استخدم آيدي القروب (-100…) "
-                          "— الآيدي يوصلك بتنبيه «تمت إضافة زينا».")
-        return found
+        return await _resolve_private_link(raw) or ("ref", _ref_of(raw), "")
     else:
         return None, "ما فهمت الرابط. أرسل رابط مثل https://t.me/username أو @username أو آيدي -100…"
     try:
@@ -174,16 +228,15 @@ async def _resolve_chat(message: Message, raw: str | None):
         if getattr(chat, "id", None):
             return chat.id, getattr(chat, "title", None) or getattr(chat, "full_name", None) or "", \
                 getattr(chat, "username", None) or ""
-        if isinstance(target, int):
-            return target, "", ""
-        return None, "ما لقيت قروب أو قناة بهذا اليوزر. تأكد من الرابط."
     except TelegramAPIError:
-        if isinstance(target, int):
-            return target, "", ""                  # زينا مو فيه: نحفظ الآيدي وتنمنع أول ما تنضاف
-        return None, "ما لقيت قروب أو قناة بهذا اليوزر. تأكد من الرابط."
+        pass
+    if isinstance(target, int):
+        return target, "", ""                      # زينا مو فيه: نحفظ الآيدي وتنمنع أول ما تنضاف
+    return await _resolve_private_link(target) or ("ref", _ref_of(target), "")  # يوزر: نحاول بالمساعد، وإلا نحفظه
 
 
 async def _resolve_private_link(link: str):
+    """حسابات المستخدم (المساعد/نايا) تحل اليوزر العام حتى لو زينا مو فيه، والرابط الخاص لو هم داخله."""
     try:
         from zina.member_targets import _user_accounts
     except Exception:  # noqa: BLE001
@@ -212,7 +265,14 @@ async def block_chat(message: Message):
     if chat_id is None:
         await message.reply(title)
         return
+    if chat_id == "ref":
+        await _block_ref(message, title)
+        return
     username = rest[0] if rest else ""
+    if username:                                   # تكفي الآيدي — بس نخلي اليوزر بعد لو تغير الآيدي (ترقية لسوبر قروب)
+        await execute("INSERT INTO zeena_blocked_refs(ref,title,by_user) VALUES(?,?,?) ON CONFLICT(ref) DO NOTHING",
+                      (username.lower(), title, message.from_user.id))
+        (await blocked_refs()).add(username.lower())
     await execute("INSERT INTO zeena_blocked_chats(chat_id,username,title,by_user) VALUES(?,?,?,?) "
                   "ON CONFLICT(chat_id) DO UPDATE SET username=excluded.username,title=excluded.title,"
                   "by_user=excluded.by_user,at=CURRENT_TIMESTAMP", (chat_id, username, title, message.from_user.id))
@@ -220,6 +280,22 @@ async def block_chat(message: Message):
     await message.reply(f"⛔ تم منع زينا من: {_chat_label(chat_id, title, username)}\n"
                         "أي أحد يضيفها هناك تعتذر وتغادر. للإلغاء: <code>الغاء منع زينا</code> + الرابط.")
     await _leave_if_inside(message.bot, chat_id)
+
+
+def _ref_label(ref: str) -> str:
+    if ref.startswith("+"):
+        return f"https://t.me/{html.escape(ref)}"
+    return f'<a href="https://t.me/{ref}">@{ref}</a>'
+
+
+async def _block_ref(message: Message, ref: str) -> None:
+    """زينا مو بالقروب وتلجرام ما عطانا آيديه ← نحفظ اليوزر/الرابط، وأول ما أحد يضيفها نحفظ الآيدي وتغادر."""
+    await execute("INSERT INTO zeena_blocked_refs(ref,title,by_user) VALUES(?,?,?) ON CONFLICT(ref) DO UPDATE SET "
+                  "by_user=excluded.by_user,at=CURRENT_TIMESTAMP", (ref, "", message.from_user.id))
+    (await blocked_refs()).add(ref)
+    await message.reply(f"⛔ تم منع زينا من: {_ref_label(ref)}\n"
+                        "زينا مو داخله الحين، وأول ما أحد يضيفها هناك تحفظ آيدي القروب (لو غيروا الرابط يظل ممنوع) "
+                        "وتعتذر وتغادر.\nللإلغاء: <code>الغاء منع زينا</code> + الرابط.")
 
 
 async def _leave_if_inside(bot, chat_id: int) -> None:
@@ -234,13 +310,31 @@ async def _leave_if_inside(bot, chat_id: int) -> None:
 
 @router.message(F.text.regexp(CHAT_UNBAN_RE), F.from_user.func(is_owner))
 async def unblock_chat(message: Message):
-    chat_id, title, *rest = await _resolve_chat(message, CHAT_UNBAN_RE.match(message.text.strip()).group(1))
-    if chat_id is None:
-        await message.reply(title)
+    raw = CHAT_UNBAN_RE.match(message.text.strip()).group(1)
+    ref = _ref_of(raw or "")
+    removed = 0
+    if ref:                                        # يوزر/رابط: نشيله، ونشيل الآيدي اللي انحفظ منه
+        cur = await execute("DELETE FROM zeena_blocked_refs WHERE ref=?", (ref,))
+        removed += getattr(cur, "rowcount", 0) or 0
+        (await blocked_refs()).discard(ref)
+        if not ref.startswith("+"):
+            for (cid,) in await all_rows("SELECT chat_id FROM zeena_blocked_chats WHERE lower(username)=?", (ref,)):
+                await execute("DELETE FROM zeena_blocked_chats WHERE chat_id=?", (cid,))
+                (await blocked_chats()).discard(int(cid))
+                removed += 1
+    chat_id, title, *rest = await _resolve_chat(message, raw)
+    if chat_id is None or chat_id == "ref":
+        if removed:
+            await message.reply(f"✅ تم الغاء منع زينا من: {_ref_label(ref)}\nيقدرون يضيفونها من جديد.")
+        else:
+            await message.reply(title if chat_id is None else "هذا القروب/القناة مو ممنوع أصلاً.")
         return
     cur = await execute("DELETE FROM zeena_blocked_chats WHERE chat_id=?", (chat_id,))
     (await blocked_chats()).discard(chat_id)
-    if not getattr(cur, "rowcount", 1):
+    if rest and rest[0]:
+        await execute("DELETE FROM zeena_blocked_refs WHERE ref=?", (rest[0].lower(),))
+        (await blocked_refs()).discard(rest[0].lower())
+    if not (getattr(cur, "rowcount", 1) or removed):
         await message.reply("هذا القروب/القناة مو ممنوع أصلاً.")
         return
     await message.reply(f"✅ تم الغاء منع زينا من: {_chat_label(chat_id, title, rest[0] if rest else '')}\n"
@@ -250,11 +344,14 @@ async def unblock_chat(message: Message):
 @router.message(F.text.regexp(CHAT_LIST_RE), F.from_user.func(is_owner))
 async def list_blocked_chats(message: Message):
     rows = await all_rows("SELECT chat_id,title,username FROM zeena_blocked_chats ORDER BY at DESC LIMIT 100")
-    if not rows:
+    known = {(u or "").lower() for _c, _t, u in rows}
+    refs = [r for (r,) in await all_rows("SELECT ref FROM zeena_blocked_refs ORDER BY at DESC LIMIT 100") if r not in known]
+    if not rows and not refs:
         await message.reply("ما فيه قروبات أو قنوات ممنوعة.")
         return
-    lines = [f"⛔ <b>القروبات والقنوات الممنوعة</b> ({len(rows)})"]
+    lines = [f"⛔ <b>القروبات والقنوات الممنوعة</b> ({len(rows) + len(refs)})"]
     lines += [f"{i}. {_chat_label(int(cid), title or '', username or '')}" for i, (cid, title, username) in enumerate(rows, 1)]
+    lines += [f"{i}. {_ref_label(ref)} — ⏳ ينحفظ آيديه أول ما تنضاف له" for i, ref in enumerate(refs, len(rows) + 1)]
     await message.reply("\n".join(lines))
 
 
@@ -361,11 +458,14 @@ class DeveloperBlocksMiddleware(BaseMiddleware):
         bot = data.get("bot") or getattr(event, "bot", None)
         if isinstance(event, ChatMemberUpdated):                       # my_chat_member
             status = str(getattr(event.new_chat_member.status, "value", event.new_chat_member.status))
-            if status in ("member", "administrator") and event.chat.id in await blocked_chats():
+            if status in ("member", "administrator") and (event.chat.id in await blocked_chats()
+                                                          or await match_ref(bot, event.chat)):
                 await leave_blocked_chat(bot, event.chat.id, event.from_user)
             return await handler(event, data)
         chat = getattr(event, "chat", None) or getattr(getattr(event, "message", None), "chat", None)
-        if chat is not None and chat.type != "private" and chat.id in await blocked_chats():
+        if chat is not None and chat.type != "private" and (
+                chat.id in await blocked_chats()
+                or (getattr(chat, "username", None) and await match_ref(bot, chat))):
             await leave_blocked_chat(bot, chat.id)
             return None
         user = getattr(event, "from_user", None)
