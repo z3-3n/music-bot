@@ -398,6 +398,26 @@ async def require_moderator(m):
     return True
 
 
+# أوامر العقوبات (حظر/طرد/كتم/تقييد…) افتراضياً للمالك وما فوق.
+# القروب يقدر يغيّرها بـ «قفل امر <الأمر>» ← الرتبة اللي يختارها هي اللي تمشي.
+MODERATION_DEFAULT_ROLE = "مالك"
+MODERATION_ROLE_COMMANDS = {"ban", "unban", "kick", "mute", "unmute", "banned_list"}
+
+
+async def require_moderation_role(m, command: str) -> bool:
+    role = MODERATION_DEFAULT_ROLE
+    try:
+        lock = await one("SELECT min_role FROM command_locks WHERE chat_id=? AND command=?", (m.chat.id, command))
+    except Exception:
+        lock = None
+    if lock and lock[0] in ROLE_POWER:
+        role = lock[0]
+    if not m.from_user or await power(m.bot, m.chat.id, m.from_user.id) < ROLE_POWER[role]:
+        await m.reply(f"هذا الأمر لرتبة {html.escape(role)} وما فوق فقط.")
+        return False
+    return True
+
+
 async def require_owner_basic(m):
     if not m.from_user or m.chat.type == "private" or await power(m.bot, m.chat.id, m.from_user.id) < ROLE_POWER["مالك اساسي"]:
         await m.reply("هذا الأمر للمالك الأساسي والرتب الأعلى فقط.")
@@ -2162,7 +2182,7 @@ async def text_handler(m: Message):
         return
 
     if text in {".المحظورين", ".قائمة المحظورين"}:
-        if not await require_moderator(m):
+        if not await require_moderation_role(m, "المحظورين"):
             return
         banned = await all_rows(
             "SELECT user_id,name FROM group_bans WHERE chat_id=? ORDER BY created_at DESC LIMIT 100",
@@ -2187,7 +2207,10 @@ async def text_handler(m: Message):
             if action == "kick" and not await is_feature_enabled(chat_id, "kick_commands"):
                 await m.reply("أوامر الطرد متوقفة لهذه المجموعة.")
                 return
-            if not await require_moderator(m):
+            if action in MODERATION_ROLE_COMMANDS:
+                if not await require_moderation_role(m, prefix.lstrip(".")):
+                    return
+            elif not await require_moderator(m):
                 return
             target = await target_reply(m)
             if action in ("delete", "pin"):

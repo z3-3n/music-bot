@@ -1030,6 +1030,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.execute", new=AsyncMock()),
             patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.require_moderation_role", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
             patch("zina.handlers.get_role", new=AsyncMock(return_value=None)),
             patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
@@ -1067,6 +1068,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.execute", new=execute),
             patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.require_moderation_role", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
             patch("zina.handlers.get_role", new=AsyncMock(return_value=None)),
             patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
@@ -1341,6 +1343,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.execute", new=AsyncMock()),
             patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.require_moderation_role", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
             patch("zina.handlers.get_role", new=AsyncMock(return_value="مميز")),
         ):

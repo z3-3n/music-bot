@@ -42,7 +42,7 @@ class UnknownUsernameTests(Base):
         self.assertIn("tg://user?id=5550001", out[-1])
         self.assertIn("Stranger", out[-1])
         out = await self.send(self.member(), "المحظورين")
-        self.assertEqual(out, ["هذا الأمر لرتبة ادمن وما فوق فقط."])
+        self.assertEqual(out, ["هذا الأمر لرتبة مالك وما فوق فقط."])
         await self.send(OWNER, "فك حظر 5550001")
         out = await self.send(OWNER, "المحظورين")
         self.assertEqual(out, ["ما فيه أحد محظور بزينا في القروب ذا."])
@@ -79,7 +79,30 @@ class UnknownUsernameTests(Base):
             out = await self.send(OWNER, "حظر @nobody_xyz1")
         self.assertIn("ما لقيت صاحب اليوزر ذا", out[-1])
         out = await self.send(self.member(), "حظر @nobody_xyz1")
-        self.assertEqual(out, ["هذا الأمر لرتبة ادمن وما فوق فقط."])
+        self.assertEqual(out, ["هذا الأمر لرتبة مالك وما فوق فقط."])
+
+    async def test_moderation_default_is_owner_and_group_can_change_it(self):
+        admin = User(id=777201, is_bot=False, first_name="Adm")
+        await self.send(admin, "هلا")
+        await self.send(OWNER, "رفع مدير 777201")
+        for text in ("حظر 5550020", "كتم 5550020", "تقييد 5550020", "طرد 5550020", "فك حظر 5550020", "المحظورين"):
+            self.assertEqual(await self.send(admin, text), ["هذا الأمر لرتبة مالك وما فوق فقط."], text)
+        await zina_db.execute("INSERT INTO command_locks(chat_id,command,min_role) VALUES(?,?,?)",
+                              (GROUP.id, "حظر", "مدير"))                  # القروب نزّلها بـ «قفل امر حظر»
+        await self.send(admin, "حظر 5550020")
+        self.assertEqual([c.user_id for c in self.calls if isinstance(c, M.BanChatMember)], [5550020])
+        self.assertEqual(await self.send(admin, "كتم 5550020"), ["هذا الأمر لرتبة مالك وما فوق فقط."])
+
+    async def test_clear_banned_list_needs_main_owner(self):
+        owner_member = User(id=777202, is_bot=False, first_name="Own")
+        await self.send(owner_member, "هلا")
+        await self.send(OWNER, "رفع مالك 777202")
+        out = await self.send(owner_member, "مسح المحظورين")
+        self.assertEqual(out, ["هذا الأمر للمالك الأساسي والرتب الأعلى فقط."])
+        self.assertEqual(await self.send(owner_member, "المحظورين"), ["ما فيه أحد محظور بزينا في القروب ذا."])
+        await self.send(OWNER, "رفع مالك اساسي 777202")
+        out = await self.send(owner_member, "مسح المحظورين")
+        self.assertIn("تم مسح قائمة المحظورين", out[-1])
 
     async def test_raise_by_unknown_username(self):
         found = SimpleNamespace(id=5550004, first_name="New", username="new_adm1", is_bot=False)
