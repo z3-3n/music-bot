@@ -2453,6 +2453,11 @@ async def text_handler(m: Message):
 async def bot_added(event: ChatMemberUpdated, bot: Bot):
     if event.new_chat_member.status in ("administrator","member"):
         await ensure_group(event.chat.id)
+    elif event.chat.type != "private" and str(getattr(event.new_chat_member.status, "value",
+                                                      event.new_chat_member.status)) in ("left", "kicked"):
+        from zina.social.control import spawn_zeena_gone      # زينا طلعت/انطردت ← نايا تطلع بعد
+
+        spawn_zeena_gone(event.chat.id)
     # تنبيه خاص المالك: إضافة/إزالة/حظر زينا، أو حظرها في الخاص
     from zina.owner_notify import notify_owner_membership
 

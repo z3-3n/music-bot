@@ -201,6 +201,12 @@ async def leave_blocked_chat(bot, chat_id: int, adder=None) -> None:
         except TelegramAPIError:
             logger.info("ما قدرت أغادر القروب الممنوع %s", chat_id)
         logger.info("⛔ زينا غادرت القروب/القناة الممنوعة %s", chat_id)
+        try:
+            from zina.social.control import zeena_gone        # نايا تطلع بعد
+
+            await zeena_gone(chat_id)
+        except Exception:  # noqa: BLE001
+            logger.debug("naya leave", exc_info=True)
     finally:
         _LEAVING.discard(chat_id)                 # يمنع التكرار بنفس اللحظة بس — لو رجعوا أضافوها تغادر مرة ثانية
 
