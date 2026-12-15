@@ -197,22 +197,37 @@ async def set_developer_alerts(message: Message):
 
 @router.message(F.text.in_({"المطور", ".المطور"}))
 async def developer_profile(message: Message):
-    if not OWNER_IDS:
+    from zina.developer_profile import shown_developer
+
+    shown = await shown_developer()          # «تغير يوزر المطور»: المالك حدد مين يطلع هنا
+    if not OWNER_IDS and not shown:
         await message.reply("لم يتم ضبط حساب المالك في إعدادات التشغيل.")
         return
-    owner_id = min(OWNER_IDS)
+    owner_id = shown[0] if shown else min(OWNER_IDS)
     try:
-        user = await message.bot.get_chat(owner_id)
-        name = html.escape(getattr(user, "full_name", None) or getattr(user, "first_name", None) or "مطور زينا")
+        try:
+            user = await message.bot.get_chat(owner_id)
+        except TelegramAPIError:
+            if not shown:
+                raise
+            user = None                      # البوت ما يقدر يفتح ملفه (ما كلّمه): نعرض الاسم المحفوظ
+        name = html.escape(getattr(user, "full_name", None) or getattr(user, "first_name", None)
+                           or (shown[2] if shown else "") or "مطور زينا")
         bio = html.escape(getattr(user, "bio", None) or "مطوّر ZEENA")
-        username = getattr(user, "username", None)
+        username = getattr(user, "username", None) or (shown[1] if shown else None)
         url = f"https://t.me/{username}" if username else f"tg://user?id={owner_id}"
         keyboard = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text=name, url=url)
         ]])
-        photos = await message.bot.get_user_profile_photos(owner_id, limit=1)
-        caption = f"🛠️ <b>مطور زينا</b>\n{name}\n\n📝 <b>النبذة</b>\n{bio}"
-        if photos.total_count:
+        try:
+            photos = await message.bot.get_user_profile_photos(owner_id, limit=1)
+        except TelegramAPIError:
+            if not shown:
+                raise
+            photos = None
+        name_text = f'<a href="tg://user?id={owner_id}">{name}</a>' if shown else name
+        caption = f"🛠️ <b>مطور زينا</b>\n{name_text}\n\n📝 <b>النبذة</b>\n{bio}"
+        if photos and photos.total_count:
             await message.answer_photo(photos.photos[0][-1].file_id, caption=caption, reply_markup=keyboard)
         else:
             await message.answer(caption, reply_markup=keyboard)

@@ -77,6 +77,7 @@ from zina import runtime_state, updater
 from zina.broadcast import init_broadcast_db, resume_jobs
 from zina.broadcast import router as broadcast_router
 from zina.updater import router as updater_router
+from zina.developer_profile import router as developer_profile_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 logger = logging.getLogger(__name__)
@@ -158,6 +159,8 @@ def build_dispatcher() -> Dispatcher:
     # 📣 الإذاعة و🔄 التحديث: لمالك البوت بس (غيره ما ينمسك)
     dp.include_router(broadcast_router)
     dp.include_router(updater_router)
+    # «تغير يوزر المطور» (لمالك البوت بس) — مين يطلع بأمر «المطور»
+    dp.include_router(developer_profile_router)
     dp.include_router(social_router)
     dp.include_router(welcome_router)
     # اسم قائمة المفضلة الجديدة لازم يوصل قبل ردود القروب والذكاء
