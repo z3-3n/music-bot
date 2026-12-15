@@ -87,8 +87,14 @@ class MenuStructureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("حظر", text)
         self.assertIn("cmdmenu:7:n:own", [b.callback_data for b in _buttons(markup)])
         _text, markup = await cm.node_view("p_locks", 7, 0, -100)
-        self.assertIn(("🔐 لوحة الأقفال", "zina:7:locks", "success"),
+        self.assertIn(("🔐 أزرار قفل وفتح المحتوى", "zina:7:content_locks", "success"),   # أقفال المحتوى (مو قفل الأوامر)
                       [(b.text, b.callback_data, b.style) for b in _buttons(markup)])
+        _text, markup = await cm.node_view("prot", 7, 0, -100)
+        callbacks = [b.callback_data for b in _buttons(markup)]
+        for child in ("p_locks", "p_guard", "m_toggles", "p_cmdlock", "p_words", "p_clean", "p_alerts"):
+            self.assertIn(f"cmdmenu:7:n:{child}:0:prot", callbacks)              # كل الحماية بزر الحماية
+        _text, markup = await cm.node_view("m_toggles", 7, 0, -100, "prot")
+        self.assertIn("zina:7:features", [b.callback_data for b in _buttons(markup)])
         _text, markup = await cm.node_view("f_contests", 7, 0, -100)
         self.assertIn("comp:owner:7:home", [b.callback_data for b in _buttons(markup)])
 

@@ -853,6 +853,23 @@ def _switch(enabled: bool, name: str) -> str:
     return f"{'✅' if enabled else '❌'} {name}: {'مفعّل' if enabled else 'معطّل'} · اضغط {'للتعطيل' if enabled else 'للتفعيل'}"
 
 
+# ألوان الأزرار (Bot API 9.4): أخضر = شغال/مفتوح/مفعّل، أحمر = واقف/مقفول/معطّل
+GREEN, RED = "success", "danger"
+
+
+def _state_button(text: str, callback: str, enabled: bool) -> InlineKeyboardButton:
+    """زر تبديل واحد ملوّن بحالته الحالية."""
+    return InlineKeyboardButton(text=text, callback_data=callback, style=GREEN if enabled else RED)
+
+
+def _pair(on_text: str, on_cb: str, off_text: str, off_cb: str, enabled: bool) -> list[InlineKeyboardButton]:
+    """صف (تشغيل | إيقاف): الزر اللي يمثل الحالة الحالية ملوّن — أخضر لو شغال، أحمر لو واقف."""
+    return [
+        InlineKeyboardButton(text=on_text, callback_data=on_cb, **({"style": GREEN} if enabled else {})),
+        InlineKeyboardButton(text=off_text, callback_data=off_cb, **({} if enabled else {"style": RED})),
+    ]
+
+
 def submenu_keyboard(
     section,
     cfg,
@@ -867,12 +884,10 @@ def submenu_keyboard(
         punishment = (feature_state or {}).get("protection_punishment", "restrict")
         master = bool((feature_state or {}).get("protection_master", True))
         rows = [
-            [
-                InlineKeyboardButton(text=_pick(master, "الحماية مفعّلة" if master else "تفعيل الحماية"), callback_data="zina:protection_set:1"),
-                InlineKeyboardButton(text=_pick(not master, "الحماية معطّلة" if not master else "تعطيل الحماية"), callback_data="zina:protection_set:0"),
-            ],
-            [InlineKeyboardButton(text=_switch(bool(cfg[1]), "منع التكرار"), callback_data="zina:toggle:antiflood")],
-            [InlineKeyboardButton(text=_switch(bool(cfg[2]), "منع الروابط"), callback_data="zina:toggle:anti_links")],
+            _pair(_pick(master, "الحماية مفعّلة" if master else "تفعيل الحماية"), "zina:protection_set:1",
+                  _pick(not master, "الحماية معطّلة" if not master else "تعطيل الحماية"), "zina:protection_set:0", master),
+            [_state_button(_switch(bool(cfg[1]), "منع التكرار"), "zina:toggle:antiflood", bool(cfg[1]))],
+            [_state_button(_switch(bool(cfg[2]), "منع الروابط"), "zina:toggle:anti_links", bool(cfg[2]))],
             [InlineKeyboardButton(text="🔐 أقفال أنواع المحتوى", callback_data="zina:content_locks")],
             [
                 InlineKeyboardButton(text=f"{'✅ بالتقييد' if punishment == 'restrict' else 'بالتقييد'}", callback_data="zina:punishment:restrict"),
@@ -880,9 +895,9 @@ def submenu_keyboard(
             ],
         ]
     elif section == "welcome":
-        rows = [[InlineKeyboardButton(text=_switch(bool(cfg[0]), "الترحيب"), callback_data="zina:toggle:welcome")]]
+        rows = [[_state_button(_switch(bool(cfg[0]), "الترحيب"), "zina:toggle:welcome", bool(cfg[0]))]]
     elif section == "links":
-        rows = [[InlineKeyboardButton(text=_switch(bool(cfg[2]), "منع الروابط"), callback_data="zina:toggle:anti_links")]]
+        rows = [[_state_button(_switch(bool(cfg[2]), "منع الروابط"), "zina:toggle:anti_links", bool(cfg[2]))]]
     elif section == "responses":
         rows = [
             [InlineKeyboardButton(text="💬 الردود العادية", callback_data="zina:response_type:normal")],
@@ -907,57 +922,31 @@ def submenu_keyboard(
         ]
     elif section == "content_locks":
         content_lock_state = content_lock_state or {}
-        rows = [
-            [
-                InlineKeyboardButton(
-                    text=_pick(content_lock_state.get(lock_type, False),
-                               f"{'مقفول' if content_lock_state.get(lock_type, False) else '🔒 قفل'} {label}"),
-                    callback_data=f"zina:content_set:{lock_type}:1",
-                ),
-                InlineKeyboardButton(
-                    text=_pick(not content_lock_state.get(lock_type, False),
-                               f"{'🔓 فتح' if content_lock_state.get(lock_type, False) else 'مفتوح'} {label}"),
-                    callback_data=f"zina:content_set:{lock_type}:0",
-                ),
-            ]
-            for lock_type, label in CONTENT_LOCK_TYPES
-        ]
+        rows = []
+        for lock_type, label in CONTENT_LOCK_TYPES:
+            locked = content_lock_state.get(lock_type, False)
+            rows.append([                                 # مقفول ← زر القفل أحمر، مفتوح ← زر الفتح أخضر
+                InlineKeyboardButton(text=_pick(locked, f"{'مقفول' if locked else '🔒 قفل'} {label}"),
+                                     callback_data=f"zina:content_set:{lock_type}:1", **({"style": RED} if locked else {})),
+                InlineKeyboardButton(text=_pick(not locked, f"{'🔓 فتح' if locked else 'مفتوح'} {label}"),
+                                     callback_data=f"zina:content_set:{lock_type}:0", **({} if locked else {"style": GREEN})),
+            ])
     elif section == "features":
         feature_state = feature_state or {
             key: default for key, _label, default in FEATURE_PANEL_SETTINGS
         }
-        rows = [
-            [
-                InlineKeyboardButton(
-                    text=_pick(feature_state.get(key, default),
-                               f"{'مفعّل' if feature_state.get(key, default) else 'تفعيل'} {label}"),
-                    callback_data=f"zina:feature_set:{key}:1",
-                ),
-                InlineKeyboardButton(
-                    text=_pick(not feature_state.get(key, default),
-                               f"{'تعطيل' if feature_state.get(key, default) else 'معطّل'} {label}"),
-                    callback_data=f"zina:feature_set:{key}:0",
-                ),
-            ]
-            for key, label, default in FEATURE_PANEL_SETTINGS
-        ]
+        rows = []
+        for key, label, default in FEATURE_PANEL_SETTINGS:
+            on = feature_state.get(key, default)
+            rows.append(_pair(_pick(on, f"{'مفعّل' if on else 'تفعيل'} {label}"), f"zina:feature_set:{key}:1",
+                              _pick(not on, f"{'تعطيل' if on else 'معطّل'} {label}"), f"zina:feature_set:{key}:0", on))
     elif section == "alerts":
-        rows = [[InlineKeyboardButton(
-            text=_switch(bool(alert_enabled), "تنبيهات المالك"),
-            callback_data="zina:owner_alerts_toggle",
-        )]]
+        rows = [[_state_button(_switch(bool(alert_enabled), "تنبيهات المالك"), "zina:owner_alerts_toggle",
+                               bool(alert_enabled))]]
     elif section == "ai":
         rows = [
-            [
-                InlineKeyboardButton(
-                    text=_pick(ai_enabled, "الذكاء يعمل" if ai_enabled else "▶️ تشغيل الذكاء"),
-                    callback_data="zina:ai_set:1",
-                ),
-                InlineKeyboardButton(
-                    text=_pick(not ai_enabled, "⛔ إيقاف الذكاء" if ai_enabled else "الذكاء متوقف"),
-                    callback_data="zina:ai_set:0",
-                ),
-            ],
+            _pair(_pick(ai_enabled, "الذكاء يعمل" if ai_enabled else "▶️ تشغيل الذكاء"), "zina:ai_set:1",
+                  _pick(not ai_enabled, "⛔ إيقاف الذكاء" if ai_enabled else "الذكاء متوقف"), "zina:ai_set:0", ai_enabled),
             [InlineKeyboardButton(text="ℹ️ أوامر الذكاء الاصطناعي", callback_data="zina:ai_info")],
         ]
     elif section == "moderation":
