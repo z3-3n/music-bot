@@ -68,260 +68,22 @@ def _strip_general_reply_mode(value: str) -> str:
 pending_normal_replies = {}
 pending_special_replies = {}
 
-# Commands shown here are deliberately limited to handlers present in this checkout.
-# Sections with no user-facing command remain informational rather than inventing actions.
-COMMAND_MENU_SECTIONS = {
-    "moderation": ("الإدارة", """<code>حظر</code>، <code>فك حظر</code>، <code>طرد</code>، <code>كتم</code>، <code>فك كتم</code>، <code>تحذير</code> — بالرد على العضو.
-<code>مسح</code> بالرد أو <code>مسح 20</code> (حتى 100 رسالة)، و<code>تثبيت</code> بالرد. اكتب الهدف بالرد أو @username معروف أو آيدي حيث يدعم الأمر ذلك.
-تتطلب أوامر الإجراء صلاحية مناسبة وصلاحيات Telegram اللازمة للبوت؛ يمكن أيضاً فحص صلاحيات زينا من الزر أدناه."""),
-    "ranks": ("الرتب والصلاحيات", """بالرد على العضو: <code>رفع [اسم الرتبة]</code> أو <code>تنزيل [اسم الرتبة]</code>؛ استهداف @username معروف أو الآيدي مدعوم أيضاً. «رفع استثناء» و«تنزيل استثناء» ليست رتبة: تعفي العضو من الحذف والكتم التلقائي، ويمنحها مالك المجموعة أو الأساسي.
-ترتيب القوة الظاهر من الأعلى إلى الأقل: مطور ثانوي، مطور، اساسي، مالك اساسي، مالك، منشئ، مدير، ادمن، مميز. التسلسل والصلاحيات يحددهما النظام الحالي.
-<code>رتبتي</code>، <code>صلاحياتي</code>، <code>تعديلاتي</code>، وقوائم مثل «المدراء» و«المميزين» لعرض الرتب. والأساسيون لهم قيود التعيين المعتمدة.
-<code>المالك</code> يعرض مالك المجموعة، و<code>تغير يوزر المالك</code> (للمالك الأساسي وفوق) يحدد مالكها داخل البوت."""),
-    "bans": ("الحظر والطرد والكتم", """بالرد على رسالة العضو: <code>حظر</code> أو <code>فك حظر</code>، <code>طرد</code>، <code>كتم</code> أو <code>فك كتم</code>.
-<code>تحذير</code> يضيف إنذاراً وقد يؤدي الإعداد الحالي لإجراء تلقائي.
-يُمنع إجراء الحظر/الطرد/الكتم على أصحاب رتب ZEENA، وفق قواعد الصلاحيات الحالية."""),
-    "locks": ("القفل والفتح", """<code>قفل امر</code> ثم اسم الأمر لاختيار أقل رتبة مسموحة؛ <code>فتح امر</code> ثم اسم الأمر لإزالة القفل.
-لأنواع المحتوى: <code>قفل [النوع]</code> و<code>فتح [النوع]</code>، أو لوحة الأقفال في <code>/panel</code>.
-الأزرار تحفظ حالة القفل/الفتح صراحةً ولا تبدّلها عكسياً عند إعادة الضغط."""),
-    "toggles": ("التفعيل والتعطيل", """أوامر المجموعة المتاحة تشمل: <code>تفعيل/تعطيل الحماية</code>، الرابط، الآيدي، الردود، الردود العامة، الهمس، رفع الرتب، الطرد، من أضافني، اطردني، الألعاب والموسيقى.
-توجد مفاتيح إضافية بالتشغيل/الإيقاف للألعاب والموسيقى والمراقب. تظهر الإعدادات القابلة للتحكم في <code>/panel</code>.
-مفتاح الموسيقى يتحكم بأوامر تشغيل الأغاني في المكالمات الصوتية (شغل، يوت، بحث، مفضلاتي)."""),
-    "group_settings": ("إعدادات المجموعة", """<code>/panel</code> يفتح لوحة إعدادات المجموعة للمخولين. <code>/settings</code> اسم بديل للوحة الإعدادات فقط، وليس دليلاً للأوامر.
-تتضمن اللوحة الترحيب، الروابط، الحماية، الإدارة، الردود، الذكاء، الألعاب، النقاط، الأقفال، الميزات وإعدادات أخرى.
-أزرار اللوحة تفحص الصلاحية وتحفظ الحالة في المجموعة الحالية."""),
-    "protection": ("الحماية", """<code>تفعيل الترحيب</code>/<code>تعطيل الترحيب</code> (أو <code>ترحيب تشغيل</code>/<code>ترحيب ايقاف</code>) — يشمل ترحيب القناة بالمشتركين الجدد، <code>منع الروابط تشغيل</code>/<code>منع الروابط ايقاف</code>، <code>منع التكرار تشغيل</code>/<code>منع التكرار ايقاف</code>.
-أقفال المحتوى تشمل الأنواع التي يدعمها Telegram Bot API ويطبقها middleware؛ تظهر جميعها في لوحة أقفال المحتوى داخل <code>/panel</code>.
-تتوفر أيضاً تنبيهات المالك عبر <code>تفعيل الانذارات</code>/<code>تعطيل الانذارات</code> للمخولين، ومراقبة المناداة بحسب إعداد المجموعة.
-القصص والتفليش البصري لا يتيحهما Bot API كنوع قابل للفحص؛ السيلفي يندرج تحت الصور.
-🧹 <code>التنظيف</code> يفتح لوحة التنظيف التلقائي والذكي (لصاحب القروب والأساسي): الأنواع، الوقت، العدد، رسالة التنظيف، تنظيف القنوات وإخفاء الأمر.
-لأصحاب الرتب (ادمن فما فوق): <code>تفعيل/تعطيل التنظيف التلقائي</code>، <code>تفعيل/تعطيل التنظيف الذكي</code>، <code>تفعيل/تعطيل تنظيف القنوات</code>، <code>تفعيل/تعطيل إخفاء الأمر</code>. وللمالك فما فوق: <code>ضع وقت التنظيف 10 دقائق</code>، <code>ضع عدد التنظيف 50</code>، <code>ضع رسالة التنظيف النص</code>، و<code>مسح + النوع</code> مثل <code>مسح الصور</code>.
-<code>منع الكلمة</code> يحذف أي رسالة فيها الكلمة؛ <code>رفع استثناء</code>/<code>تنزيل استثناء</code> بالرد يعفي العضو من الحذف."""),
-    "replies": ("الردود", """الرد العادي: <code>اضف رد</code> ثم الكلمة والرد، أو <code>اضف رد الكلمة = الرد</code>؛ <code>اضف رد عام</code> من المطورين يجعل الرد يشتغل في كل المجموعات 🌐 (ولغيرهم يحفظ للمجموعة). <code>الردود</code> للعرض و<code>حذف رد الكلمة</code> للحذف.
-الردود المميزة لها تدفقها المستقل: <code>اضف رد مميز</code> ثم اتبع أزرار الإضافة/الإنهاء؛ <code>اضف رد مميز عام</code> من المطورين يشتغل في كل المجموعات 🌐 (وحذفه: <code>مسح رد مميز عام الكلمة</code>)، و<code>الردود المميزة</code> للعرض.
-الرد الشخصي: <code>اضف ردي</code>، <code>إعدادات ردي</code>، <code>ردود الاعضاء</code>، مع إعدادات مستقلة لرد العضو.
-عن عضو (بالرد أو اليوزر): <code>رده</code>، <code>رتبته</code>، <code>تفاعله</code>، <code>اسمه</code>، <code>لقبه</code>، <code>نبذته</code>، <code>نقاطه</code>، <code>سمعته</code>، <code>رصيده</code> — و<code>تفاعلي</code> لك. <code>اضف رده</code> للأساسي وفوق.
-توجد كذلك ردود الماركداون (<code>اضف رد ماركداون</code>/<code>ردود الماركداون</code>) واختصارات المجموعة (<code>اضف امر</code> أو <code>اضف امر عام</code>/<code>الأوامر المضافة</code>). لكل نوع مساره وإعداداته؛ لا تخلط بينها."""),
-    "ai": ("الذكاء الاصطناعي", """<code>سؤال+</code> ثم السؤال لمحادثة مستمرة؛ يستخدم نظام Groq وسياق المجموعة وذاكرتها الأسبوعية وشخصية زينا الحالية.
-<code>سؤال ذكاء</code> لعبة أسئلة مستقلة بأزرار وليست محادثة عامة.
-<code>تفعيل/تعطيل الردود العامة</code> يتحكم بالردود الثابتة (مثل: سلام ← وعليكم السلام) لما تكون بداية الرسالة، بدون ذكاء؛ السوالف للشخصية نايا. <code>تشغيل الذكاء</code>/<code>ايقاف الذكاء</code> يتحكمان بالمزايا الموجودة. Groq يتطلب مفتاحه؛ لا تستبدل هذه الأنظمة بردود المجموعة أو الهمسات."""),
-    "whispers": ("الهمسات", """بالرد على عضو: <code>همس</code>/<code>همسة</code>/<code>اهمس</code> ثم اتبع خطوات الإرسال؛ <code>همسات</code> لإدارة همساتك.
-<code>قفل همستي</code>/<code>فتح همستي</code> يقفل آخر همسة لك أو يفتحها (ما تنقرا وهي مقفولة)، و<code>حذف همستي</code> يحذف آخر همسة لك من القروب ومن عند المستلم.
-<code>ه</code> لحالها (بدون رد ولا يوزر) همسة للجميع: عند الإرسال تختار يشوفها الكل أو أول عدد معين. النص الطويل ينقرا بالقروب صفحات (كل ضغطة صفحة).
-<code>اهمسلي</code> ينشئ همسة خاصة لصاحب الطلب. محتوى الهمسة لا يظهر لغير المستلم؛ القراءة وإدارة الأزرار محكومة بهوية المستخدم.
-<code>حد الهمسات 10</code> يغير عدد الهمسات المسموح لكل عضو بالدقيقة (الافتراضي 3)، و<code>استثناء همسات</code>/<code>الغاء استثناء همسات</code> بالرد أو اليوزر يعفي عضو من الحد، و<code>المستثنين من الهمسات</code> للقائمة — للمدير وفوق.
-<code>تفعيل اهمس</code>/<code>تعطيل اهمس</code> للمخولين. الهمسات منفصلة عن الردود العادية والمميزة."""),
-    "contests": ("المسابقات والتصويتات والسحوبات", """<code>المسابقات</code>/<code>أسئلة</code> لواجهة المسابقات القائمة؛ إعداد مسابقة الأسئلة يبدأ من تدفقها الخاص.
-<code>تصويت</code> لبدء إعداد تصويت؛ وتدعم المسابقات القائمة التحكم والاستئناف وأجوبة الخيارات.
-<code>سحب الجائزة | المدة بالدقائق | عدد الفائزين</code> لإنشاء سحب، <code>السحوبات</code> لعرض الجاري، و<code>الغاء السحب رقم</code> للإلغاء. هذه أنظمة مستقلة.
-<code>مسح المسودات</code> (أو زر «🗑 مسح مسودات المسابقات» تحت نتيجة كل مسابقة) يمسح مسودات الأسئلة والتصويت القديمة مع حفظ النتائج النهائية.
-تصويت «يستحق»: منشور «هل يستحق #الاسم» بالقناة يصير متسابق تلقائياً، وأي تعليق موافقة تحت منشوره (يستحق، ايوه، نعم، اكيد، طبعاً، 👍…) ينحسب له.
-روليت المتسابقين: <code>روابط الروليت</code> (أو زر «🎡 روابط الروليت») يعطي رابط لكل متسابق تحطه في بوت الروليت، و<code>احصائيات الروليت</code> يعرض لكل متسابق بالاسم كم دخل من رابطه وكم صوّت له منهم.
-اشتراك المتسابق بنفسه: تحت إعلان المسابقة زر «🙋 الاشتراك بالمسابقة» يفتح الخاص، يتحقق من الاشتراك بالقناة/المجموعة، وينشر بروفايله (صورة + نبذة + اسم) أو اسم يكتبه، ويعطيه كوده بأزرار نسخ.
-روليت المتسابق: <code>روليت متسابق الكود [عدد الفائزين]</code> في قناته أو قروبه (البوت مشرف)؛ الدخول بشرط التصويت له، والسحب تلقائي مع نهاية المسابقة."""),
-    "fun_marriage": ("التسلية والزواج", """الموجود: <code>نكتة</code>، <code>حقيقة</code>، <code>تحدي</code>، <code>روليت</code>، <code>أحكام</code> (بالقروب صارت لعبة «احكام» — شوف قسم الألعاب)، <code>شبيهي</code> و<code>شبيهتي</code> (صورة عشوائية مضحكة أو حلوة تطلع فوراً)، <code>عقاب</code>، <code>كت تويت</code>، <code>زووم</code>، وإشارات رتب التسلية عبر <code>رتب التسلية</code> وتفعيلها أو تعطيلها.
-لا يظهر في المصدر الحالي أمر زواج/توافق فعلي؛ لذلك لا يوجد زر أو أمر زواج معلن هنا."""),
-    "games": ("الألعاب", """<code>الألعاب</code> لعرض الألعاب. حزم الأسئلة: لغز، رياضيات، عواصم، أعلام، إنجليزي، إيموجي، دين، عامة، كلمات، حروف، المختلف، العكس، أمثلة، الأسرع، ترتيب، تفكيك، كتابة، اسألني.
-توجد أيضاً <code>احكام</code> (اللي يبدأ يكتب «احكام»، الأعضاء يدخلون من زر «🎮 ادخل اللعبة» + Start، وبعدها يكتب «نعم» والبوت يختار شخصين: واحد ينحكم عليه والثاني يحكم؛ «نعم» مرة ثانية جولة جديدة و«انهاء احكام» ينهيها)، و<code>اكس او</code> بثلاث لوحات 3×3 و5×6 و6×8 (ضد عضو من القروب أو ضد الذكاء، مع «❓ طريقة اللعب» و«💡 تلميح» و«🔁 العب مرة ثانية»، وأكثر من لعبة بنفس الوقت)، و<code>س</code> أو <code>سؤال</code> (كل عضو يطلب سؤاله بنفس الوقت) واختصارات مثل «حزورة»، «خمن»، «معاني»، «بات»، وسؤال الذكاء؛ بعضها يحيل إلى حزمة قائمة لا لعبة مستقلة. النقاط تضاف عبر البنك القائم.
-الألعاب قابلة للتعطيل لكل مجموعة، كما أن رتب التسلية إعداد منفصل."""),
-    "services": ("الأوامر الخدمية", """<code>/start</code>، <code>/help</code>، <code>/commands</code>، <code>/id</code>، <code>/stats</code>، <code>/shortcuts</code>.
-<code>قوانين</code> لعرض القوانين وتعديلها من اللوحة؛ <code>أرسل خاص @username أو الآيدي ثم النص</code> للمخولين، و<code>صيح</code> لتنبيه عضو بالخاص.
-<code>من ضافني</code> و<code>جهاتي</code> يعرضان سجل الأعضاء المتاح. «زينا» و«بوت» يستجيبان ضمن السلوك الموجود.
-⚽ نتائج الكرة: <code>تفعيل نتائج الكرة</code> / <code>تعطيل نتائج الكرة</code> و<code>اضف دوري</code> / <code>حذف دوري</code> (للمالك الأساسي وفوق)، و<code>دوريات الكرة</code> و<code>مباريات اليوم</code> و<code>احداث المباراة الهلال</code> (الأحداث والإحصائيات) للكل؛ وكل أمر منها يتعطل لحاله: <code>تعطيل مباريات اليوم</code> / <code>تفعيل مباريات اليوم</code> (وكذا دوريات الكرة واحداث المباراة) للمالك الأساسي وفوق."""),
-    "shortcuts": ("الاختصارات", """يعرض هذا القسم اختصارات ZEENA المدمجة والاختصارات التي أُضيفت لهذه المجموعة؛ تُقرأ الاختصارات المضافة مباشرة من قاعدة البيانات عند فتح القائمة.
-لإضافة اختصار عام داخل المجموعة: <code>اضف امر</code> أو <code>اضف امر عام</code>، أرسل الأمر الأصلي ثم الاسم الجديد. الإضافة للمالك الأساسي والرتب الأعلى؛ وبعد الحفظ تظهر القائمة المحدثة تلقائياً.
-<code>مسح امر اسم_الاختصار</code> أو <code>حذف امر اسم_الاختصار</code> يحذف اختصار المجموعة. الأمثلة تشمل «ا»، «اا»، «مت»، «ت»، «ث»، «ما»، «اس»، و«كت»."""),
-    "channels": ("القنوات", """يوجد تعامل مع تحديثات عضوية القنوات/المجموعات ورسائل الترحيب في المسارات الحالية.
-لم يظهر أمر مستقل لإدارة قائمة قنوات أو تعديل إعداداتها؛ لا نعرض زر إجراء غير موجود. إعدادات قناة Telegram تختلف عن إعدادات المجموعة."""),
-    "profile": ("الملف الشخصي", """<code>زينا</code> لعرض ملف البوت، <code>ايدي</code>/<code>ا</code> لبطاقة الآيدي، <code>اسمي</code> و<code>لقبي</code>، <code>البايو</code>/<code>نبذتي</code>، و<code>افتار</code>.
-<code>رتبتي</code>/<code>صلاحياتي</code> تعرض الرتبة والصلاحيات الفعلية؛ تتوفر إعدادات بطاقة الآيدي بالصورة وأمر <code>معرف ايموجي</code>. «اا» و«افتاري» اختصارات لافتار.
-<code>انا ولد</code>/<code>انا بنت</code> لتحديد جنسك عشان يخاطبك الذكاء بصيغتك (وإلا يخمّن من اسمك)، <code>جنسي</code> لعرضه و<code>مسح جنسي</code> لمسحه."""),
-    "economy": ("البنك والاقتصاد", """<code>نقاطي</code>، <code>سمعتي</code>، <code>رصيدي</code>/<code>حسابي</code>، <code>كشف حساب</code>/<code>سجل البنك</code>، <code>متصدرين البنك</code>.
-<code>مكافأتي</code> للمكافأة اليومية؛ <code>تحويل</code> بالرد على المستلم ثم العدد. <code>اضف نقاط</code>/<code>خصم نقاط</code> للمخولين وبالرد على العضو."""),
-    "media": ("التحميل وتحويل الصيغ", """الموجود: <code>تفعيل التشويش</code>/<code>تعطيل التشويش</code> على صورة بالرد، صورة بطاقة الآيدي، والصوتيات المخزنة: <code>الصوتيات</code>، <code>اضف صوت الاسم</code>، <code>مسح صوت الاسم</code>، و<code>مسح الصوتيات</code> للمخولين.
-لا يوجد تحويل صيغ أو تنزيل فيديو من المنصات. الموسيقى: <code>شغل</code> + اسم/رابط أو بالرد على ملف صوتي للتشغيل بالمكالمة، <code>يوت</code> + تلميح لإرسال الأغنية كملف، <code>بحث</code>، <code>مفضلاتي</code> (قوائم مفضلة: عود، قرآن، خليجي … مع ➕ إضافة مفضلة جديدة)، و<code>اوامر الموسيقى</code> للتفاصيل.
-<code>توب</code>: لوحات صدارة عامة لكل القروبات — الأغاني المفضلة، الأكثر تشغيل، إعجابات الأعضاء، المتفاعلين، وأصحاب النقاط بالبنك."""),
-    "developers": ("أوامر المطور", """<code>/dev</code>/<code>لوحة المطورين</code>، فريق زينا، سجل المطورين، فحص زينا وإحصائيات زينا.
-هذا القسم مخفي عن غير المطورين؛ أوامر الإدارة فيه تتحقق من صلاحيات فريق ZEENA ولا تنفذ من قائمة عامة."""),
-}
+# لوحة الأوامر انتقلت لـ zina/command_menu.py (ملوّنة ومرتبة بالرتب). هنا بس واجهات قديمة.
+from zina import command_menu  # noqa: E402
 
-MENU_PAGE_SIZE = 6
-SECTION_PAGE_LINES = 5
-
-# Shortcuts lead to existing, permission-checked controls. Sections without a
-# corresponding interactive feature intentionally remain command guidance only.
-COMMAND_MENU_ACTIONS = {
-    "moderation": ("👮 إعدادات الإدارة", "zina:moderation"),
-    "ranks": ("👑 إدارة الرتب", "zina:roles"),
-    "bans": ("👮 إعدادات الحظر والإدارة", "zina:moderation"),
-    "locks": ("🔐 فتح لوحة الأقفال", "zina:locks"),
-    "toggles": ("🎛 فتح مفاتيح الميزات", "zina:features"),
-    "group_settings": ("⚙️ فتح إعدادات المجموعة", "cmdmenu:panel"),
-    "protection": ("🛡️ إعدادات الحماية", "zina:security"),
-    "replies": ("💬 إعدادات الردود", "zina:responses"),
-    "ai": ("🤖 إعدادات الذكاء", "zina:ai"),
-    "whispers": ("🤫 إعداد الهمس", "zina:features"),
-    "contests": ("🏆 فتح لوحة المسابقات", "comp:home"),
-    "fun_marriage": ("🎮 أوامر التسلية", "zina:fun"),
-    "games": ("🎮 إعداد الألعاب", "zina:features"),
-    "economy": ("⭐ النقاط والمتصدرون", "zina:points"),
-    "media": ("🎛 إعدادات الوسائط الموجودة", "zina:features"),
-}
+COMMAND_MENU_SECTIONS = {key: (node.label, node.text) for key, node in command_menu.NODES.items()}
 
 
-def _bind_command_markup(markup, owner_id):
-    rows = []
-    for row in markup.inline_keyboard:
-        bound = []
-        for button in row:
-            callback = button.callback_data
-            if callback and callback.startswith("cmdmenu:"):
-                callback = f"cmdmenu:{owner_id}:" + callback.split(":", 1)[1]
-                button = button.model_copy(update={"callback_data": callback})
-            bound.append(button)
-        rows.append(bound)
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def command_menu_keyboard(include_developer=False, page=0, owner_id=0):
-    keys = [key for key in COMMAND_MENU_SECTIONS if include_developer or key != "developers"]
-    pages = max(1, (len(keys) + MENU_PAGE_SIZE - 1) // MENU_PAGE_SIZE)
-    page = max(0, min(page, pages - 1))
-    visible = keys[page * MENU_PAGE_SIZE:(page + 1) * MENU_PAGE_SIZE]
-    rows = []
-    for index in range(0, len(visible), 2):
-        row = []
-        for offset, key in enumerate(visible[index:index + 2], start=page * MENU_PAGE_SIZE + index + 1):
-            row.append(InlineKeyboardButton(text=f"{offset}. {COMMAND_MENU_SECTIONS[key][0]}", callback_data=f"cmdmenu:section:{key}"))
-        rows.append(row)
-    nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"cmdmenu:page:{page - 1}"))
-    if page < pages - 1:
-        nav.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"cmdmenu:page:{page + 1}"))
-    if nav:
-        rows.append(nav)
-    rows.extend([
-        [InlineKeyboardButton(text="⚡ الاختصارات", callback_data="cmdmenu:section:shortcuts")],
-        [InlineKeyboardButton(text="⚙️ إعدادات المجموعة", callback_data="cmdmenu:panel")],
-    ])
-    return _bind_command_markup(InlineKeyboardMarkup(inline_keyboard=rows), owner_id)
+async def command_menu_keyboard(include_developer=False, page=0, owner_id=0):
+    return await command_menu.home_markup(owner_id)
 
 
 async def _menu_developer_access(user_id):
-    if not user_id:
-        return False
-    from zina.developers import is_developer
-    return await is_developer(user_id)
-
-
-def _section_pages(section):
-    _title, text = COMMAND_MENU_SECTIONS[section]
-    lines = [line for line in text.splitlines() if line.strip()]
-    return [lines[i:i + SECTION_PAGE_LINES] for i in range(0, len(lines), SECTION_PAGE_LINES)] or [[]]
-
-
-async def _shortcut_pages(chat_id):
-    from zina.command_locks import BUILTIN_ALIASES
-
-    builtins = [
-        f"• <code>{html.escape(alias)}</code> ← <code>{html.escape(command)}</code>"
-        for alias, command in BUILTIN_ALIASES.items()
-    ]
-    custom = await all_rows(
-        "SELECT CASE WHEN chat_id=0 THEN '🌐 ' || alias ELSE alias END,command FROM command_aliases "
-        "WHERE chat_id IN (?,0) ORDER BY chat_id=0, alias COLLATE NOCASE",
-        (chat_id,),
-    ) if chat_id is not None else []
-    page_size = 8
-    page_count = max(1, (len(custom) + page_size - 1) // page_size)
-    pages = []
-    for page in range(page_count):
-        start = page * page_size
-        custom_lines = [
-            f"{start + index + 1}. <code>{html.escape(alias)}</code> ← <code>{html.escape(command)}</code>"
-            for index, (alias, command) in enumerate(custom[start:start + page_size])
-        ]
-        if not custom_lines:
-            custom_lines = ["لا توجد اختصارات مضافة لهذه المجموعة بعد."]
-        pages.append([
-            "<b>اختصارات ZEENA المدمجة:</b>",
-            *builtins,
-            "<b>اختصارات المجموعة المضافة عبر «اضف امر»:</b>",
-            *custom_lines,
-        ])
-    return pages
+    return await command_menu.is_developer(user_id)
 
 
 async def show_command_menu(target: Message | CallbackQuery, section: str | None = None, page=0):
-    message = target.message if isinstance(target, CallbackQuery) else target
-    actor = target.from_user if isinstance(target, CallbackQuery) else getattr(message, "from_user", None)
-    user_id = actor.id if actor else 0
-    developer_access = await _menu_developer_access(user_id)
-    if section == "custom":
-        section = "shortcuts"
-    if section in COMMAND_MENU_SECTIONS and (section != "developers" or developer_access):
-        if section == "shortcuts":
-            pages = await _shortcut_pages(
-                message.chat.id if message.chat.type != "private" else None
-            )
-        else:
-            pages = _section_pages(section)
-        page = max(0, min(int(page), len(pages) - 1))
-        title, description = COMMAND_MENU_SECTIONS[section]
-        if section == "shortcuts":
-            body = f"📚 <b>{title}</b>\n\n{description}\n\n" + "\n".join(pages[page])
-        else:
-            body = f"📚 <b>{title}</b>\n\n" + "\n".join(pages[page])
-        markup_rows = []
-        if len(pages) > 1:
-            first_number = max(0, min(page - 2, len(pages) - 5))
-            page_numbers = range(first_number, min(len(pages), first_number + 5))
-            markup_rows.append([
-                InlineKeyboardButton(
-                    text=f"{index + 1}",
-                    callback_data=f"cmdmenu:{user_id}:section:{section}:{index}",
-                )
-                for index in page_numbers
-            ])
-            nav = []
-            if page > 0:
-                nav.append(InlineKeyboardButton(text="⬅️ السابق", callback_data=f"cmdmenu:{user_id}:section:{section}:{page - 1}"))
-            if page < len(pages) - 1:
-                nav.append(InlineKeyboardButton(text="التالي ➡️", callback_data=f"cmdmenu:{user_id}:section:{section}:{page + 1}"))
-            if nav:
-                markup_rows.append(nav)
-        action = COMMAND_MENU_ACTIONS.get(section)
-        if action:
-            callback = action[1]
-            if callback.startswith("zina:"):
-                callback = f"zina:{user_id}:" + callback.split(":", 1)[1]
-            elif callback.startswith("cmdmenu:"):
-                callback = f"cmdmenu:{user_id}:" + callback.split(":", 1)[1]
-            elif callback.startswith("comp:"):
-                callback = f"comp:owner:{user_id}:" + callback.split(":", 1)[1]
-            markup_rows.append([InlineKeyboardButton(text=action[0], callback_data=callback)])
-        markup_rows.extend([
-            [InlineKeyboardButton(text="↩️ الأقسام", callback_data=f"cmdmenu:{user_id}:home")],
-            [InlineKeyboardButton(text="⚙️ إعدادات المجموعة", callback_data=f"cmdmenu:{user_id}:panel")],
-        ])
-        markup = InlineKeyboardMarkup(inline_keyboard=markup_rows)
-    else:
-        body = (
-            "📚 <b>دليل أوامر زينا</b>\n"
-            "اختر قسماً لمعرفة الأوامر المتاحة وطريقة استخدامها. بعض الوظائف تتطلب رتبة أو صلاحية مشرف."
-        )
-        markup = command_menu_keyboard(include_developer=developer_access, page=page, owner_id=user_id or 0)
-    if isinstance(target, CallbackQuery):
-        try:
-            await message.edit_text(body, reply_markup=markup)
-        except TelegramAPIError:
-            # Never create a new chat message from an inline navigation button.
-            await target.answer("تعذر تحديث القائمة الحالية. أعد فتح /commands.", show_alert=True)
-            return
-        await target.answer()
-    else:
-        await message.answer(body, reply_markup=markup)
+    await command_menu.show(target, section, page)
 
 
 async def show_updated_shortcuts(message: Message):
@@ -340,49 +102,45 @@ async def command_menu_slash(message: Message):
 @router.callback_query(F.data.startswith("cmdmenu:"))
 async def command_menu_callback(query: CallbackQuery):
     parts = (query.data or "").split(":")
-    if len(parts) < 3 or not parts[1].isdigit() or int(parts[1]) != query.from_user.id:
+    if len(parts) >= 3 and parts[2] == "panel":
+        await _open_settings_panel(query, parts)
+        return
+    await command_menu.handle_callback(query)
+
+
+PICKER_COMMANDS = {"اختيار ميزات زينا", ".اختيار ميزات زينا", "/features"}
+
+
+@router.message(F.text.in_(PICKER_COMMANDS))
+async def featured_picker_command(message: Message):
+    await command_menu.open_picker(message)
+
+
+async def _open_settings_panel(query: CallbackQuery, parts):
+    if not parts[1].isdigit() or not query.from_user or int(parts[1]) != query.from_user.id:
         await query.answer("هذه الأزرار تخص صاحب الأمر الذي فتح القائمة.", show_alert=True)
         return
-    action = parts[2]
-    if len(parts) >= 4 and action == "section":
-        section = parts[3]
-        page = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
-        if section == "developers" and not await _menu_developer_access(query.from_user.id if query.from_user else None):
-            await query.answer("هذا القسم مخصص لفريق ZEENA.", show_alert=True)
-            return
-        if len(parts) > 4 and parts[4].isdigit():
-            await show_command_menu(query, section, page)
-        else:
-            await show_command_menu(query, section)
-    elif action == "panel":
-        if not query.message or query.message.chat.type == "private":
-            await query.answer("افتح إعدادات المجموعة بكتابة /panel داخل المجموعة.", show_alert=True)
-            return
-        from zina.db import ensure_group
-        from zina.handlers import settings_keyboard
-        from zina.roles import can_manage_group
+    if not query.message or query.message.chat.type == "private":
+        await query.answer("افتح إعدادات المجموعة بكتابة /panel داخل المجموعة.", show_alert=True)
+        return
+    from zina.db import ensure_group
+    from zina.handlers import settings_keyboard
+    from zina.roles import can_manage_group
 
-        chat_id = query.message.chat.id
-        if not query.from_user or not await can_manage_group(query.bot, chat_id, query.from_user.id):
-            await query.answer("إعدادات المجموعة متاحة لمدير المجموعة والرتب الأعلى فقط.", show_alert=True)
-            return
-        await ensure_group(chat_id)
-        cfg = await one(
-            "SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",
-            (chat_id,),
-        )
-        await query.message.edit_text(
-            "⚙️ <b>أزرار التحكم بالمجموعة</b>\nاختر قسماً للتحكم بالإعدادات الفعلية:",
-            reply_markup=settings_keyboard(cfg, query.from_user.id),
-        )
-        await query.answer()
-    elif action == "page":
-        page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
-        await show_command_menu(query, None, page)
-    elif action == "custom":
-        await show_command_menu(query, "custom")
-    else:
-        await show_command_menu(query)
+    chat_id = query.message.chat.id
+    if not await can_manage_group(query.bot, chat_id, query.from_user.id):
+        await query.answer("إعدادات المجموعة متاحة لمدير المجموعة والرتب الأعلى فقط.", show_alert=True)
+        return
+    await ensure_group(chat_id)
+    cfg = await one(
+        "SELECT welcome,antiflood,anti_links FROM groups_cfg WHERE chat_id=?",
+        (chat_id,),
+    )
+    await query.message.edit_text(
+        "⚙️ <b>أزرار التحكم بالمجموعة</b>\nاختر قسماً للتحكم بالإعدادات الفعلية:",
+        reply_markup=settings_keyboard(cfg, query.from_user.id),
+    )
+    await query.answer()
 
 
 def _extract_response_content(message: Message):

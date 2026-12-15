@@ -17,12 +17,7 @@ from zina.command_locks import (
 )
 from zina.games import GAME_ALIASES, GAME_PACK, SAFE_ENTERTAINMENT
 from zina.media_commands import FUN_RANKS
-from zina.owner_commands import (
-    COMMAND_LIST_ALIASES,
-    COMMAND_MENU_ACTIONS,
-    COMMAND_MENU_SECTIONS,
-    command_menu_keyboard,
-)
+from zina.owner_commands import COMMAND_LIST_ALIASES
 
 
 class EntertainmentCatalogTests(unittest.TestCase):
@@ -95,48 +90,6 @@ class EntertainmentCatalogTests(unittest.TestCase):
         self.assertEqual(strip_zeena_command_prefix("يا زينا، حظر @p5_9p"), "حظر @p5_9p")
         self.assertEqual(strip_zeena_command_prefix("زينا اا"), "اا")
         self.assertIsNone(strip_zeena_command_prefix("زينا كيف حالك"))
-
-    def test_command_menu_has_nineteen_paginated_categories(self):
-        self.assertEqual(len(COMMAND_MENU_SECTIONS), 20)
-        default_callbacks = {
-            button.callback_data
-            for row in command_menu_keyboard().inline_keyboard
-            for button in row
-        }
-        self.assertNotIn("cmdmenu:0:section:developers", default_callbacks)
-        callbacks = set()
-        for page in range(4):
-            keyboard = command_menu_keyboard(include_developer=True, page=page)
-            callbacks.update(
-                button.callback_data
-                for row in keyboard.inline_keyboard
-                for button in row
-            )
-        self.assertEqual(
-            {f"cmdmenu:0:section:{key}" for key in COMMAND_MENU_SECTIONS}
-            | {"cmdmenu:0:panel", "cmdmenu:0:page:0", "cmdmenu:0:page:1", "cmdmenu:0:page:2", "cmdmenu:0:page:3"},
-            callbacks,
-        )
-        self.assertIn("رفع استثناء", COMMAND_MENU_SECTIONS["ranks"][1])
-        self.assertIn("/settings", COMMAND_MENU_SECTIONS["group_settings"][1])
-        self.assertIn("ليس دليلاً للأوامر", COMMAND_MENU_SECTIONS["group_settings"][1])
-        self.assertIn("/panel", COMMAND_MENU_SECTIONS["group_settings"][1])
-        self.assertIn("لا يوجد", COMMAND_MENU_SECTIONS["media"][1])
-        self.assertIn("الاختصارات", COMMAND_MENU_SECTIONS["shortcuts"][0])
-        self.assertIn("اضف امر", COMMAND_MENU_SECTIONS["shortcuts"][1])
-
-    def test_category_action_buttons_reuse_existing_control_callbacks(self):
-        expected_callbacks = {
-            "zina:moderation", "zina:roles", "zina:locks", "zina:features",
-            "zina:security", "zina:responses", "zina:ai", "comp:home",
-            "zina:fun", "zina:points", "cmdmenu:panel",
-        }
-        self.assertTrue(
-            expected_callbacks.issubset({callback for _label, callback in COMMAND_MENU_ACTIONS.values()})
-        )
-        self.assertNotIn("channels", COMMAND_MENU_ACTIONS)
-        self.assertNotIn("profile", COMMAND_MENU_ACTIONS)
-        self.assertNotIn("developers", COMMAND_MENU_ACTIONS)
 
     def test_safe_entertainment_catalog_is_populated(self):
         expected = {".روليت", ".أحكام", ".عقاب", ".كت تويت", ".زووم"}

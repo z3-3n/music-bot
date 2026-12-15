@@ -1219,3 +1219,14 @@
 - **Permissions (user correction):** حظر/فك حظر/طرد/كتم/تقييد/فك كتم and «المحظورين» default to **مالك+** (`MODERATION_DEFAULT_ROLE`); a group's «قفل امر <الأمر>» role overrides the default. تحذير/مسح/تثبيت stay ادمن+. «مسح المحظورين» is **مالك اساسي+**.
 - `رتب التسلية` was checked: it exists (a list of 28 entertainment sections); unchanged.
 - Tests: `tests/test_targets_and_multi_ranks.py` (13). Suite 1098 OK.
+
+## Round 27 — colored command menu, ordered by rank
+- New `zina/command_menu.py` (the old sections in `owner_commands.py` now delegate to it). Buttons use Bot API 9.4 `style` (primary/success/danger); aiogram 3.22 passes the extra field through, so no upgrade was needed.
+- Home: 1 أوامر الحماية · 2 أوامر الادمنية · 3 أوامر المدراء · 4 أوامر المالكين · 5 أوامر المالك الأساسي · 6 أوامر التسلية والألعاب (blue) · 7 أوامر Dev (visible to all; non-developers get the alert «هذا الزر خاص بالمطورين فقط.»), then two long buttons: «✨ ميزات بوت زينا ✨» (green) and «📩 ارسل ميزة او امر او خلل للمطور…» (red, opens `t.me/<developer username>` from «تغير يوزر المطور» or the owner's username; if neither has a username it shows an alert).
+- Each section has sub-buttons per command group, with real panel shortcuts (locks, security, roles, features, panel, competitions, responses, points). Back button «↩️ رجوع» plus «🏠 الرئيسية» (red). Shared nodes such as لعبة السؤال return to wherever they were opened from.
+- ميزات بوت زينا: المسابقات، المساعدة نايا (شرح، أوامر، بالمكالمة، لوحة نايا → the real panel inside groups, live حالة نايا)، شكل لوحة التحكم بالميوزك (preview; its buttons do nothing)، قوائم مفضلاتي، التوب، اسأل الذكاء (سؤال+)، لعبة السؤال (also in games)، إضافات الهمسة (6 buttons: تأكيد، تعديل، قفل/فتح، حذف، للكل/لأول عدد، باليوزر).
+- «اختيار ميزات زينا» (bot owner only): toggle any command group (48) to appear in «ميزات بوت زينا» (table `zeena_featured`).
+- The old `/start` button «📚 الأوامر» (`cmdmenu:home`, no owner) now works; old `cmdmenu:<id>:section:<key>` buttons map to the new pages.
+- Test `test_every_known_command_is_in_the_menu` keeps every KNOWN_COMMANDS entry (minus synonyms) present in the menu.
+- Tests: `tests/test_command_menu.py` (15). Suite 1106 OK.
+- **Standing rule (owner):** for every new feature from now on, ask the owner whether it should be added to «ميزات بوت زينا».
