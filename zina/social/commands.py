@@ -228,21 +228,26 @@ async def memory_report(chat_id: int) -> str:
 
 @router.message(SocialCommand(STATUS_COMMANDS))
 async def status_command(message: Message):
-    group = await settings.get(message.chat.id)
+    await message.reply(await status_text(message.chat.id))
+
+
+async def status_text(chat_id: int) -> str:
+    """نص «حالة نايا» (يستخدمه الأمر وزر «📊 حالة نايا» بلوحة الأوامر)."""
+    group = await settings.get(chat_id)
     name = config.name()
     extra = ""
     if group.enabled:
         try:
-            lines = [await initiative.status_line(message.chat.id, group), await panel.memory_line(message.chat.id, group)]
+            lines = [await initiative.status_line(chat_id, group), await panel.memory_line(chat_id, group)]
             extra = "\n" + html.escape("\n".join(lines)).replace("• ", "")
         except Exception:  # noqa: BLE001
             extra = ""
-    await message.reply(
+    return (
         f"🌸 {name}: {'✅ مفعّلة' if group.enabled else '❌ معطّلة'} بهذا القروب\n"
         f"حسابها: {html.escape(service.status_line())}\n"
         f"ذكاؤها: {html.escape(ai.status_line())}{extra}"
         f"\n{html.escape(_voice_status())}"
-        f"\n{html.escape(await _call_status(message.chat.id))}"
+        f"\n{html.escape(await _call_status(chat_id))}"
     )
 
 

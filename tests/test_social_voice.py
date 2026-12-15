@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import time
 import tempfile
 import unittest
 import wave
@@ -42,6 +43,7 @@ def _client_factory(handler):
 def _reset_tts():
     tts._USAGE.update(day="", count=0)
     tts._COOLED.clear()
+    tts._SLOW.clear()
     tts.LAST_OK["provider"] = ""
 
 
@@ -165,7 +167,27 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
         with patch("httpx.AsyncClient", side_effect=_client_factory(handler)):
             self.assertTrue(await tts.synthesize("هلا", env, fast=True))
         self.assertEqual(tts.LAST_OK["provider"], "Groq (Orpheus)")
-        self.assertTrue(any(key.startswith("gemini#1/m1") for key in tts._COOLED))   # ما ننتظره المرة الجاية
+        self.assertTrue(any(key.startswith("gemini#1/m1") for key in tts._SLOW))     # ما ننتظره المرة الجاية
+        self.assertTrue(tts._cooled("gemini#1/m1", time.monotonic()))
+        token = tts._PATIENT.set(True)                  # المحاولة الثانية (مهلة أطول) تجربه عادي
+        try:
+            self.assertFalse(tts._cooled("gemini#1/m1", time.monotonic()))
+        finally:
+            tts._PATIENT.reset(token)
+
+    async def test_patient_retry_uses_slow_gemini_and_call_order(self):
+        tts._SLOW["gemini#1/m1"] = time.monotonic() + 120
+        seen = []
+
+        def handler(request):
+            seen.append(str(request.url))
+            data = base64.b64encode(_wav()).decode()
+            return httpx.Response(200, json={"steps": [{"content": [{"type": "audio", "data": data}]}]})
+        env = {"GEMINI_API_KEY": "g", "SOCIAL_GEMINI_TTS_MODELS": "m1"}
+        with patch("httpx.AsyncClient", side_effect=_client_factory(handler)):
+            wav = await tts.synthesize("هلا", env, timeout=tts.PATIENT_TIMEOUT, patient=True)
+        self.assertEqual(wav[:4], b"RIFF")
+        self.assertTrue(seen and "googleapis" in seen[0])
 
     async def test_call_does_not_wait_for_slow_gemini(self):
         """بالمكالمة: Gemini تأخر ← Groq يبدأ معه وناخذ اللي يخلص أول (ما ننتظر مهلة Gemini كاملة)."""

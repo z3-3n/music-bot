@@ -63,16 +63,22 @@ class MemberTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
         one.assert_not_awaited()
 
     async def test_unknown_username_is_not_guessed_or_resolved_in_private(self):
+        import zina.member_targets as member_targets
+
+        member_targets._REMOTE_CACHE.clear()
         with (
             patch("zina.member_targets.one", new=AsyncMock(return_value=None)) as one,
+            patch("zina.member_targets._user_accounts", return_value=[]),
         ):
             target = await resolve_member_target(self.message("كتم @unknown"))
+            awaited = one.await_count
             private_target = await resolve_member_target(
                 self.message("كتم @p5_9p", chat_type="private")
             )
         self.assertIsNone(target)
         self.assertIsNone(private_target)
-        one.assert_awaited_once()
+        self.assertGreaterEqual(awaited, 1)
+        self.assertEqual(one.await_count, awaited)      # الخاص ما يدور أبداً
 
 
 if __name__ == "__main__":

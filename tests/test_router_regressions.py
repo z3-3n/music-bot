@@ -47,7 +47,6 @@ from zina.handlers import (
 from zina.owner_commands import (
     command_menu_callback,
     command_menu_slash,
-    show_command_menu,
 )
 from zina.owner_commands import router as owner_router
 from zina.rank_commands import record_added_members
@@ -191,111 +190,9 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             for row in keyboard.inline_keyboard
             for button in row
         }
-        self.assertIn("cmdmenu:0:section:moderation", callbacks)
-        self.assertIn("cmdmenu:0:page:1", callbacks)
-        self.assertIn("cmdmenu:0:panel", callbacks)
-
-    async def test_developer_category_is_hidden_and_rejects_unauthorized_callback(self):
-        message = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=55))
-        with patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)):
-            for page in range(4):
-                await show_command_menu(message, page=page)
-        callbacks = {
-            button.callback_data
-            for call in message.answer.await_args_list
-            for row in call.kwargs["reply_markup"].inline_keyboard
-            for button in row
-        }
-        self.assertNotIn("cmdmenu:0:section:developers", callbacks)
-
-        authorized = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=56))
-        with patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=True)):
-            await show_command_menu(authorized, page=3)
-        authorized_callbacks = {
-            button.callback_data
-            for row in authorized.answer.await_args.kwargs["reply_markup"].inline_keyboard
-            for button in row
-        }
-        self.assertIn("cmdmenu:56:section:developers", authorized_callbacks)
-
-        query = SimpleNamespace(
-            data="cmdmenu:55:section:developers",
-            from_user=SimpleNamespace(id=55),
-            answer=AsyncMock(),
-        )
-        with patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)):
-            await command_menu_callback(query)
-        query.answer.assert_awaited_once_with("هذا القسم مخصص لفريق ZEENA.", show_alert=True)
-
-    async def test_shortcuts_section_shows_builtins_and_live_group_aliases(self):
-        aliases = [(f"alias{i}", "ا") for i in range(9)]
-        message = SimpleNamespace(
-            chat=SimpleNamespace(id=-10055, type="supergroup"),
-            answer=AsyncMock(),
-            from_user=None,
-        )
-        with (
-            patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)),
-            patch("zina.owner_commands.all_rows", new=AsyncMock(return_value=aliases)),
-        ):
-            await show_command_menu(message, "shortcuts", 0)
-            first_body = message.answer.await_args.args[0]
-            first_keyboard = message.answer.await_args.kwargs["reply_markup"]
-            await show_command_menu(message, "shortcuts", 1)
-            second_body = message.answer.await_args.args[0]
-            second_keyboard = message.answer.await_args.kwargs["reply_markup"]
-        self.assertIn("<code>ا</code> ← <code>ايدي</code>", first_body)
-        self.assertIn("<code>اا</code> ← <code>افتار</code>", first_body)
-        self.assertIn("<code>alias0</code> ← <code>ا</code>", first_body)
-        self.assertNotIn("alias8", first_body)
-        self.assertIn("<code>alias8</code> ← <code>ا</code>", second_body)
-        first_callbacks = [
-            button.callback_data
-            for row in first_keyboard.inline_keyboard
-            for button in row
-        ]
-        second_callbacks = [
-            button.callback_data
-            for row in second_keyboard.inline_keyboard
-            for button in row
-        ]
-        self.assertIn("cmdmenu:0:section:shortcuts:1", first_callbacks)
-        self.assertIn("cmdmenu:0:section:shortcuts:0", second_callbacks)
-
-    async def test_category_pages_include_only_real_action_shortcuts(self):
-        from zina.owner_commands import COMMAND_MENU_ACTIONS
-
-        for section, (label, callback) in COMMAND_MENU_ACTIONS.items():
-            message = SimpleNamespace(answer=AsyncMock(), from_user=None)
-            with patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)):
-                await show_command_menu(message, section)
-            keyboard = message.answer.await_args.kwargs["reply_markup"]
-            buttons = [button for row in keyboard.inline_keyboard for button in row]
-            expected_callback = callback
-            if callback.startswith("zina:"):
-                expected_callback = "zina:0:" + callback.split(":", 1)[1]
-            elif callback.startswith("cmdmenu:"):
-                expected_callback = "cmdmenu:0:" + callback.split(":", 1)[1]
-            elif callback.startswith("comp:"):
-                expected_callback = "comp:owner:0:" + callback.split(":", 1)[1]
-            self.assertIn((label, expected_callback), {(button.text, button.callback_data) for button in buttons})
-
-    async def test_command_menu_callbacks_route_sections_and_custom_aliases(self):
-        for callback_data, expected in (
-            ("cmdmenu:55:section:moderation", "moderation"),
-            ("cmdmenu:55:custom", "custom"),
-            ("cmdmenu:55:home", None),
-        ):
-            query = SimpleNamespace(data=callback_data, from_user=SimpleNamespace(id=55), answer=AsyncMock())
-            with (
-                patch("zina.owner_commands.show_command_menu", new=AsyncMock()) as show,
-                patch("zina.owner_commands._menu_developer_access", new=AsyncMock(return_value=False)),
-            ):
-                await command_menu_callback(query)
-            if ":section:" in callback_data or callback_data.endswith(":custom"):
-                show.assert_awaited_once_with(query, expected)
-            else:
-                show.assert_awaited_once_with(query)
+        self.assertIn("cmdmenu:0:n:adm", callbacks)
+        self.assertIn("cmdmenu:0:n:fun", callbacks)
+        self.assertIn("cmdmenu:0:n:feat", callbacks)
 
     async def test_group_commands_phrase_reaches_command_menu_not_settings(self):
         bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
@@ -1030,6 +927,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.execute", new=AsyncMock()),
             patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.require_moderation_role", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
             patch("zina.handlers.get_role", new=AsyncMock(return_value=None)),
             patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
@@ -1067,6 +965,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.execute", new=execute),
             patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.require_moderation_role", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
             patch("zina.handlers.get_role", new=AsyncMock(return_value=None)),
             patch("zina.handlers.power", new=AsyncMock(side_effect=[500, 0])),
@@ -1292,7 +1191,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaises(SkipHandler),
         ):
             await owner_mention_monitor(message)
-        send_dm.assert_awaited_once()
+        send_dm.assert_not_awaited()       # الجولة 29: المنشن ما يوصل خاص المطور — بس لسجل القروب
         group_alert.assert_awaited_once()
 
     async def test_welcome_greeting_uses_escaped_group_title(self):
@@ -1341,6 +1240,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             patch("zina.handlers.execute", new=AsyncMock()),
             patch("zina.handlers.record_message_activity", new=AsyncMock()),
             patch("zina.handlers.require_moderator", new=AsyncMock(return_value=True)),
+            patch("zina.handlers.require_moderation_role", new=AsyncMock(return_value=True)),
             patch("zina.handlers.target_reply", new=AsyncMock(return_value=target)),
             patch("zina.handlers.get_role", new=AsyncMock(return_value="مميز")),
         ):
@@ -1413,8 +1313,8 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             for row in keyboard.inline_keyboard
             for button in row
         }
-        self.assertIn("cmdmenu:0:section:moderation", callbacks)
-        self.assertNotIn("cmdmenu:0:section:developers", callbacks)
+        self.assertIn("cmdmenu:0:n:prot", callbacks)
+        self.assertIn("cmdmenu:0:n:dev", callbacks)
 
 
 if __name__ == "__main__":

@@ -57,7 +57,7 @@ from zina.member_replies import router as member_replies_router
 from zina.group_owner import router as group_owner_router
 from zina.judgment_game import router as judgment_game_router
 from zina.lookalike import router as lookalike_router
-from zina import channel_bridge
+from zina import channel_bridge, group_reports
 from zina.channel_bridge import router as channel_bridge_router
 from zina.member_lookup import router as member_lookup_router
 from zina.music import router as music_router
@@ -73,6 +73,11 @@ from zina.whispers import router as whispers_router
 from zina.social import SocialObserverMiddleware, start_social, stop_social
 from zina.social import router as social_router
 from zina.owner_notify import router as owner_notify_router
+from zina import runtime_state, updater
+from zina.broadcast import init_broadcast_db, resume_jobs
+from zina.broadcast import router as broadcast_router
+from zina.updater import router as updater_router
+from zina.developer_profile import router as developer_profile_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 logger = logging.getLogger(__name__)
@@ -151,6 +156,11 @@ def build_dispatcher() -> Dispatcher:
     # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
     # تسجيل المشتركين الجدد (/start بالخاص) ثم يكمل لباقي المعالجات
     dp.include_router(owner_notify_router)
+    # 📣 الإذاعة و🔄 التحديث: لمالك البوت بس (غيره ما ينمسك)
+    dp.include_router(broadcast_router)
+    dp.include_router(updater_router)
+    # «تغير يوزر المطور» (لمالك البوت بس) — مين يطلع بأمر «المطور»
+    dp.include_router(developer_profile_router)
     dp.include_router(social_router)
     dp.include_router(welcome_router)
     # اسم قائمة المفضلة الجديدة لازم يوصل قبل ردود القروب والذكاء
@@ -203,6 +213,27 @@ def build_dispatcher() -> Dispatcher:
     return dp
 
 
+async def _music_then_resume(bot):
+    """يشغّل المساعد، وبعدها الأغاني اللي كانت شغالة قبل التحديث/الريستارت ترجع تكمل من حيث وقفت."""
+    ok = await start_music(bot)
+    if ok:
+        try:
+            await runtime_state.restore_music()
+        except Exception:  # noqa: BLE001
+            logger.exception("music resume failed")
+    return ok
+
+
+async def _social_then_resume(bot):
+    ok = await start_social(bot)
+    if ok:
+        try:
+            await runtime_state.restore_naya_calls()
+        except Exception:  # noqa: BLE001
+            logger.exception("naya call resume failed")
+    return ok
+
+
 async def main():
     if not BOT_TOKEN:
         raise RuntimeError(
@@ -213,22 +244,30 @@ async def main():
     await init_competition_db()
     await init_auto_clean_db()
     await init_football_db()
+    await init_broadcast_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(OutgoingPhotoBlurMiddleware())
     await restore_contest_timers(bot)
     dp = build_dispatcher()
+    updater.DISPATCHER = dp
+    dp.update.outer_middleware(updater.UpdateTracker())
     asyncio.create_task(giveaway_worker(bot))
     asyncio.create_task(competition_worker(bot))
     asyncio.create_task(auto_clean_worker(bot))
     asyncio.create_task(football_worker(bot), name="football-scores")
     asyncio.create_task(ai_memory_cleanup_worker())
+    asyncio.create_task(group_reports.worker(bot), name="group-daily-report")
     command_sync_task = asyncio.create_task(
         _set_bot_commands(bot), name="telegram-command-sync"
     )
     # حساب مساعد الموسيقى يشتغل بالخلفية: لو فشل أو ناقص، زينا يكمل عادي بدون موسيقى.
-    music_task = asyncio.create_task(start_music(bot), name="music-assistant")
+    music_task = asyncio.create_task(_music_then_resume(bot), name="music-assistant")
     # حساب نايا مستقل عن المساعد؛ لو ناقص أو فشل، زينا والموسيقى يكملون عادي.
-    social_task = asyncio.create_task(start_social(bot), name="zeena-social")
+    social_task = asyncio.create_task(_social_then_resume(bot), name="zeena-social")
+    # 💾 حالة التشغيل تنحفظ أول بأول — والإذاعات اللي ما خلصت ورسالة التحديث تكمل بعد الرجوع
+    autosave_task = asyncio.create_task(runtime_state.autosave_worker(), name="runtime-state")
+    asyncio.create_task(resume_jobs(bot), name="broadcast-resume")
+    asyncio.create_task(updater.after_restart(bot), name="update-notice")
     logger.info("ZEENA is starting")
     from zina import ai_pool
 
@@ -236,6 +275,8 @@ async def main():
     try:
         await _run_polling_with_retry(dp, bot)
     finally:
+        runtime_state.freeze()          # نحفظ الأغاني ومكالمات نايا قبل ما يطلعون (عشان يرجعون يكملون)
+        autosave_task.cancel()
         command_sync_task.cancel()
         await asyncio.gather(command_sync_task, return_exceptions=True)
         music_task.cancel()
@@ -254,4 +295,8 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        if updater.RESTART["requested"]:   # «تحديث البوت»: نفس العملية تبدأ من جديد بالكود الجديد
+            updater.exec_self()

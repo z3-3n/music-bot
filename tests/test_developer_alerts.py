@@ -46,6 +46,7 @@ class DeveloperAlertRoutingTests(unittest.IsolatedAsyncioTestCase):
                 )),
                 get_me=AsyncMock(return_value=SimpleNamespace(id=9000)),
                 get_chat_member=AsyncMock(return_value=SimpleNamespace(status=ChatMemberStatus.ADMINISTRATOR)),
+                send_message=AsyncMock(),
             ),
             reply=AsyncMock(),
         )

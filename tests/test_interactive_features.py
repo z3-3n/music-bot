@@ -291,9 +291,9 @@ class InteractiveReplyTests(unittest.IsolatedAsyncioTestCase):
             for row in keyboard.inline_keyboard
             for button in row
         }
-        self.assertIn("cmdmenu:0:section:moderation", callbacks)
-        self.assertIn("cmdmenu:0:page:1", callbacks)
-        self.assertNotIn("cmdmenu:0:section:developers", callbacks)
+        self.assertIn("cmdmenu:0:n:prot", callbacks)
+        self.assertIn("cmdmenu:0:n:feat", callbacks)
+        self.assertIn("cmdmenu:0:n:dev", callbacks)        # يظهر للكل، والضغط لغير المطورين يعطي تنبيه
 
     async def test_whisper_uses_same_configured_groq_client_as_general_ai(self):
         from zina import extra

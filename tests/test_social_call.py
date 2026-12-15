@@ -1156,6 +1156,11 @@ class CallReplyModeTests(unittest.IsolatedAsyncioTestCase):
         await db.init()
         voice_call.REPLY_MODES.clear()
         voice_call._REPLY_LOADED["done"] = False
+        voice_call.SPEAK_FAIL.clear()
+        voice_call._NOTICED.clear()
+        for store in (talk._LAST_USER, talk._HOURLY, talk._CALL_HOURLY, talk._QUEUE):
+            store.clear()
+        talk._BUSY.clear()
         settings.ENABLED.clear()
         settings.ENABLED.add(CHAT)
         self.sent = []
@@ -1303,6 +1308,88 @@ class CallReplyModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat.await_args.kwargs["timeout"], talk.CALL_AI_TIMEOUT)
         self.assertEqual(len(self.sent), 1)
         self.assertTrue(self.sent[0].startswith("🎙 "))
+
+    # ═══ الجولة 23: «ردي صوت» ← كلامه بالصوت يترد بالصوت بس، مو كتابة بالقروب ═══
+    async def test_voice_mode_retries_patiently_when_voice_was_slow(self):
+        async def fake_speak(chat_id, text, patient=False):
+            if not patient:
+                voice_call.SPEAK_FAIL[chat_id] = "كل مزودين الصوت مو متاحين الحين"
+            return patient
+        with patch.object(voice_call, "speak", new=fake_speak):
+            self.assertTrue(await voice_call.deliver(CHAT, "هلا والله"))
+        self.assertEqual(self.sent, [])
+        self.client.invoke.assert_not_awaited()
+
+    async def test_voice_mode_never_writes_in_group_when_voice_fails(self):
+        from pyrogram.raw import functions
+
+        calls = []
+
+        async def fake_speak(chat_id, text, patient=False):
+            calls.append(patient)
+            voice_call.SPEAK_FAIL[chat_id] = "خلص حد الصوت اليومي"
+            return False
+        with patch.object(voice_call, "speak", new=fake_speak):
+            self.assertIsNone(await voice_call.deliver(CHAT, "هلا والله"))
+            self.assertIsNone(await voice_call.deliver(CHAT, "ثاني"))
+        self.assertEqual(calls, [False, True, False, True])
+        self.assertEqual(self.sent, [])                                  # ولا كلمة بدردشة القروب
+        self.assertEqual(self.client.invoke.await_count, 1)              # تنبيه وحيد بدردشة المكالمة (كل 5 دقايق)
+        request = self.client.invoke.await_args.args[0]
+        self.assertIsInstance(request, functions.phone.SendGroupCallMessage)
+        self.assertIn("خلص حد الصوت اليومي", request.message.text)
+
+    async def test_voice_mode_with_music_does_not_retry_or_write(self):
+        calls = []
+
+        async def fake_speak(chat_id, text, patient=False):
+            calls.append(patient)
+            voice_call.SPEAK_FAIL[chat_id] = "الأغاني شغالة بالمكالمة"
+            return False
+        with patch.object(voice_call, "speak", new=fake_speak):
+            self.assertIsNone(await voice_call.deliver(CHAT, "هلا"))
+        self.assertEqual(calls, [False])
+        self.assertEqual(self.sent, [])
+
+    async def test_typed_in_call_chat_gets_call_chat_text(self):
+        voice_call.SPEAK_FAIL[CHAT] = "الأغاني شغالة بالمكالمة"
+        with patch.object(voice_call, "speak", new=AsyncMock(return_value=False)):
+            self.assertTrue(await voice_call.deliver(CHAT, "هلا والله", typed=True))
+        self.assertEqual(self.client.invoke.await_args.args[0].message.text, "هلا والله")
+        self.assertEqual(self.sent, [])
+
+    async def test_talk_reply_spoken_in_voice_mode_is_not_written(self):
+        msg = voice_call.CallMessage(CHAT, _user(MEMBER), "نايا كيفك")
+        with patch("zina.social.ai.chat", new=AsyncMock(return_value="بخير")), \
+                patch.object(voice_call, "deliver", new=AsyncMock(return_value=None)), \
+                patch.object(service, "typing", new=AsyncMock()):
+            self.assertFalse(await talk.reply(msg, voice="call"))
+        self.assertEqual(self.sent, [])
+
+    async def test_talk_reply_typed_still_falls_back_to_text(self):
+        msg = voice_call.CallMessage(CHAT, _user(MEMBER), "نايا كيفك")
+        msg.typed = True
+        with patch("zina.social.ai.chat", new=AsyncMock(return_value="بخير")), \
+                patch.object(voice_call, "deliver", new=AsyncMock(return_value=None)), \
+                patch.object(service, "typing", new=AsyncMock()):
+            self.assertTrue(await talk.reply(msg, voice="call"))
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_speak_records_why_it_failed(self):
+        voice_call.SESSIONS[CHAT] = SimpleNamespace(last_tts=0.0)
+        try:
+            with patch.object(voice_call, "CALLS", new=MagicMock()), \
+                    patch.object(voice_call, "music_playing", return_value=False), \
+                    patch.object(voice, "speech_for", new=AsyncMock(return_value=None)):
+                voice.LAST_TTS_ERROR["reason"] = "خلص حد الصوت اليومي"
+                self.assertFalse(await voice_call.speak(CHAT, "هلا"))
+            self.assertEqual(voice_call.SPEAK_FAIL[CHAT], "خلص حد الصوت اليومي")
+            with patch.object(voice_call, "CALLS", new=MagicMock()), \
+                    patch.object(voice_call, "music_playing", return_value=True):
+                self.assertFalse(await voice_call.speak(CHAT, "هلا"))
+            self.assertEqual(voice_call.SPEAK_FAIL[CHAT], "الأغاني شغالة بالمكالمة")
+        finally:
+            voice_call.SESSIONS.pop(CHAT, None)
 
     async def test_status_shows_mode_and_guard(self):
         await voice_call.set_reply_mode(CHAT, voice_call.REPLY_CALL_CHAT)

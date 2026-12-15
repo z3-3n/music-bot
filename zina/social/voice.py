@@ -186,17 +186,27 @@ async def transcribe(wav: bytes, filename: str = "speech.wav") -> str:
 
 
 # ═══════════════════════════ ترسل بصمة ═══════════════════════════
-async def speech_for(text: str, *, fast: bool = False) -> tuple[bytes, float] | None:
-    """نص ← (WAV، مدته). None لو الصوت مو متاح. fast=True للمكالمة (مهلة قصيرة)."""
+LAST_TTS_ERROR = {"reason": ""}   # سبب آخر فشل للصوت (يطلع بتنبيه المكالمة)
+
+
+async def speech_for(text: str, *, fast: bool = False, patient: bool = False) -> tuple[bytes, float] | None:
+    """نص ← (WAV، مدته). None لو الصوت مو متاح. fast=True للمكالمة (مهلة قصيرة).
+    patient=True: محاولة ثانية بالمكالمة بمهلة أطول (وتجرب حتى المزود اللي تأخر قبل شوي)."""
     if not enabled():
+        LAST_TTS_ERROR["reason"] = "الصوت موقف من الإعدادات"
         return None
     try:
-        wav = await (tts.synthesize(text, fast=True) if fast else tts.synthesize(text))
+        if patient:
+            wav = await tts.synthesize(text, timeout=tts.PATIENT_TIMEOUT, patient=True)
+        else:
+            wav = await (tts.synthesize(text, fast=True) if fast else tts.synthesize(text))
     except tts.TTSUnavailable as exc:
         log.info("🎙 صوت نايا مو متاح: %s", exc)
+        LAST_TTS_ERROR["reason"] = str(exc)
         return None
     except Exception:  # noqa: BLE001
         log.exception("🎙 صوت نايا فشل")
+        LAST_TTS_ERROR["reason"] = "خطأ بتجهيز الصوت"
         return None
     return wav, tts.wav_seconds(wav)
 

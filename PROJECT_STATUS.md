@@ -1168,3 +1168,80 @@
 - فتح للقنوات: الرد العام والذكاء بالاسم، التصويتات (بالقناة مجهولة — شرط تيليجرام)، الكرة، «انهاء المسابقة»، الروليت الخارجي، روابط/احصائيات روليت المتسابقين.
 - ما انفتح للقنوات (عمداً): التنظيف التلقائي، منع الكلمات، نايا.
 - اختبار: `tests/test_channel_bridge.py` (8).
+
+## الجولة 23 — نايا ترد بصوتها بالمكالمة («نايا ردي صوت»)
+- المشكلة: لما يكلمونها بالصوت والصوت يفشل (مزود تأخر/حد يومي 80 خلص/أغاني شغالة) كان الرد ينكتب بدردشة القروب.
+- الحين بوضع «ردي صوت» (الأصل): الكلام الصوتي يترد بصوتها بس — ما تكتب بالقروب أبد.
+  - لو الصوت تأخر: محاولة ثانية بمهلة أطول (25 ث) وتجرب حتى المزود اللي تأخر قبل شوي (`tts._SLOW` بدل التبريد).
+  - لو فشل بالمرة: تنبيه قصير بدردشة المكالمة بالسبب (مرة كل 5 دقايق) + سطر بالسجل.
+  - الأغاني شغالة: ما تحاول ثاني وما تكتب.
+- اللي انكتب بدردشة المكالمة: ترد بالصوت، ولو ما زبط بدردشة المكالمة (مثل قبل).
+- اللي انكتب بدردشة القروب: كتابة عادي (ما تغير).
+- حد الصوت اليومي الافتراضي صار 500 بدل 80 (حدود المزودين نفسها تبرّد المفتاح وتنتقل للي بعده). `SOCIAL_TTS_DAILY_LIMIT` يغيّره.
+- وضع «ردي كتابة» و«ردي كول» ما تغيروا.
+
+## الجولة 24 — الإذاعة + «تحديث البوت» من تلجرام + يكمل من حيث وقف بعد الريستارت
+### 📣 الإذاعة (لمالك البوت OWNER_IDS بس) — `zina/broadcast.py`
+بالرد على أي رسالة (نص/صورة/فيديو/صوت) أو بكتابة الكلام بعد الأمر:
+- `اذاعة خاص` ← كل المشتركين (bot_subscribers) بخاصهم.
+- `اذاعة قروبات` ← كل القروبات والقنوات (groups_cfg + القنوات المعروفة) بدون تثبيت.
+- `اذاعة قروبات بالتثبيت` ← نفسها وتتثبت.
+- `اذاعة عام` ← القروبات والقنوات + المشتركين. `اذاعة عام بالتثبيت` ← وتتثبت بالقروبات والقنوات.
+- `ايقاف الاذاعة`.
+- نسخ الرسالة (copy) بدون «محولة من»، ~20 رسالة/ث، رسالة تقدم تتحدث، والنتيجة: وصلت/ما وصلت/تثبتت.
+- محفوظة بجدول جديد `broadcast_jobs`: بعد أي ريستارت تكمل من نفس المكان، ونفس الأمر ما يتكرر.
+### 🔄 «تحديث البوت» / «تحديث» (لمالك البوت بس) — `zina/updater.py`
+- git fetch + fast-forward من main ← لو تغير requirements.txt يثبت المكتبات ← يفحص الكود الجديد
+  (`import main` بعملية منفصلة) ← لو فيه خطأ يرجع النسخة القديمة (`git reset --keep`، بيانات السيرفر تبقى) والبوت يكمل.
+- يرسل «⏳ جاري التحديث… انتظروا دقيقة» (للي طلب + القروبات اللي فيها أغاني) ويعيد تشغيل نفس العملية (os.execv)
+  بدون ما تطفى الاستضافة، وبعدها الرسالة تصير «✅ تم التحديث (عدد) + عناوين التحديثات».
+- `اعادة تشغيل البوت` نفس الشي بدون سحب.
+- قبل الريستارت يأكد آخر رسالة لتلجرام (ما يرجع يرسل الأمر)، والأمر الأقدم من التشغيل الحالي ما ينفذ.
+### 💾 يكمل من حيث وقف — `zina/runtime_state.py` (ملف `runtime_state.json` بـ.gitignore)
+- كل 5 ثواني + عند الإطفاء: الأغاني الشغالة (الأغنية + الثانية اللي وصلت لها + الانتظار + التكرار + الإيقاف المؤقت)
+  ومكالمات نايا اللي نادوها.
+- بعد التشغيل (تحديث أو ريستارت الاستضافة): الأغنية ترجع من نفس الثانية ونايا ترجع للمكالمة. الحالة الأقدم من 30 دقيقة
+  تنترك (`RESUME_MAX_MINUTES`). ملفات الأغاني المحفوظة ما تنمسح أول التشغيل.
+- الأغاني ما تقدر تبقى شغالة *أثناء* إعادة التشغيل (المكالمة مربوطة بالعملية نفسها) — ترجع بعدها بثواني.
+
+## الجولة 25 — «تغير يوزر المطور» (لمالك البوت OWNER_IDS بس) — `zina/developer_profile.py`
+- `تغير يوزر المطور @user` (أو الأمر لحاله والبوت يطلب اليوزر) — بالقروب أو بالخاص.
+- بعدها «المطور» بكل القروبات يعرض صاحب اليوزر ذا (صورته + نبذته + اسمه كرابط + زر لحسابه).
+- يلقى اليوزر من الناس اللي مروا على البوت، وإلا عن طريق حساب المساعد/نايا (أي يوزر عام).
+- للعرض بس: صلاحيات المطور الحقيقية (OWNER_IDS) ما تتغير. جدول جديد صغير `bot_developer_profile` (صف واحد).
+- غيره (حتى مالك القروب) يطلع له «⛔ … لمطور البوت الأساسي بس».
+
+## Round 26 — moderation by username, banned list, multiple ranks
+- **Unseen usernames:** `حظر/طرد/كتم/تقييد/رفع… @يوزر` now resolve even if Zeena never saw the user. Lookup order: this group → any group → bot subscribers → the assistant/Naya user account (`get_users`, cached 6h, misses 10min) — `member_targets.resolve_username_anywhere`. Private chats still never resolve. Permission is checked before the lookup, so members get the permission message.
+- **Banned list:** `حظر` works on non-members (Telegram ban, so they can't join) and is recorded in `group_bans`. `المحظورين` (ادمن+) lists them as name links; `فك حظر` removes the entry; `مسح المحظورين` (اساسي+, same as the other `مسح <list>`) unbans everyone. The 3-warning auto-ban is recorded too.
+- **Multiple ranks:** new `extra_roles` table. `roles` keeps the highest rank (drives power); other ranks are kept. Raising adds a rank and keeps the old ones; lowering removes only that rank, and the best saved rank becomes main. Rank lists, tags and `مسح <rank list>` include saved ranks.
+- **Rank rule fix:** raising only requires the given rank to be below yours (the target's current power is no longer compared), so e.g. an اساسي can raise someone مالك اساسي even if that person is a Telegram admin or already higher. Lowering still requires outranking the target.
+- **Permissions (user correction):** حظر/فك حظر/طرد/كتم/تقييد/فك كتم and «المحظورين» default to **مالك+** (`MODERATION_DEFAULT_ROLE`); a group's «قفل امر <الأمر>» role overrides the default. تحذير/مسح/تثبيت stay ادمن+. «مسح المحظورين» is **مالك اساسي+**.
+- `رتب التسلية` was checked: it exists (a list of 28 entertainment sections); unchanged.
+- Tests: `tests/test_targets_and_multi_ranks.py` (13). Suite 1098 OK.
+
+## Round 28 — colored command menu, ordered by rank
+- New `zina/command_menu.py` (the old sections in `owner_commands.py` now delegate to it). Buttons use Bot API 9.4 `style` (primary/success/danger); aiogram 3.22 passes the extra field through, so no upgrade was needed.
+- Home: 1 أوامر الحماية · 2 أوامر الادمنية · 3 أوامر المدراء · 4 أوامر المالكين · 5 أوامر المالك الأساسي · 6 أوامر التسلية والألعاب (blue) · 7 أوامر Dev (visible to all; non-developers get the alert «هذا الزر خاص بالمطورين فقط.»), then two long buttons: «✨ ميزات بوت زينا ✨» (green) and «📩 ارسل ميزة او امر او خلل للمطور…» (red, opens `t.me/<developer username>` from «تغير يوزر المطور» or the owner's username; if neither has a username it shows an alert).
+- Each section has sub-buttons per command group, with real panel shortcuts (locks, security, roles, features, panel, competitions, responses, points). Back button «↩️ رجوع» plus «🏠 الرئيسية» (red). Shared nodes such as لعبة السؤال return to wherever they were opened from.
+- ميزات بوت زينا: المسابقات، المساعدة نايا (شرح، أوامر، بالمكالمة، لوحة نايا → the real panel inside groups, live حالة نايا)، شكل لوحة التحكم بالميوزك (preview; its buttons do nothing)، قوائم مفضلاتي، التوب، اسأل الذكاء (سؤال+)، لعبة السؤال (also in games)، إضافات الهمسة (6 buttons: تأكيد، تعديل، قفل/فتح، حذف، للكل/لأول عدد، باليوزر).
+- «اختيار ميزات زينا» (bot owner only): toggle any command group (48) to appear in «ميزات بوت زينا» (table `zeena_featured`).
+- The old `/start` button «📚 الأوامر» (`cmdmenu:home`, no owner) now works; old `cmdmenu:<id>:section:<key>` buttons map to the new pages.
+- Test `test_every_known_command_is_in_the_menu` keeps every KNOWN_COMMANDS entry (minus synonyms) present in the menu.
+- Tests: `tests/test_command_menu.py` (15). Suite 1106 OK.
+- **Standing rule (owner):** for every new feature from now on, ask the owner whether it should be added to «ميزات بوت زينا».
+
+## Round 29 — notification channels (developer + group log) and fewer DMs to the developer
+- **Fewer DMs to the bot owner:** a member-reply keyword no longer DMs OWNER_IDS (other members are still notified as before).
+  An @mention of the owner no longer DMs him either; it only goes to the group log channel. The owner is DMed only by «نادي المطور» and «صيح» (reply to his message).
+- **Developer channel** (OWNER_IDS only): `ضع قناة المطور` (old name `ضع اشعارات المطورين` still works) / `حذف قناة المطور`.
+  It receives: «نادي المطور», «صيح» aimed at the owner, Zeena added/promoted/banned/removed, private block, and new subscribers (`owner_notify._dm_owners` → also `_send_dev_channel`). DMs continue as before.
+- **Group log channel** (basic+ or the group creator): `ضع قناة السجل` (old name `ضع قروب الانذارات`) / `حذف قناة السجل`; on/off is `تفعيل/تعطيل الانذارات`.
+  It already received ban/kick/mute/warn, rank raises and lowers, join/leave, title/photo/pin changes. New: the weekly Naya report (`social/report.weekly_tick`) and a **daily activity report**
+  (`zina/group_reports.py`: messages, active members, top 5 by linked name, moderation actions, Naya activity), sent once a day between 00:00 and 06:00 local time and skipped on empty days (table `group_daily_reports`).
+- Linking accepts @username, t.me link, numeric `-100…` id, or the bare command followed by a forwarded post (works for private channels).
+  Zeena must be admin in the channel; a welcome post confirms posting rights.
+- Tests: `tests/test_log_channels.py`.
+- Round 29 follow-up: the destination can be a channel OR a group, and every command has a «قروب» spelling too:
+  `ضع قروب المطور` / `حذف قروب المطور` and `ضع قروب السجل` / `حذف قروب السجل`. The «قناة» spellings still work.
+  Per the user, ONLY the group log was added to «✨ ميزات بوت زينا» (node `f_log`, «📡 قروب السجل»). The developer channel/group is NOT listed there.

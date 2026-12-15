@@ -131,7 +131,7 @@
 - الصوت: **Gemini TTS أول** (نفس `GEMINI_API_KEY`)، ولو خلص حده أو تعطل ← **Groq Orpheus** (لهجة سعودية، صوت أنثوي «noura»).
   Gemini ما فيه لهجة يمنية جاهزة: نطلب منه «عامية يمنية» بالأسلوب، والنتيجة قريبة مو كاملة.
   تقدر تصمم صوت يمني من Google AI Studio (Voice design) وتحط رقمه `voice_...` في `SOCIAL_GEMINI_VOICE`.
-- حد يومي للصوت كله: `SOCIAL_TTS_DAILY_LIMIT` (افتراضي 80).
+- حد يومي للصوت كله: `SOCIAL_TTS_DAILY_LIMIT` (افتراضي 500).
 
 ### «صوت+ الكلام» — تقول كلامك نفسه بالضبط
 - **`نايا صوت الكلام`** (بدون +) يشتغل بعد — مثل: `نايا صوت كيف حالك عساك طيب` ← بصمة بنفس الكلام. بدون اسمها لازم `صوت+`.
@@ -277,7 +277,7 @@
 | `SOCIAL_STT_MODEL` | `whisper-large-v3` | نموذج تحويل كلام نايا لنص (البصمات + المكالمة) |
 | `SOCIAL_CALL_TTS_ORDER` | (نفس `SOCIAL_TTS_ORDER`) | ترتيب مزودين صوت المكالمة بس، مثل `groq` لو Gemini بطيء |
 | `SOCIAL_TTS_ORDER` | `gemini,groq` | ترتيب مزودين الصوت |
-| `SOCIAL_TTS_DAILY_LIMIT` | `80` | كم رد صوتي باليوم (كل القروبات) |
+| `SOCIAL_TTS_DAILY_LIMIT` | `500` | كم رد صوتي باليوم (كل القروبات) |
 | `SOCIAL_STT_DAILY_LIMIT` | 1900 × مفاتيح Groq | كم مرة تسمع (تحول صوت لنص) باليوم |
 | `SOCIAL_GEMINI_TTS_MODELS` | `gemini-3.8-flash-lite-tts,gemini-3.8-flash-tts` | نماذج صوت Gemini |
 | `SOCIAL_GEMINI_VOICE` | `Leda` | صوت Gemini (جاهز، أو `voice_...` مصمم) |

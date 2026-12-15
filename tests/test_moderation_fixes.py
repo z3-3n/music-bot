@@ -105,10 +105,14 @@ class ModerationFlowTests(unittest.IsolatedAsyncioTestCase):
                      "الغاء كتم @badr_x", "إلغاء الحظر 8"):
             self.calls.clear()
             await self.say(self.member(), text)
-            self.assertEqual(self.replies(), ["هذا الأمر لرتبة ادمن وما فوق فقط."], text)
+            self.assertEqual(self.replies(), ["هذا الأمر لرتبة مالك وما فوق فقط."], text)
 
     async def test_restrict_by_username_for_moderator(self):
         await zina_db.execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?)", (GROUP.id, 77, "مدير"))
+        await self.say(User(id=77, is_bot=False, first_name="Mod"), "الغاء حظر @badr_x")
+        self.assertEqual(self.replies(), ["هذا الأمر لرتبة مالك وما فوق فقط."])   # الافتراضي: مالك وفوق
+        self.calls.clear()
+        await zina_db.execute("UPDATE roles SET role='مالك' WHERE chat_id=? AND user_id=77", (GROUP.id,))
         await self.say(User(id=77, is_bot=False, first_name="Mod"), "الغاء حظر @badr_x")
         unban = [c for c in self.calls if isinstance(c, M.UnbanChatMember)]
         self.assertEqual([c.user_id for c in unban], [TARGET.id])
@@ -124,7 +128,7 @@ class ModerationFlowTests(unittest.IsolatedAsyncioTestCase):
         await zina_db.execute("INSERT INTO developer_team(user_id,role,assigned_by) VALUES(?,?,?)",
                               (DEV_ID, "دعم", OWNER_ID))
         await self.say(User(id=DEV_ID, is_bot=False, first_name="Dev"), "حظر @badr_x")
-        self.assertEqual(self.replies(), ["هذا الأمر لرتبة ادمن وما فوق فقط."])
+        self.assertEqual(self.replies(), ["هذا الأمر لرتبة مالك وما فوق فقط."])
 
     async def test_bot_owner_raises_basic(self):
         owner = User(id=OWNER_ID, is_bot=False, first_name="Owner")

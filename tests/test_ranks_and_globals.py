@@ -43,6 +43,8 @@ class RanksAndGlobalsTests(DispatcherHarness):
         await self.send_reply_to_self(OWNER, "رفع اساسي")
         self.assertEqual(await self.send(OWNER, "رتبتي"), ["👑 رتبتك: <b>اساسي</b>"])
         await self.send_reply_to_self(OWNER, "تنزيل اساسي")
+        self.assertEqual(await self.send(OWNER, "رتبتي"), ["👑 رتبتك: <b>مالك</b>"])   # رتبته السابقة محفوظة
+        await self.send_reply_to_self(OWNER, "تنزيل مالك")
         self.assertEqual(await self.send(OWNER, "رتبتي"), ["👑 رتبتك: <b>المطور</b>"])
 
     async def test_group_raised_developer_works_in_every_group(self):

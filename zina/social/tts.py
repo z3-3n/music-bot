@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import io
 import logging
 import os
@@ -38,7 +39,7 @@ DEFAULT_GROQ_VOICE = "noura"               # أصوات أنثوية: noura / lu
 GROQ_MAX_CHARS = 200
 GROQ_MAX_PARTS = 2                         # كل جزء = طلب من حد الـ100 اليومي
 DEFAULT_ORDER = "gemini,groq"
-DEFAULT_DAILY_LIMIT = 80
+DEFAULT_DAILY_LIMIT = 500                 # حد داخلي بس؛ حدود المزودين نفسها (429) تبرّد المفتاح وتنتقل للي بعده
 MAX_TEXT = 420                             # الرد الصوتي يكون قصير
 COOLDOWN_SECONDS = 600.0
 PCM_RATE = 24000
@@ -97,8 +98,15 @@ def budget_left() -> int:
     return max(0, daily_limit() - used_today())
 
 
+_SLOW: dict[str, float] = {}               # مزود تأخر (timeout) — يتخطاه الرد السريع بس، والمحاولة الثانية تجربه
+_PATIENT: contextvars.ContextVar[bool] = contextvars.ContextVar("tts_patient", default=False)
+PATIENT_TIMEOUT = 25.0
+
+
 def _cooled(key: str, now: float) -> bool:
-    return _COOLED.get(key, 0.0) > now
+    if _COOLED.get(key, 0.0) > now:
+        return True
+    return not _PATIENT.get() and _SLOW.get(key, 0.0) > now
 
 
 def _cool(key: str, seconds: float = COOLDOWN_SECONDS) -> None:
@@ -240,7 +248,7 @@ async def _gemini(client: httpx.AsyncClient, text: str, env) -> bytes | None:
             except httpx.HTTPError as exc:
                 log.info("🎙 Gemini TTS (%s): %s", slot, exc.__class__.__name__)
                 if isinstance(exc, httpx.TimeoutException):
-                    _cool(slot, 120)                    # بطيء الحين: ننتقل للي بعده بدل ما ننتظره كل مرة
+                    _SLOW[slot] = time.monotonic() + 120                    # بطيء الحين: ننتقل للي بعده بدل ما ننتظره كل مرة
                 continue
             if resp.status_code == 200:
                 try:
@@ -332,10 +340,18 @@ def call_order(env=None) -> list[str]:
     return custom or order(env)
 
 
-async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool = False) -> bytes:
+async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool = False,
+                     patient: bool = False) -> bytes:
     """يرجّع WAV. يرمي TTSUnavailable لو ما قدر (حد/خطأ/ما فيه مفاتيح).
-    fast=True (المكالمة): مهلة قصيرة لكل مزود وترتيب المكالمة."""
+    fast=True (المكالمة): مهلة قصيرة لكل مزود وترتيب المكالمة.
+    patient=True (محاولة ثانية بالمكالمة): ترتيب المكالمة واحد ورا الثاني، وتجرب حتى اللي تأخر قبل شوي."""
     env = os.environ if env is None else env
+    if patient:
+        token = _PATIENT.set(True)
+        try:
+            return await _synthesize(text, env, timeout, call_order(env))
+        finally:
+            _PATIENT.reset(token)
     if fast:
         timeout = min(timeout, CALL_TIMEOUT)
     text = speakable(text)
@@ -352,7 +368,18 @@ async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool =
             _USAGE["count"] += 1
             return audio
         raise TTSUnavailable("كل مزودين الصوت مو متاحين الحين")
-    for name in order(env):
+    return await _synthesize(text, env, timeout, order(env))
+
+
+async def _synthesize(text: str, env, timeout: float, names: list[str]) -> bytes:
+    text = speakable(text)
+    if not text:
+        raise TTSUnavailable("نص فاضي")
+    if budget_left() <= 0:
+        raise TTSUnavailable("خلص حد الصوت اليومي")
+    providers = {"gemini": _gemini, "groq": _groq}
+    client = _shared_client(timeout)
+    for name in names:
         audio = await providers[name](client, text, env)
         if audio and wav_seconds(audio) > 0.2:
             used_today()

@@ -4,7 +4,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 
 from zina.config import OWNER_IDS
-from zina.db import one
+from zina.db import all_rows, execute, one
 
 # Higher number = higher authority. The group creator and the two Basic deputies
 # have owner-level moderation powers; only the actual group owner appoints Basic.
@@ -139,6 +139,68 @@ async def is_exempt(chat_id: int, user_id: int) -> bool:
 async def can_manage_exemptions(bot: Bot, chat_id: int, user_id: int) -> bool:
     """Only the group owner, «اساسي» and the bot developers grant exemptions."""
     return await power(bot, chat_id, user_id) >= BASIC_POWER
+
+
+# ═══════════ أكثر من رتبة للعضو ═══════════
+# جدول roles فيه أعلى رتبة (هي اللي تحدد الصلاحيات)، وextra_roles فيه الرتب الثانية المحفوظة.
+# رفع لرتبة أعلى ← الرتبة القديمة تنحفظ؛ رفع لرتبة أقل ← تنضاف وتبقى الأعلى؛ تنزيل الأعلى ← اللي بعدها ترجع.
+ALL_ROLE_ROWS = "(SELECT chat_id,user_id,role FROM roles UNION SELECT chat_id,user_id,role FROM extra_roles)"
+
+
+async def member_roles(chat_id: int, user_id: int) -> list[str]:
+    """كل رتب العضو بهالقروب (من الأعلى للأقل)."""
+    rows = await all_rows(f"SELECT role FROM {ALL_ROLE_ROWS} WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+    return sorted({row[0] for row in rows}, key=lambda name: ROLE_POWER.get(name, 0), reverse=True)
+
+
+async def add_member_role(chat_id: int, user_id: int, role_name: str) -> tuple[bool, list[str]]:
+    """يضيف رتبة مع حفظ اللي قبلها. يرجّع (انضافت؟، الرتب الثانية اللي عنده)."""
+    current = await member_roles(chat_id, user_id)
+    if role_name in current:
+        return False, [name for name in current if name != role_name]
+    main = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+    if not main:
+        await execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?)", (chat_id, user_id, role_name))
+    elif ROLE_POWER.get(role_name, 0) > ROLE_POWER.get(main[0], 0):
+        await execute("INSERT OR IGNORE INTO extra_roles(chat_id,user_id,role) VALUES(?,?,?)",
+                      (chat_id, user_id, main[0]))
+        await execute("UPDATE roles SET role=? WHERE chat_id=? AND user_id=?", (role_name, chat_id, user_id))
+    else:
+        await execute("INSERT OR IGNORE INTO extra_roles(chat_id,user_id,role) VALUES(?,?,?)",
+                      (chat_id, user_id, role_name))
+    return True, current
+
+
+async def _promote_next(chat_id: int, user_id: int) -> str | None:
+    """الرتبة الأعلى انشالت: أعلى رتبة محفوظة ترجع هي الأساسية."""
+    rows = await all_rows("SELECT role FROM extra_roles WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+    if not rows:
+        return None
+    best = max((row[0] for row in rows), key=lambda name: ROLE_POWER.get(name, 0))
+    await execute("DELETE FROM extra_roles WHERE chat_id=? AND user_id=? AND role=?", (chat_id, user_id, best))
+    await execute("INSERT OR REPLACE INTO roles(chat_id,user_id,role) VALUES(?,?,?)", (chat_id, user_id, best))
+    return best
+
+
+async def remove_member_role(chat_id: int, user_id: int, role_name: str) -> bool:
+    """يشيل رتبة وحدة بس (الباقي يبقى). False لو ما عنده هالرتبة."""
+    main = await one("SELECT role FROM roles WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+    if main and main[0] == role_name:
+        await execute("DELETE FROM roles WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+        await _promote_next(chat_id, user_id)
+        return True
+    cur = await execute("DELETE FROM extra_roles WHERE chat_id=? AND user_id=? AND role=?",
+                        (chat_id, user_id, role_name))
+    return bool(cur.rowcount)
+
+
+async def remove_role_everywhere(user_id: int, role_name: str) -> bool:
+    """رتب المطور عامة: تنزيلها يشيلها من كل القروبات (والرتب الثانية تبقى)."""
+    rows = await all_rows(f"SELECT DISTINCT chat_id FROM {ALL_ROLE_ROWS} WHERE user_id=? AND role=?",
+                          (user_id, role_name))
+    for (chat_id,) in rows:
+        await remove_member_role(chat_id, user_id, role_name)
+    return bool(rows)
 
 
 async def has_bot_role(chat_id: int, user_id: int) -> bool:
