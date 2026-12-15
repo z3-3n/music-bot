@@ -30,6 +30,7 @@ from zina.auto_clean import router as auto_clean_router
 from zina.banned_words import BannedWordsMiddleware
 from zina.banned_words import router as banned_words_router
 from zina.blur_commands import OutgoingPhotoBlurMiddleware
+from zina.button_colors import ButtonColorMiddleware
 from zina.blur_commands import router as blur_router
 from zina.command_locks import CommandLockMiddleware, CommandTextMiddleware
 from zina.community import giveaway_worker
@@ -254,6 +255,7 @@ async def main():
     await init_broadcast_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(OutgoingPhotoBlurMiddleware())
+    bot.session.middleware(ButtonColorMiddleware())   # كل الأزرار ملوّنة (اللوحات الملوّنة تبقى مثل ما هي)
     await restore_contest_timers(bot)
     dp = build_dispatcher()
     updater.DISPATCHER = dp

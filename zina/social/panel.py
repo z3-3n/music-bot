@@ -12,12 +12,19 @@ from zina.social import ai, config, control, group_memory, initiative, service, 
 DENIED = "لوحة {name} لصاحب القروب والأساسي وما فوق."
 
 
+GREEN, RED, BLUE = "success", "danger", "primary"   # أخضر شغال/مفعّل، أحمر واقف/معطّل، أزرق تنقّل
+
+
+def _b(text: str, action: str, owner_id: int, style: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=_cb(owner_id, action), style=style)
+
+
 def _cb(owner_id: int, action: str) -> str:
     return f"zina:{int(owner_id)}:{action}"
 
 
 def main_button(owner_id: int) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=f"🌸 {config.name()} — زينا الاجتماعية", callback_data=_cb(owner_id, "social"))
+    return _b(f"🌸 {config.name()} — زينا الاجتماعية", "social", owner_id, GREEN)
 
 
 def panel_text(group: settings.GroupSettings, extra: str = "") -> str:
@@ -41,39 +48,36 @@ def panel_text(group: settings.GroupSettings, extra: str = "") -> str:
 def panel_markup(group: settings.GroupSettings, owner_id: int, *, confirm_wipe: bool = False) -> InlineKeyboardMarkup:
     name = config.name()
     toggle = (
-        InlineKeyboardButton(text=f"✅ {name}: مفعّلة · اضغط للتعطيل", callback_data=_cb(owner_id, "social:off"))
+        _b(f"✅ {name}: مفعّلة · اضغط للتعطيل", "social:off", owner_id, GREEN)
         if group.enabled else
-        InlineKeyboardButton(text=f"❌ {name}: معطّلة · اضغط للتفعيل", callback_data=_cb(owner_id, "social:on"))
+        _b(f"❌ {name}: معطّلة · اضغط للتفعيل", "social:on", owner_id, RED)
     )
     levels = [
-        InlineKeyboardButton(
-            text=("✅ " if key == group.activity_level else "") + label,
-            callback_data=_cb(owner_id, f"social:level:{key}"),
-        )
+        _b(("✅ " if key == group.activity_level else "") + label, f"social:level:{key}", owner_id,
+           GREEN if key == group.activity_level else BLUE)
         for key, label in config.ACTIVITY_LEVELS.items()
     ]
     memory = (
-        InlineKeyboardButton(text="✅ الذاكرة: تتذكر · اضغط للإيقاف", callback_data=_cb(owner_id, "social:mem:off"))
+        _b("✅ الذاكرة: تتذكر · اضغط للإيقاف", "social:mem:off", owner_id, GREEN)
         if group.memory else
-        InlineKeyboardButton(text="❌ الذاكرة: موقفة · اضغط للتشغيل", callback_data=_cb(owner_id, "social:mem:on"))
+        _b("❌ الذاكرة: موقفة · اضغط للتشغيل", "social:mem:on", owner_id, RED)
     )
     if confirm_wipe:
         memory_rows = [
-            [InlineKeyboardButton(text="⚠️ أكيد تمسح كل ذاكرتها عن القروب؟", callback_data=_cb(owner_id, "social:mem:ask"))],
-            [InlineKeyboardButton(text="🧹 ايوه امسح", callback_data=_cb(owner_id, "social:mem:wipe")),
-             InlineKeyboardButton(text="↩️ لا", callback_data=_cb(owner_id, "social"))],
+            [_b("⚠️ أكيد تمسح كل ذاكرتها عن القروب؟", "social:mem:ask", owner_id, RED)],
+            [_b("🧹 ايوه امسح", "social:mem:wipe", owner_id, RED), _b("↩️ لا", "social", owner_id, GREEN)],
         ]
     else:
-        memory_rows = [[InlineKeyboardButton(text="🧠 وش تتذكر", callback_data=_cb(owner_id, "social:mem:show")),
-                        InlineKeyboardButton(text="🧹 مسح الذاكرة", callback_data=_cb(owner_id, "social:mem:ask"))]]
+        memory_rows = [[_b("🧠 وش تتذكر", "social:mem:show", owner_id, BLUE),
+                        _b("🧹 مسح الذاكرة", "social:mem:ask", owner_id, RED)]]
     return InlineKeyboardMarkup(inline_keyboard=[
         [toggle],
-        [InlineKeyboardButton(text="📶 مستوى النشاط:", callback_data=_cb(owner_id, "social:level_info"))],
+        [_b("📶 مستوى النشاط:", "social:level_info", owner_id, BLUE)],
         levels,
         [memory],
         *memory_rows,
-        [InlineKeyboardButton(text="🔄 تحديث الحالة", callback_data=_cb(owner_id, "social"))],
-        [InlineKeyboardButton(text="⬅️ رجوع للإعدادات", callback_data=_cb(owner_id, "refresh"))],
+        [_b("🔄 تحديث الحالة", "social", owner_id, BLUE)],
+        [_b("⬅️ رجوع للإعدادات", "refresh", owner_id, BLUE)],
     ])
 
 
