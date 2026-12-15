@@ -1044,6 +1044,10 @@ async def _handle_segment(session: Session, ssrc: int, pcm: bytes) -> None:
             return
     if session.speaking:
         return                                  # كلام وهي تتكلم: انفحص للسب بس، ما ترد عليه
+    from zina.developer_blocks import is_ignored
+
+    if is_ignored(user_id):
+        return                                  # ممنوع من البوت (المطور منعه): نايا ما ترد عليه ولا تنفذ له
     now = time.monotonic()
     if session.silent and not addressed_text(text):
         return                                  # تراقب بصمت: تسمع أوامرها بس
@@ -1099,6 +1103,10 @@ async def handle_call_chat(chat_id: int, user_id: int, text: str, users=None) ->
         return False
     if not settings.is_enabled_cached(chat_id):
         return False
+    from zina.developer_blocks import is_ignored
+
+    if is_ignored(user_id):
+        return False                            # ممنوع من البوت: ما ترد عليه
     command = command_of(chat_id, text) if addressed_text(text) else ""
     if command == "leave":
         if await may_leave(chat_id, user_id):

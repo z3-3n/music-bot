@@ -32,7 +32,10 @@ class SocialObserverMiddleware(BaseMiddleware):
                         and not (event.text or "").lstrip().startswith(("/", "."))):
                     await names.learn_from_message(event)        # «اسمي ...» ← تحفظه (قبل السياق)
                     context.add_message(event, naya_id=service.ME_ID)
-                if getattr(event, "voice", None) is not None and voice.is_voice_for_naya(event):
+                from zina.developer_blocks import is_ignored          # ممنوع من البوت: نايا ما ترد عليه
+
+                if (getattr(event, "voice", None) is not None and not is_ignored(getattr(user, "id", 0))
+                        and voice.is_voice_for_naya(event)):
                     voice.spawn_voice_note(event)                # بصمة لها: تسمعها بالخلفية (والرسالة تكمل لزينا)
         except Exception:  # noqa: BLE001
             log.debug("social observer", exc_info=True)

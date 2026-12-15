@@ -79,6 +79,10 @@ from zina.broadcast import init_broadcast_db, resume_jobs
 from zina.broadcast import router as broadcast_router
 from zina.global_bans import GlobalSanctionsMiddleware
 from zina.global_bans import router as global_bans_router
+from zina.developer_blocks import DeveloperBlocksMiddleware
+from zina.developer_blocks import router as developer_blocks_router
+from zina.like_gifts import router as like_gifts_router
+from zina.like_gifts import seed_owner_likes
 from zina.updater import router as updater_router
 from zina.developer_profile import router as developer_profile_router
 
@@ -158,6 +162,10 @@ def build_dispatcher() -> Dispatcher:
     dp.edited_message.outer_middleware(BannedWordsMiddleware())
     # التنظيف التلقائي/الذكي: يجدول الحذف فقط ولا يوقف بقية المعالجات.
     dp.message.outer_middleware(AutoCleanMiddleware())
+    # آخر شي: الحماية اشتغلت، بعدها الممنوع من البوت ما ينفذ له شي، والقروب الممنوع تغادره
+    dp.message.outer_middleware(DeveloperBlocksMiddleware())
+    dp.callback_query.outer_middleware(DeveloperBlocksMiddleware())
+    dp.my_chat_member.outer_middleware(DeveloperBlocksMiddleware())
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
     # تسجيل المشتركين الجدد (/start بالخاص) ثم يكمل لباقي المعالجات
@@ -166,6 +174,8 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(broadcast_router)
     # 🌐 «حظر عام / كتم عام» (للمطور الثانوي ومالك البوت) — قبل «حظر» العادي عشان ما يفهم «عام» كيوزر
     dp.include_router(global_bans_router)
+    dp.include_router(developer_blocks_router)       # قبل «منع <كلمة>» (banned_words)
+    dp.include_router(like_gifts_router)
     dp.include_router(updater_router)
     # «تغير يوزر المطور» (لمالك البوت بس) — مين يطلع بأمر «المطور»
     dp.include_router(developer_profile_router)
@@ -253,6 +263,7 @@ async def main():
     await init_auto_clean_db()
     await init_football_db()
     await init_broadcast_db()
+    await seed_owner_likes()                         # إعجابات مطور البوت 10,000,000,000 (مرة وحدة)
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(OutgoingPhotoBlurMiddleware())
     bot.session.middleware(ButtonColorMiddleware())   # كل الأزرار ملوّنة (اللوحات الملوّنة تبقى مثل ما هي)

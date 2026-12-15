@@ -83,10 +83,9 @@ async def section_text(key: str) -> str:
         lines = _songs_lines(music.plays_top(TOP_LIMIT), "مرة")
         empty = "ما انحسب تشغيل أغاني للحين."
     elif key == "likes":
-        rows = await all_rows(
-            "SELECT target_user_id,COUNT(*) c FROM profile_likes GROUP BY target_user_id "
-            "ORDER BY c DESC,target_user_id LIMIT ?", (TOP_LIMIT,),
-        )
+        from zina.like_gifts import top_rows
+
+        rows = await top_rows(TOP_LIMIT)          # الإعجابات + الإهداءات
         lines = await _members_lines(rows, "إعجاب")
         empty = "ما فيه إعجابات للحين."
     elif key == "active":
