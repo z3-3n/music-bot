@@ -1272,3 +1272,11 @@
   - Cause: a pyrogrammod bug. `join_chat` succeeds, but parsing Telegram's new `ChatInviteJoinResultOk` raises AttributeError, so the second play worked.
   - Fix: `ensure_assistant` catches that AttributeError, confirms membership via `_assistant_joined` (up to 3 tries, 1s apart), and continues, so playback starts from one command. If the assistant really didn't join, it shows a clear Arabic message.
 - Tests: `tests/test_music_assistant_join.py` (2) and 2 new broadcast tests.
+
+## Round 33 — أوامر الحماية + ألوان الأزرار
+- «🛡 أوامر الحماية» صار فيه كل أوامر الحماية: أقفال المحتوى، الحماية، 🎛 التفعيل والتعطيل (رجع)، 🔒 قفل الأوامر، الكلمات، التنظيف، الانذارات، الترحيب، الاستثناء.
+- إصلاح: زر «قفل وفتح المحتوى» كان يفتح لوحة قفل الأوامر؛ الحين يفتح `zina:content_locks` (أزرار قفل/فتح).
+- ألوان الأزرار التفاعلية: أخضر (success) = شغال/مفتوح/مفعّل، أحمر (danger) = واقف/مقفول/معطّل — بلوحات الحماية، أقفال المحتوى، التفعيل والتعطيل، الترحيب، الروابط، التنبيهات، الذكاء.
+- «حذف ردي» على عضو ثاني: للمالك (500) وفوق (كان مدير). حذف ردك أنت للكل.
+- «انهاء احكام»: اللي بدأ اللعبة بس (حتى لو عضو عادي)؛ انشال استثناء المدير.
+- اختبارات: tests/test_protection_colors.py + JudgmentEndTests. الكل 1137 OK.
