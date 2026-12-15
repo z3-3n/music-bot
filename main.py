@@ -245,6 +245,9 @@ async def _music_then_resume(bot):
 async def _social_then_resume(bot):
     ok = await start_social(bot)
     if ok:
+        from zina.social.control import spawn_sweep
+
+        spawn_sweep(bot)                               # نايا تطلع من القروبات اللي مافيها زينا
         try:
             await runtime_state.restore_naya_calls()
         except Exception:  # noqa: BLE001

@@ -111,6 +111,12 @@ async def may_leave_group(bot, chat_id: int, user_id: int) -> bool:
 
 
 async def disable(chat_id: int, actor: int) -> str:
+    await _switch_off(chat_id, actor)
+    _spawn(_say_goodbye_and_leave(chat_id))
+    return f"⛔ تم تعطيل {config.name()}"
+
+
+async def _switch_off(chat_id: int, actor: int | None) -> None:
     await settings.set_enabled(chat_id, False, actor)
     activity.forget(chat_id)
     context.forget(chat_id)
@@ -121,5 +127,67 @@ async def disable(chat_id: int, actor: int) -> str:
     events.forget(chat_id)                          # فعالية شغالة؟ تنلغي
     initiative.forget(chat_id)
     group_memory.drop_pending(chat_id)
-    _spawn(_say_goodbye_and_leave(chat_id))
-    return f"⛔ تم تعطيل {config.name()}"
+
+
+# ═══════════ نايا تشتغل بس بالقروبات اللي فيها زينا ═══════════
+# زينا انطردت / غادرت / انمنعت من القروب ← نايا تتعطل فيه وتطلع من مكالمته ومن القروب بصمت.
+# ترجع بـ «تفعيل نايا» بعد ما يرجعون يضيفون زينا.
+async def zeena_gone(chat_id: int) -> None:
+    try:
+        await settings.ensure_loaded()
+        if settings.is_enabled_cached(chat_id):
+            await _switch_off(chat_id, None)
+        try:
+            from zina.social import voice_call
+
+            await voice_call.leave(chat_id)
+        except Exception:  # noqa: BLE001
+            log.debug("naya call leave", exc_info=True)
+        if service.READY:
+            await service.leave(chat_id)
+            log.info("🌸 نايا طلعت من %s لأن زينا مو فيه", chat_id)
+    except Exception:  # noqa: BLE001 — ما يوقف شي
+        log.exception("naya zeena_gone %s", chat_id)
+
+
+def spawn_zeena_gone(chat_id: int) -> None:
+    _spawn(zeena_gone(chat_id))
+
+
+async def zeena_present(bot, chat_id: int) -> bool | None:
+    """زينا عضو بالقروب؟ None = ما ندري (خطأ مؤقت) ← ما نسوي شي."""
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+
+    try:
+        me = await bot.get_me()
+        member = await bot.get_chat_member(chat_id, me.id)
+    except TelegramForbiddenError:
+        return False
+    except TelegramBadRequest as exc:
+        return False if "not found" in str(exc).lower() else None
+    except Exception:  # noqa: BLE001
+        return None
+    status = str(getattr(getattr(member, "status", None), "value", getattr(member, "status", "")))
+    return status not in ("left", "kicked")
+
+
+def spawn_sweep(bot) -> None:
+    _spawn(sweep_zeena_absent(bot))
+
+
+async def sweep_zeena_absent(bot) -> int:
+    """بعد التشغيل: نايا تطلع من القروبات الممنوعة ومن أي قروب مفعّلة فيه وزينا مو موجودة."""
+    from zina.developer_blocks import blocked_chats
+
+    gone = 0
+    try:
+        await settings.ensure_loaded()
+        blocked = set(await blocked_chats())
+        for chat_id in sorted(set(settings.ENABLED) | blocked):
+            if chat_id in blocked or await zeena_present(bot, chat_id) is False:
+                await zeena_gone(chat_id)
+                gone += 1
+            await asyncio.sleep(0.3)
+    except Exception:  # noqa: BLE001
+        log.exception("naya sweep")
+    return gone
