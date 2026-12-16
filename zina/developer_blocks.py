@@ -165,10 +165,57 @@ async def _blocked_by(table: str, key: str, value: int) -> int | None:
     return int(row[0]) if row and row[0] else None
 
 
-async def apology_text(bot, chat_id: int = 0) -> str:
+def _is_channel(chat) -> bool:
+    kind = getattr(chat, "type", None)
+    return str(getattr(kind, "value", kind) or "") == "channel"
+
+
+async def apology_text(bot, chat_id: int = 0, chat=None) -> str:
+    """«لهذه القناة» أو «لهذه المجموعة» حسب نوعها (مو الاثنين)."""
     owner = await owner_link(bot, await _blocked_by("zeena_blocked_chats", "chat_id", chat_id))
-    return (f"اسفة🌹 تم منعي من الانضمام لهذه المجموعة او القناة من قبل المطور الاساسي {owner}\n"
+    place = "القناة" if _is_channel(chat) else "المجموعة"
+    return (f"اسفة🌹 تم منعي من الانضمام لهذه {place} من قبل المطور الاساسي {owner}\n"
             "راسل المطور لحل المشكلة")
+
+
+async def _chat_info(bot, chat_id: int, chat=None):
+    """بيانات القروب/القناة (قبل ما تغادر — بعدها تلجرام ما يعطيها)."""
+    if chat is not None and getattr(chat, "type", None):
+        return chat
+    try:
+        found = await bot.get_chat(chat_id)
+        if getattr(found, "type", None):
+            return found
+    except Exception:  # noqa: BLE001
+        pass
+    return chat
+
+
+async def _notify_left(bot, chat_id: int, chat, adder) -> None:
+    """خاص المطور + قروب/قناة المطورين: زينا غادرت الممنوع حسب أمره."""
+    from zina.owner_notify import _dm_owners, _person
+
+    place = "القناة" if _is_channel(chat) else "المجموعة"
+    title = html.escape(getattr(chat, "title", None) or "بدون اسم")
+    username = getattr(chat, "username", None)
+    if not username:                               # انمنعت بيوزرها قبل ما تنضاف
+        row = await one("SELECT username,title FROM zeena_blocked_chats WHERE chat_id=?", (chat_id,))
+        username = (row[0] if row and row[0] else None)
+        if title == "بدون اسم" and row and row[1]:
+            title = html.escape(row[1])
+    lines = [f"🚪 <b>زينا غادرت {place} الممنوعة</b> (حسب أمرك «منع زينا»)",
+             f"النوع: {'قناة' if place == 'القناة' else 'مجموعة'}",
+             f"الاسم: <b>{title}</b>",
+             f"الآيدي: <code>{chat_id}</code>"]
+    if username:
+        lines.append(f"الرابط: https://t.me/{html.escape(username)}")
+    if adder and not getattr(adder, "is_bot", False):
+        lines.append(f"اللي أضافها: {_person(adder)}")
+    lines.append(f"للإلغاء: <code>الغاء منع زينا {chat_id}</code>")
+    try:
+        await _dm_owners(bot, "\n".join(lines))
+    except Exception:  # noqa: BLE001 — التنبيه ما يوقف المغادرة
+        logger.exception("تنبيه مغادرة القروب الممنوع ما وصل %s", chat_id)
 
 
 async def ignored_text(bot, user) -> str:
@@ -180,13 +227,14 @@ async def ignored_text(bot, user) -> str:
             "راسل المطور لحل المشكلة")
 
 
-async def leave_blocked_chat(bot, chat_id: int, adder=None) -> None:
-    """ترسل الاعتذار بالقروب وبخاص اللي أضافها، وتغادر."""
+async def leave_blocked_chat(bot, chat_id: int, adder=None, chat=None) -> None:
+    """ترسل الاعتذار بالقروب وبخاص اللي أضافها، وتغادر، وتبلغ المطور (خاصه + قروب المطورين)."""
     if chat_id in _LEAVING:
         return
     _LEAVING.add(chat_id)
     try:
-        text = await apology_text(bot, chat_id)
+        chat = await _chat_info(bot, chat_id, chat)
+        text = await apology_text(bot, chat_id, chat)
         try:
             await bot.send_message(chat_id, text)
         except TelegramAPIError:
@@ -201,6 +249,7 @@ async def leave_blocked_chat(bot, chat_id: int, adder=None) -> None:
         except TelegramAPIError:
             logger.info("ما قدرت أغادر القروب الممنوع %s", chat_id)
         logger.info("⛔ زينا غادرت القروب/القناة الممنوعة %s", chat_id)
+        await _notify_left(bot, chat_id, chat, adder)
         try:
             from zina.social.control import zeena_gone        # نايا تطلع بعد
 
@@ -466,13 +515,13 @@ class DeveloperBlocksMiddleware(BaseMiddleware):
             status = str(getattr(event.new_chat_member.status, "value", event.new_chat_member.status))
             if status in ("member", "administrator") and (event.chat.id in await blocked_chats()
                                                           or await match_ref(bot, event.chat)):
-                await leave_blocked_chat(bot, event.chat.id, event.from_user)
+                await leave_blocked_chat(bot, event.chat.id, event.from_user, event.chat)
             return await handler(event, data)
         chat = getattr(event, "chat", None) or getattr(getattr(event, "message", None), "chat", None)
         if chat is not None and chat.type != "private" and (
                 chat.id in await blocked_chats()
                 or (getattr(chat, "username", None) and await match_ref(bot, chat))):
-            await leave_blocked_chat(bot, chat.id)
+            await leave_blocked_chat(bot, chat.id, chat=chat)
             return None
         user = getattr(event, "from_user", None)
         if not user or user.id in OWNER_IDS or user.id not in await ignored_users():

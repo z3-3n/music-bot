@@ -87,8 +87,8 @@ class ChatBlockTests(Base):
             with patch.object(DB_, "owner_link", return_value='<a href="https://t.me/devx">Dev Name</a>'):
                 await self.dp.feed_update(self.bot, self.added(-1009998887, adder))
             sends = [c for c in self.calls if isinstance(c, M.SendMessage)]
-            self.assertEqual({c.chat_id for c in sends}, {-1009998887, adder.id})     # بالقروب وبخاص اللي أضافها
-            self.assertTrue(sends[0].text.startswith("اسفة🌹 تم منعي من الانضمام لهذه المجموعة او القناة"))
+            self.assertEqual({c.chat_id for c in sends} - {OWNER_ID}, {-1009998887, adder.id})  # بالقروب وبخاص اللي أضافها (+تنبيه المطور)
+            self.assertTrue(sends[0].text.startswith("اسفة🌹 تم منعي من الانضمام لهذه المجموعة من قبل"))
             self.assertIn('<a href="https://t.me/devx">Dev Name</a>', sends[0].text)
             self.assertIn("راسل المطور لحل المشكلة", sends[0].text)
             self.assertTrue([c for c in self.calls if isinstance(c, M.LeaveChat)])

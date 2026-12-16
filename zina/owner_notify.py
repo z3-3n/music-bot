@@ -112,6 +112,13 @@ async def notify_owner_membership(event: ChatMemberUpdated, bot) -> bool:
     if not text:
         return False
     chat = event.chat
+    try:                                    # قروب ممنوع: يوصله تنبيه «غادرت الممنوعة» بداله (مو إضافة/إزالة)
+        from zina.developer_blocks import blocked_chats
+
+        if chat.id in await blocked_chats():
+            return False
+    except Exception:  # noqa: BLE001
+        pass
     if str(getattr(chat.type, "value", chat.type)) != "private":
         present = _present(event.new_chat_member)
         link = await chat_link(bot, chat) if present else (
