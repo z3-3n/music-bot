@@ -22,6 +22,7 @@ from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import BotCommand
 
+from zina.admin_gate import AdminOnlyMiddleware
 from zina.ai_memory import cleanup_expired_messages
 from zina.ai_quiz import router as ai_quiz_router
 from zina.bank import router as bank_router
@@ -149,6 +150,10 @@ async def _set_bot_commands(bot):
 def build_dispatcher() -> Dispatcher:
     """نفس ترتيب الراوترات والوسطاء في التشغيل الفعلي (تستخدمه الاختبارات أيضاً)."""
     dp = Dispatcher()
+    # R55: زينا ما تشتغل بالقروب إلا إذا كانت مشرفة — أول فحص قبل كل شي (حتى نايا والأغاني)
+    dp.message.outer_middleware(AdminOnlyMiddleware())
+    dp.edited_message.outer_middleware(AdminOnlyMiddleware())
+    dp.callback_query.outer_middleware(AdminOnlyMiddleware())
     # نايا (زينا الاجتماعية): أول فحص — يعد النشاط، ورسائل حساب نايا نفسها زينا يتجاهلها.
     dp.message.outer_middleware(SocialObserverMiddleware())
     # 🌐 الحظر/الكتم العام: المحظور عام ينحظر أول ما يكتب أو يدخل أي قروب
@@ -166,6 +171,7 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(DeveloperBlocksMiddleware())
     dp.callback_query.outer_middleware(DeveloperBlocksMiddleware())
     dp.my_chat_member.outer_middleware(DeveloperBlocksMiddleware())
+    dp.my_chat_member.outer_middleware(AdminOnlyMiddleware())       # رفعوها/نزلوها ← تحدّث الحالة وتنبّه
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
     # تسجيل المشتركين الجدد (/start بالخاص) ثم يكمل لباقي المعالجات
