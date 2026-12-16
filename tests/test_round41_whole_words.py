@@ -43,3 +43,32 @@ class ShortCommandTests(DispatcherHarness):
         self.calls.clear()
         await self.say(member, "اا")
         self.assertTrue(self.calls, "اا لحالها لازم تشتغل")
+
+
+class SpecialReplyWordTests(unittest.IsolatedAsyncioTestCase):
+    """«الردود المميزة» نفس القاعدة: الكلمة لحالها بس."""
+
+    def test_trigger_needs_the_whole_word(self):
+        from zina.handlers import _special_trigger_match as match
+
+        for text in ("وو", "ووووو", "وو ياشيخ", "وو، ياشيخ", "هلا وو"):
+            self.assertTrue(match("وو", text), text)
+        for text in ("ووووووياشيخ", "طووول", "ووين"):
+            self.assertFalse(match("وو", text), text)
+        self.assertTrue(match("صباح الخير", "صباح الخير يا جماعة"))
+        self.assertFalse(match("صباح الخير", "صباح الخيرات"))
+
+
+class SpecialReplyFlowTests(DispatcherHarness):
+    async def test_saved_special_reply_needs_the_word_alone(self):
+        from dispatcher_harness import GROUP
+        from zina.db import execute
+
+        await execute("INSERT INTO special_replies(chat_id,keyword,answer,created_by) VALUES(?,?,?,?)",
+                      (GROUP.id, "وو", "رد مميز 🤣", 1))
+        member = self.member()
+        await self.say(member, "ووووووياشيخ")
+        self.assertNotIn("رد مميز 🤣", self.replies())
+        self.calls.clear()
+        await self.say(member, "وو، ياشيخ")
+        self.assertIn("رد مميز 🤣", self.replies())

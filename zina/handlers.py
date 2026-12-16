@@ -187,6 +187,12 @@ def _reaction_word_match(keyword: str, text: str) -> bool:
     return any(words[i:i + size] == wanted for i in range(len(words) - size + 1))
 
 
+def _special_trigger_match(keyword: str, text: str) -> bool:
+    """الرد المميز: كلمته لحالها بالرسالة (نفس قاعدة التفاعل) — «ووووووياشيخ» ما تشغّل رد «وو»."""
+    wanted = _normalize_word_reaction_text(str(keyword or ""))
+    return bool(wanted) and _reaction_word_match(wanted, _normalize_word_reaction_text(text))
+
+
 def _select_word_reaction(text: str, reaction_rows) -> str | None:
     normalized_text = _normalize_word_reaction_text(text)
     matches = []
@@ -320,8 +326,7 @@ async def _is_saved_reply_trigger(chat_id: int, message_text: str) -> bool:
         "SELECT keyword FROM special_replies WHERE chat_id IN (?,0)",
         (chat_id,),
     )
-    folded = value.casefold()
-    return any(keyword and str(keyword).casefold() in folded for (keyword,) in rows)
+    return any(keyword and _special_trigger_match(keyword, value) for (keyword,) in rows)
 
 
 def _default_member_permissions(group_permissions=None):
@@ -2432,9 +2437,8 @@ async def text_handler(m: Message):
                 "WHERE chat_id IN (?,0) ORDER BY chat_id=0, LENGTH(keyword) DESC",
                 (chat_id,),
             )
-            lowered = text.casefold()
             for keyword, answer, response_count in special_rows:
-                if keyword and keyword.casefold() in lowered:
+                if keyword and _special_trigger_match(keyword, text):
                     try:
                         payload = json.loads(answer)
                     except (TypeError, ValueError):
