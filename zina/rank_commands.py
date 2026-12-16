@@ -200,7 +200,7 @@ async def my_name(m: Message):
         label = "الاسم"
     await m.reply(f"👤 {label}: <b>{html.escape(value)}</b>")
 
-@router.message(F.text.startswith((".كشف", "كشف")))
+@router.message(F.text.regexp(r"^\.?كشف(?:\s|$)"))              # «كشفت السالفة» مو أمر
 async def inspect_member(m: Message):
     if m.chat.type == "private":
         await m.reply("استخدم كشف داخل المجموعة بالرد على العضو أو بكتابة آيديه.")
@@ -257,7 +257,7 @@ async def inspect_member(m: Message):
     )
 
 
-@router.message(F.text.startswith((".افتار", "افتار", ".اا", "اا", ".صورتي", "صورتي")))
+@router.message(F.text.regexp(r"^\.?(?:افتار|افتاري|اا|صورتي)(?:\s|$)"))   # «ااااه» / «صورتيه» مو أمر
 async def member_avatar(m: Message):
     target_id = None
     target_user = None

@@ -168,6 +168,31 @@ def _normalize_word_reaction_text(value: str) -> str:
     return " ".join("".join(cleaned).split()).lstrip("#").strip()
 
 
+_REPEATS = re.compile(r"(.)\1+")
+_HAS_LETTER = re.compile(r"\w")
+
+
+def _squash(word: str) -> str:
+    return _REPEATS.sub(r"\1", word)                 # «ووووو» = «وو» = «و» ، «ههههه» = «هه»
+
+
+def _reaction_word_match(keyword: str, text: str) -> bool:
+    """الكلمة لحالها بس (بعدها مسافة أو فاصلة أو آخر الرسالة): «وو ياشيخ» ✅ «ووووو» ✅ «ووووووياشيخ» ❌.
+    إيموجي/رموز بدون حروف ← تنحسب حتى لو لاصقة بكلام."""
+    if not _HAS_LETTER.search(keyword):
+        return keyword in text
+    wanted = [_squash(word) for word in keyword.split()]
+    words = [_squash(word) for word in text.split()]
+    size = len(wanted)
+    return any(words[i:i + size] == wanted for i in range(len(words) - size + 1))
+
+
+def _special_trigger_match(keyword: str, text: str) -> bool:
+    """الرد المميز: كلمته لحالها بالرسالة (نفس قاعدة التفاعل) — «ووووووياشيخ» ما تشغّل رد «وو»."""
+    wanted = _normalize_word_reaction_text(str(keyword or ""))
+    return bool(wanted) and _reaction_word_match(wanted, _normalize_word_reaction_text(text))
+
+
 def _select_word_reaction(text: str, reaction_rows) -> str | None:
     normalized_text = _normalize_word_reaction_text(text)
     matches = []
@@ -176,7 +201,7 @@ def _select_word_reaction(text: str, reaction_rows) -> str | None:
         # Ignore legacy global rules: they made every group message react.
         if normalized_keyword in {"عام", "للجميع", "كل الرسائل"}:
             continue
-        if normalized_keyword and normalized_keyword in normalized_text:
+        if normalized_keyword and _reaction_word_match(normalized_keyword, normalized_text):
             matches.append((len(normalized_keyword), emoji))
     if matches:
         return max(matches, key=lambda match: match[0])[1]
@@ -301,8 +326,7 @@ async def _is_saved_reply_trigger(chat_id: int, message_text: str) -> bool:
         "SELECT keyword FROM special_replies WHERE chat_id IN (?,0)",
         (chat_id,),
     )
-    folded = value.casefold()
-    return any(keyword and str(keyword).casefold() in folded for (keyword,) in rows)
+    return any(keyword and _special_trigger_match(keyword, value) for (keyword,) in rows)
 
 
 def _default_member_permissions(group_permissions=None):
@@ -2413,9 +2437,8 @@ async def text_handler(m: Message):
                 "WHERE chat_id IN (?,0) ORDER BY chat_id=0, LENGTH(keyword) DESC",
                 (chat_id,),
             )
-            lowered = text.casefold()
             for keyword, answer, response_count in special_rows:
-                if keyword and keyword.casefold() in lowered:
+                if keyword and _special_trigger_match(keyword, text):
                     try:
                         payload = json.loads(answer)
                     except (TypeError, ValueError):

@@ -454,6 +454,9 @@ async def init_db():
             "special_replies": {
                 "responses_per_trigger": "INTEGER NOT NULL DEFAULT 1",
             },
+            "member_replies": {
+                "special": "INTEGER NOT NULL DEFAULT 0",          # «اضف ردي مميز»: كلمته تشتغل حتى داخل جملة
+            },
             "stats": {
                 "photos": "INTEGER NOT NULL DEFAULT 0",
                 "comments": "INTEGER NOT NULL DEFAULT 0",

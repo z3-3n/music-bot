@@ -19,6 +19,7 @@ from zina.roles import ROLE_POWER, power
 
 router = Router()
 pending_replies = {}
+SPECIAL_PENDING: set[tuple[int, int]] = set()   # «اضف ردي مميز» بانتظار كلمة الرد
 PENDING_SECONDS = 300
 
 
@@ -99,8 +100,11 @@ async def disable_member_replies(message: Message):
     await message.reply("تم تعطيل ردود الأعضاء.")
 
 
-@router.message(F.text.in_({".اضف ردي", "اضف ردي"}))
+@router.message(F.text.in_({".اضف ردي", "اضف ردي", ".اضف ردي مميز", "اضف ردي مميز"}))
 async def add_member_reply(message: Message):
+    """«اضف ردي» = الرسالة كلها لازم تكون كلمة الرد. «اضف ردي مميز» = كلمة الرد تشتغل حتى لو جات داخل جملة
+    (لحالها، نفس قاعدة الرد المميز). لكل عضو رد واحد — آخر أمر يحدد نوعه."""
+    special = (message.text or "").strip().lstrip(".").endswith("مميز")
     if not message.from_user or message.chat.type == "private":
         await message.reply("هذا الأمر يعمل داخل المجموعة.")
         return
@@ -118,8 +122,11 @@ async def add_member_reply(message: Message):
             "profile", str(message.from_user.id),
             json.dumps({"name": message.from_user.full_name, "username": message.from_user.username}),
         )
-    pending_replies[(message.chat.id, message.from_user.id)] = (*payload, time.monotonic() + PENDING_SECONDS)
-    await message.reply(f"{custom_emoji('💫', 1)} طيب، عطني كلمة الرد اللي تبغى ينادوك بها.")
+    key = (message.chat.id, message.from_user.id)
+    pending_replies[key] = (*payload, time.monotonic() + PENDING_SECONDS)
+    (SPECIAL_PENDING.add if special else SPECIAL_PENDING.discard)(key)
+    hint = " (تشتغل حتى لو انكتبت داخل كلام ✨)" if special else ""
+    await message.reply(f"{custom_emoji('💫', 1)} طيب، عطني كلمة الرد اللي تبغى ينادوك بها{hint}.")
 
 
 ADD_FOR_MEMBER_MIN_POWER = ROLE_POWER["اساسي"]
@@ -152,6 +159,7 @@ async def add_reply_for_member(message: Message):
     pending_replies[(message.chat.id, message.from_user.id)] = (
         *payload, time.monotonic() + PENDING_SECONDS, target.id, target.full_name,
     )
+    SPECIAL_PENDING.discard((message.chat.id, message.from_user.id))
     await message.reply(f"{custom_emoji('💫', 1)} طيب، عطني كلمة الرد اللي ينادون بها {member_link(target.id, target.full_name)}.")
 
 
@@ -173,20 +181,22 @@ class PendingMemberReplyFilter(BaseFilter):
 async def save_member_reply_keyword(message: Message):
     key = (message.chat.id, message.from_user.id)
     state = pending_replies.pop(key, None)
+    special = key in SPECIAL_PENDING
+    SPECIAL_PENDING.discard(key)
     if not state:
         return
     content_type, content, caption, _expires, *for_member = state
     owner_id = int(for_member[0]) if for_member else message.from_user.id
     keyword = message.text.strip()
     if not keyword or len(keyword) > 80:
-        again = "اضف رده" if for_member else "اضف ردي"
+        again = "اضف رده" if for_member else ("اضف ردي مميز" if special else "اضف ردي")
         await message.reply(f"كلمة الرد يجب أن تكون بين حرف واحد و80 حرفاً. أعد أمر «{again}».")
         return
     await execute(
-        "INSERT INTO member_replies(chat_id,user_id,keyword,content_type,content,caption) VALUES(?,?,?,?,?,?) "
+        "INSERT INTO member_replies(chat_id,user_id,keyword,content_type,content,caption,special) VALUES(?,?,?,?,?,?,?) "
         "ON CONFLICT(chat_id,user_id) DO UPDATE SET keyword=excluded.keyword,content_type=excluded.content_type,"
-        "content=excluded.content,caption=excluded.caption,updated_at=CURRENT_TIMESTAMP",
-        (message.chat.id, owner_id, keyword.casefold(), content_type, content, caption),
+        "content=excluded.content,caption=excluded.caption,special=excluded.special,updated_at=CURRENT_TIMESTAMP",
+        (message.chat.id, owner_id, keyword.casefold(), content_type, content, caption, int(special)),
     )
     await execute(
         "INSERT OR IGNORE INTO member_reply_settings(chat_id,user_id,enabled,with_photo) VALUES(?,?,1,1)",
@@ -202,7 +212,8 @@ async def save_member_reply_keyword(message: Message):
         return
     enabled, with_photo = await _personal_settings(message.chat.id, message.from_user.id)
     await message.reply(
-        f"{custom_emoji('✅', 2)} تم حفظ ردك بنجاح. كلمة الاستدعاء: {html.escape(keyword)}",
+        f"{custom_emoji('✅', 2)} تم حفظ ردك{' المميز ✨' if special else ''} بنجاح. كلمة الاستدعاء: {html.escape(keyword)}"
+        + ("\nيشتغل حتى لو أحد كتبها داخل كلامه." if special else ""),
         reply_markup=_personal_reply_keyboard(message.chat.id, message.from_user.id, enabled, with_photo),
     )
 
@@ -273,7 +284,7 @@ async def _member_replies_page(bot, chat_id: int, page: int, owner_id: int):
     page_count = max(1, (total + page_size - 1) // page_size)
     page = max(0, min(page, page_count - 1))
     records = await all_rows(
-        "SELECT user_id,keyword FROM member_replies WHERE chat_id=? "
+        "SELECT user_id,keyword || CASE WHEN special=1 THEN ' ✨' ELSE '' END FROM member_replies WHERE chat_id=? "
         "ORDER BY keyword COLLATE NOCASE LIMIT ? OFFSET ?",
         (chat_id, page_size, page * page_size),
     )
@@ -458,22 +469,35 @@ class MemberReplyTriggerFilter(BaseFilter):
             return False
         if not await _member_replies_enabled(message.chat.id):
             return False
-        row = await one(
-            "SELECT user_id FROM member_replies WHERE chat_id=? AND keyword=? COLLATE NOCASE LIMIT 1",
+        rows = await one(
+            "SELECT user_id,content_type,content,caption FROM member_replies "
+            "WHERE chat_id=? AND keyword=? COLLATE NOCASE ORDER BY updated_at DESC LIMIT 1",
             (message.chat.id, message.text.strip().casefold()),
         )
-        if not row:
+        if not rows:                                # «اضف ردي مميز»: كلمته لحالها داخل الجملة
+            rows = await _special_match(message.chat.id, message.text)
+        if not rows:
             return False
-        enabled, _with_photo = await _personal_settings(message.chat.id, row[0])
-        return enabled
+        enabled, _with_photo = await _personal_settings(message.chat.id, rows[0])
+        return {"member_reply_row": rows} if enabled else False
+
+
+async def _special_match(chat_id: int, text: str):
+    from zina.handlers import _special_trigger_match
+
+    candidates = await all_rows(
+        "SELECT user_id,content_type,content,caption,keyword FROM member_replies WHERE chat_id=? AND special=1 "
+        "ORDER BY LENGTH(keyword) DESC, updated_at DESC",
+        (chat_id,),
+    )
+    for user_id, content_type, content, caption, keyword in candidates:
+        if _special_trigger_match(keyword, text):
+            return user_id, content_type, content, caption
+    return None
 
 
 @router.message(MemberReplyTriggerFilter())
-async def trigger_member_reply(message: Message):
-    rows = await one(
-        "SELECT user_id,content_type,content,caption FROM member_replies "
-        "WHERE chat_id=? AND keyword=? COLLATE NOCASE ORDER BY updated_at DESC LIMIT 1",
-        (message.chat.id, message.text.strip().casefold()),
-    )
+async def trigger_member_reply(message: Message, member_reply_row=None):
+    rows = member_reply_row
     if rows:
         await _send_saved_reply(message, rows[1], rows[2], rows[3], owner_id=rows[0])

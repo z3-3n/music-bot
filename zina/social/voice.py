@@ -189,7 +189,8 @@ async def transcribe(wav: bytes, filename: str = "speech.wav") -> str:
 LAST_TTS_ERROR = {"reason": ""}   # سبب آخر فشل للصوت (يطلع بتنبيه المكالمة)
 
 
-async def speech_for(text: str, *, fast: bool = False, patient: bool = False) -> tuple[bytes, float] | None:
+async def speech_for(text: str, *, fast: bool = False, patient: bool = False,
+                     calm: bool = False) -> tuple[bytes, float] | None:
     """نص ← (WAV، مدته). None لو الصوت مو متاح. fast=True للمكالمة (مهلة قصيرة).
     patient=True: محاولة ثانية بالمكالمة بمهلة أطول (وتجرب حتى المزود اللي تأخر قبل شوي)."""
     if not enabled():
@@ -199,7 +200,7 @@ async def speech_for(text: str, *, fast: bool = False, patient: bool = False) ->
         if patient:
             wav = await tts.synthesize(text, timeout=tts.PATIENT_TIMEOUT, patient=True)
         else:
-            wav = await (tts.synthesize(text, fast=True) if fast else tts.synthesize(text))
+            wav = await (tts.synthesize(text, fast=True) if fast else tts.synthesize(text, calm=calm))
     except tts.TTSUnavailable as exc:
         log.info("🎙 صوت نايا مو متاح: %s", exc)
         LAST_TTS_ERROR["reason"] = str(exc)
@@ -211,17 +212,21 @@ async def speech_for(text: str, *, fast: bool = False, patient: bool = False) ->
     return wav, tts.wav_seconds(wav)
 
 
-async def send_voice_reply(chat_id: int, text: str, reply_to: int | None = None) -> int | None:
-    """ترسل الرد بصمة من حساب نايا. None لو ما زبط (والمنادي يرسله كتابة بداله)."""
+async def send_voice_reply(chat_id: int, text: str, reply_to: int | None = None, *,
+                           calm: bool = False) -> int | None:
+    """ترسل الرد بصمة من حساب نايا. None لو ما زبط (والمنادي يرسله كتابة بداله).
+    calm=True («نايا صوت»): تحكي بهدوء وبالهداوة وأبطأ شوي."""
     if not tts.ffmpeg_ready():
         log.warning("🎙 ffmpeg مو موجود — ما تقدر نايا ترسل بصمات")
         return None
-    speech = await speech_for(text)
+    speech = await speech_for(text, calm=calm)
     if speech is None:
         return None
     wav, seconds = speech
+    tempo = tts.say_tempo() if calm else 1.0
+    seconds /= tempo
     try:
-        ogg = await tts.to_ogg(wav)
+        ogg = await (tts.to_ogg(wav, tempo) if calm else tts.to_ogg(wav))
     except Exception as exc:  # noqa: BLE001
         log.info("🎙 تحويل البصمة فشل: %s", exc)
         return None
