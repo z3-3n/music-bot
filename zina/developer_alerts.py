@@ -52,37 +52,130 @@ async def _is_bot_admin(bot, chat_id: int) -> bool:
         return False
 
 
-async def _save_destination(message: Message, key: str, raw: str):
-    target = raw if not isinstance(raw, str) else _link_target(raw)
-    if not target:
-        await message.reply("اكتب يوزر القناة أو القروب (@username) أو رابطه أو آيديه (-100…)، "
-                            "أو اكتب الأمر لحاله وحوّل لي أي رسالة منه (للقنوات والقروبات الخاصة).")
+_ANY_ID = re.compile(r"^-?\d{6,20}$")
+_PRIVATE_INVITE = re.compile(r"^(?:https?://)?(?:t\.me|telegram\.me)/(?:\+|joinchat/)([\w-]+)/?$")
+_BAD_TARGET = ("اكتب يوزر القناة أو القروب (@username) أو رابطه أو آيديه (-100…)، "
+               "أو اكتب الأمر لحاله وحوّل لي أي رسالة منه (للقنوات والقروبات الخاصة).")
+_PRIVATE_HELP = ("الرابط خاص (+) وتلجرام ما يعطيني القروب منه 🙁\n"
+                 "اكتب آيدي القروب بداله (اكتب /id داخل القروب ويطلع لك «آيدي المجموعة»)، أو يوزره لو عنده.")
+
+
+def _any_id(value: str) -> int | None:
+    """-1001234567890 / 1001234567890 / 1234567890 ← -1001234567890."""
+    if not _ANY_ID.match(value):
+        return None
+    if value.startswith("-"):
+        return int(value)
+    return -int(value) if value.startswith("100") and len(value) >= 13 else int("-100" + value)
+
+
+async def _private_link_chat(message: Message, invite_hash: str):
+    """رابط خاص: (1) نفس القروب اللي انكتب فيه الأمر؟ (2) حسابات المساعد/نايا لو هي داخله."""
+    try:
+        here = await message.bot.get_chat(message.chat.id)
+        link = getattr(here, "invite_link", None)
+        if isinstance(link, str) and link.rstrip("/").endswith(invite_hash):
+            return message.chat.id
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from zina.developer_blocks import _resolve_private_link
+
+        found = await _resolve_private_link(f"https://t.me/+{invite_hash}")
+        if found:
+            return int(found[0])
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+async def _resolve_target(message: Message, key: str, raw):
+    """(هدف لـ get_chat، أو None + رسالة الخطأ)."""
+    if not isinstance(raw, str):
+        return raw, ""
+    value = raw.strip()
+    target = _any_id(value) or _link_target(value)
+    if target:
+        return target, ""
+    private = _PRIVATE_INVITE.match(value)
+    if private:
+        found = await _private_link_chat(message, private.group(1))
+        if found:
+            return found, ""
+        if key == "developers" and message.chat.type in ("group", "supergroup", "channel"):
+            return message.chat.id, ""             # المطور كتبه داخل قروب المطورين نفسه
+        return None, _PRIVATE_HELP
+    return None, _BAD_TARGET
+
+
+def _is_channel_type(chat) -> bool:
+    kind = getattr(chat, "type", None)
+    return str(getattr(kind, "value", kind) or "") == "channel"
+
+
+async def _user_can_manage(bot, chat_id: int, user_id: int) -> bool:
+    if await power(bot, chat_id, user_id) >= BASIC_POWER:
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+        return getattr(member.status, "value", member.status) == "creator"
+    except TelegramAPIError:
+        return False
+
+
+async def _save_destination(message: Message, key: str, raw):
+    """قروب المطور: الهدف = الوجهة.
+    قروب السجل/الانذارات:
+      • الهدف قناة ← سجل القروب اللي انكتب فيه الأمر يوصل القناة (مثل قبل).
+      • الهدف قروب ← الأمر ينكتب بالقروب الجديد (الوجهة)، والرابط للقروب القديم (المصدر):
+        إنذارات القروب القديم توصل هنا — وما يحتاج تنشر رابط القروب الجديد بالقديم."""
+    target, error = await _resolve_target(message, key, raw)
+    if target is None:
+        await message.reply(error)
         return
     try:
         chat = await message.bot.get_chat(target)
-        if chat.type not in ("group", "supergroup", "channel"):
+        kind = str(getattr(getattr(chat, "type", None), "value", getattr(chat, "type", "")) or "")
+        if kind not in ("group", "supergroup", "channel"):
             await message.reply("الرابط يجب أن يشير إلى مجموعة أو قناة.")
             return
-        if not await _is_bot_admin(message.bot, chat.id):
+        source, dest = message.chat, chat
+        if key == "group" and not _is_channel_type(chat):
+            source, dest = chat, message.chat          # القروب الجديد (هنا) يستقبل إنذارات القروب القديم
+            if chat.id == message.chat.id:
+                await message.reply("اكتب الأمر داخل القروب الجديد اللي تبي توصله الإنذارات، "
+                                    "وبعده رابط أو آيدي القروب القديم.")
+                return
+            if not await _user_can_manage(message.bot, chat.id, message.from_user.id):
+                await message.reply("⛔ لازم تكون مالك القروب القديم أو الأساسي فيه وفوق عشان توصل إنذاراته هنا.")
+                return
+        if not await _is_bot_admin(message.bot, dest.id):
             await message.reply("يجب إضافة زينا إلى الوجهة ورفعه مشرفاً أولاً.")
             return
-        if key == "group" and chat.id == message.chat.id:
+        if key == "group" and source.id == dest.id:
             await message.reply("اختر قناة أو قروب ثاني غير القروب نفسه.")
             return
         hello = ("📡 <b>تم الربط بإشعارات مطور زينا</b>\n"
                  "هنا يوصل: «نادي المطور»، «صيح» للمطور، إضافة زينا لقروب/قناة أو رفعها مشرفة، حظرها وإزالتها، "
                  "والمشتركين الجدد.") if key == "developers" else (
-                 f"📡 <b>تم الربط بسجل {html.escape(message.chat.title or 'المجموعة')}</b>\n"
+                 f"📡 <b>تم الربط بسجل {html.escape(source.title or 'المجموعة')}</b>\n"
                  "هنا يوصل: الحظر والكتم والطرد والتحذير، رفع وتنزيل الرتب، دخول وخروج الأعضاء، "
                  "تغيير اسم وصورة القروب والتثبيت، تقرير نشاط كل يوم، وتقرير نايا الأسبوعي.")
-        await message.bot.send_message(chat.id, hello, disable_web_page_preview=True)
+        await message.bot.send_message(dest.id, hello, disable_web_page_preview=True)
         await execute(
             "INSERT INTO developer_alert_destinations(scope,source_chat_id,target_chat_id,target_title,target_username) "
             "VALUES(?,?,?,?,?) ON CONFLICT(scope,source_chat_id) DO UPDATE SET "
             "target_chat_id=excluded.target_chat_id,target_title=excluded.target_title,target_username=excluded.target_username",
-            (key, message.chat.id if key == "group" else 0, chat.id, chat.title or chat.full_name or "وجهة التنبيهات", chat.username),
+            (key, source.id if key == "group" else 0, dest.id,
+             getattr(dest, "title", None) or getattr(dest, "full_name", None) or "وجهة التنبيهات",
+             getattr(dest, "username", None)),
         )
-        await message.reply(f"✅ تم ضبط وجهة {('إنذارات المجموعة' if key == 'group' else 'إشعارات المطورين')} بنجاح.")
+        if key == "developers":
+            await message.reply(f"✅ تم ضبط وجهة إشعارات المطورين بنجاح: {html.escape(dest.title or '')}")
+        elif dest.id == message.chat.id:
+            await message.reply(f"✅ تم! إنذارات «{html.escape(source.title or 'القروب القديم')}» بتوصل هنا.")
+        else:
+            await message.reply(f"✅ تم ضبط وجهة إنذارات المجموعة بنجاح: «{html.escape(dest.title or '')}».")
     except TelegramAPIError:
         await message.reply("لم أستطع الوصول إلى الوجهة. تأكد أن الرابط صحيح وأن زينا موجود فيها ومشرف.")
 
@@ -235,7 +328,7 @@ _ASK_FORWARD = ("📡 حوّل لي هنا أي رسالة من القناة أ�
 
 async def _group_log_allowed(message: Message) -> bool:
     if not message.from_user or message.chat.type == "private":
-        await message.reply("نفّذ الأمر داخل المجموعة التي تريد لها قروب أو قناة سجل.")
+        await message.reply("نفّذ الأمر داخل القروب الجديد اللي تبي توصله الإنذارات (أو داخل قروبك لو الوجهة قناة).")
         return False
     if await power(message.bot, message.chat.id, message.from_user.id) >= BASIC_POWER:
         return True
@@ -267,6 +360,9 @@ async def set_developer_alerts(message: Message):
         await message.reply("هذا الأمر مخصص للمالك الأساسي للبوت.")
         return
     raw = DEV_SET_RE.match(message.text.strip()).group(1)
+    if not raw and message.chat.type in ("group", "supergroup"):
+        await _save_destination(message, "developers", message.chat.id)   # الأمر لحاله داخل قروب المطورين
+        return
     if not raw:
         _PENDING[(message.chat.id, message.from_user.id)] = ("developers", time.monotonic() + PENDING_SECONDS)
         await message.reply(_ASK_FORWARD)
@@ -278,8 +374,9 @@ async def set_developer_alerts(message: Message):
 async def remove_group_alerts(message: Message):
     if not await _group_log_allowed(message):
         return
-    await execute("DELETE FROM developer_alert_destinations WHERE scope='group' AND source_chat_id=?",
-                  (message.chat.id,))
+    # من القروب القديم (يوقف إرسال إنذاراته) أو من القروب الجديد (يوقف وصولها له)
+    await execute("DELETE FROM developer_alert_destinations WHERE scope='group' AND (source_chat_id=? OR target_chat_id=?)",
+                  (message.chat.id, message.chat.id))
     await message.reply("🗑 تم حذف قناة/قروب سجل المجموعة.")
 
 

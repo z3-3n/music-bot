@@ -105,8 +105,8 @@ class DestinationTests(DbCase):
         message = _message("ضع قروب السجل @log_group", bot=_bot(get_chat=AsyncMock(return_value=group)))
         with patch.object(developer_alerts, "power", new=AsyncMock(return_value=800)):
             await developer_alerts.set_group_alerts(message)
-        row = await one("SELECT target_chat_id FROM developer_alert_destinations WHERE scope='group'")
-        self.assertEqual(row[0], -1009000002)
+        row = await one("SELECT source_chat_id,target_chat_id FROM developer_alert_destinations WHERE scope='group'")
+        self.assertEqual(row, (-1009000002, -100555))      # R44: الرابط قروب ← هو المصدر، واللي انكتب فيه الأمر الوجهة
         dev = _message("ضع قروب المطور -1009000002", bot=_bot(get_chat=AsyncMock(return_value=group)))
         with patch.object(developer_alerts, "OWNER_IDS", {77}):
             await developer_alerts.set_developer_alerts(dev)
