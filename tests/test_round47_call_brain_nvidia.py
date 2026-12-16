@@ -127,7 +127,8 @@ class ProbeCommandTests(DispatcherHarness):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.p = [patch.object(social_commands, "OWNER_IDS", {OWNER_ID}),
-                  patch.object(ai, "probe", new=AsyncMock(return_value=["✅ NVIDIA شغال — kimi (1.0 ثانية)"]))]
+                  patch.object(ai, "probe", new=AsyncMock(return_value=["✅ NVIDIA شغال — kimi (1.0 ثانية)"])),
+                  patch("zina.social.tts.probe_voice", new=AsyncMock(return_value=["✅ صوت مفتاح 1 (المكالمة) شغال"]))]
         for p in self.p:
             p.start()
 

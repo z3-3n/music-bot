@@ -36,10 +36,6 @@ DEFAULT_STYLE = "casual, playful and confident, natural colloquial Yemeni Arabic
 # «نايا صوت / صوت+»: بنت تحكي بهدوء وبالهداوة، بدون عجلة (SOCIAL_SAY_STYLE / SOCIAL_SAY_TEMPO تغيّره)
 CALM_STYLE = ("a young girl speaking softly, calmly and gently, slow relaxed pace with soft natural pauses, "
               "warm and sweet feminine tone, never rushed, natural colloquial Yemeni Arabic")
-# النطق حسب المعنى: العربي بدون تشكيل يتلخبط («قلب اسود» تنقرا «أُسُود» جمع أسد بدل «أَسْوَد» اللون)
-PRONOUNCE_HINT = ("Pronounce every Arabic word according to its meaning in the sentence context, not the first "
-                  "reading that comes to mind; follow any diacritics given (e.g. «قلب اسود» = qalb aswad, "
-                  "the colour black — not usood, lions).")
 DEFAULT_SAY_TEMPO = 0.9                    # أبطأ 10% (نفس طبقة الصوت — ffmpeg atempo)
 GROQ_URL = "https://api.groq.com/openai/v1/audio/speech"
 GROQ_MODEL = "canopylabs/orpheus-arabic-saudi"
@@ -312,50 +308,95 @@ def _gemini_body(text: str, model: str, voice: str, style: str) -> dict:
     }
 
 
-async def _gemini(client: httpx.AsyncClient, text: str, env) -> bytes | None:
+def _voice_style(env) -> tuple[str, str]:
     voice = (env.get("SOCIAL_GEMINI_VOICE") or DEFAULT_GEMINI_VOICE).strip()
     style = env.get("SOCIAL_GEMINI_TTS_STYLE")
     style = DEFAULT_STYLE if style is None else style.strip()
     if _CALM.get():
         style = (env.get("SOCIAL_SAY_STYLE") or CALM_STYLE).strip()
-    style = f"{style}. {PRONOUNCE_HINT}" if style else PRONOUNCE_HINT
+    return voice, style
+
+
+def _gemini_slots(env) -> list[tuple[int, str, str]]:
     now = time.monotonic()
-    for index, key in _allowed_keys(_numbered(env, "GEMINI_API_KEY"), env):
-        for model in voice_models(env):
-            slot = f"gemini#{index + 1}/{model}"
-            if _cooled(slot, now):
-                continue
-            try:
-                resp = await client.post(GEMINI_URL, json=_gemini_body(text, model, voice, style),
-                                         headers={"x-goog-api-key": key})
-            except httpx.HTTPError as exc:
-                log.info("🎙 Gemini TTS (%s): %s", slot, exc.__class__.__name__)
-                if isinstance(exc, httpx.TimeoutException):
-                    _SLOW[slot] = time.monotonic() + 120                    # بطيء الحين: ننتقل للي بعده بدل ما ننتظره كل مرة
-                continue
-            if resp.status_code == 200:
-                try:
-                    audio = find_audio(resp.json())
-                except ValueError:
-                    audio = None
-                if audio:
-                    LAST_OK["provider"] = f"Gemini ({model})"
-                    return _as_wav(audio)
-                log.info("🎙 Gemini TTS (%s): رد بدون صوت", slot)
-                _cool(slot, 120)
-                continue
-            log.info("🎙 Gemini TTS (%s): HTTP %s", slot, resp.status_code)
-            if resp.status_code in (400, 404):          # النموذج/الصوت غلط عند هذا المفتاح: نبرّده طويل
-                _cool(slot, 6 * 3600)
-                if resp.status_code == 404:             # النموذج نفسه مو موجود ← الصوت الواحد ينتقل للي بعده
-                    _cool(f"gemini-model/{model}", 6 * 3600)
-            elif resp.status_code in (401, 403):        # المفتاح نفسه فيه مشكلة
-                for other in gemini_models(env):
-                    _cool(f"gemini#{index + 1}/{other}", 3600)
-                break
-            else:                                       # 429 / 5xx
-                _cool(slot, _quota_cooldown(resp))
+    return [(index, key, model) for index, key in _allowed_keys(_numbered(env, "GEMINI_API_KEY"), env)
+            for model in voice_models(env) if not _cooled(f"gemini#{index + 1}/{model}", now)]
+
+
+async def _gemini_try(client, text: str, env, index: int, key: str, model: str) -> bytes | None:
+    """طلب واحد (مفتاح + نموذج). يبرّد المفتاح حسب الخطأ ويرجّع None لو ما زبط."""
+    voice, style = _voice_style(env)
+    slot = f"gemini#{index + 1}/{model}"
+    try:
+        resp = await client.post(GEMINI_URL, json=_gemini_body(text, model, voice, style),
+                                 headers={"x-goog-api-key": key})
+    except httpx.HTTPError as exc:
+        log.info("🎙 Gemini TTS (%s): %s", slot, exc.__class__.__name__)
+        if isinstance(exc, httpx.TimeoutException):
+            _SLOW[slot] = time.monotonic() + 120                    # بطيء الحين: ننتقل للي بعده بدل ما ننتظره كل مرة
+        return None
+    if resp.status_code == 200:
+        try:
+            audio = find_audio(resp.json())
+        except ValueError:
+            audio = None
+        if audio:
+            LAST_OK["provider"] = f"Gemini ({model}) مفتاح {index + 1}"
+            return _as_wav(audio)
+        log.info("🎙 Gemini TTS (%s): رد بدون صوت", slot)
+        _cool(slot, 120)
+        return None
+    log.info("🎙 Gemini TTS (%s): HTTP %s", slot, resp.status_code)
+    if resp.status_code in (400, 404):          # النموذج/الصوت غلط عند هذا المفتاح: نبرّده طويل
+        _cool(slot, 6 * 3600)
+        if resp.status_code == 404:             # النموذج نفسه مو موجود ← الصوت الواحد ينتقل للي بعده
+            _cool(f"gemini-model/{model}", 6 * 3600)
+    elif resp.status_code in (401, 403):        # المفتاح نفسه فيه مشكلة
+        for other in gemini_models(env):
+            _cool(f"gemini#{index + 1}/{other}", 3600)
+    else:                                       # 429 / 5xx
+        _cool(slot, _quota_cooldown(resp))
     return None
+
+
+async def _gemini(client: httpx.AsyncClient, text: str, env) -> bytes | None:
+    for index, key, model in _gemini_slots(env):
+        if _cooled(f"gemini#{index + 1}/{model}", time.monotonic()):   # (401/403 برّد باقي نماذج المفتاح)
+            continue
+        audio = await _gemini_try(client, text, env, index, key, model)
+        if audio:
+            return audio
+    return None
+
+
+CALL_STAGGER = 5.0          # R52: مفتاح ما خلص الصوت خلال 5 ثواني ← نبدأ اللي بعده معه (بدون ما نقطع الأول)
+CALL_REQUEST_TIMEOUT = 25.0  # أقصى عمر لطلب صوت واحد
+
+
+async def _gemini_call(client, text: str, env) -> bytes | None:
+    """المكالمة: مفتاح، ولو ما خلص خلال CALL_STAGGER نبدأ المفتاح اللي بعده معه وناخذ الأسرع
+    (نفس النموذج والصوت). قبل كنا نقطع بعد 5 ثواني — وGemini كثير ياخذ أكثر لجملة كاملة،
+    فكانت كل المفاتيح تنقطع ونايا تسكت («كل مزودين الصوت مو متاحين»)."""
+    waiting = _gemini_slots(env)
+    running: set[asyncio.Task] = set()
+    launch = True
+    try:
+        while waiting or running:
+            if waiting and (launch or not running):
+                index, key, model = waiting.pop(0)
+                running.add(asyncio.create_task(_gemini_try(client, text, env, index, key, model)))
+            done, running = await asyncio.wait(running, timeout=CALL_STAGGER if waiting else None,
+                                               return_when=asyncio.FIRST_COMPLETED)
+            launch = not done                      # تأخر ← نبدأ اللي بعده معه
+            for task in done:
+                audio = None if task.cancelled() or task.exception() else task.result()
+                if audio and wav_seconds(audio) > 0.2:
+                    return audio
+                launch = True                      # فشل (حد/خطأ) ← اللي بعده على طول
+        return None
+    finally:
+        for task in running:
+            task.cancel()
 
 
 def _quota_cooldown(resp) -> float:
@@ -510,7 +551,6 @@ async def _shared_call_speech(text: str, env, timeout: float, patient: bool) -> 
         raise TTSUnavailable("الصوت تأخر") from None
 
 
-CALL_SLOT_TIMEOUT = 5.0                    # مفتاح ما رد خلال 5 ثواني ← «بطيء» دقيقتين وننتقل للمفتاح اللي بعده (نفس الصوت)
 
 
 async def _call_request(text: str, env, patient: bool = False) -> bytes:
@@ -518,12 +558,12 @@ async def _call_request(text: str, env, patient: bool = False) -> bytes:
         raise TTSUnavailable("نص فاضي")
     if budget_left() <= 0:
         raise TTSUnavailable("خلص حد الصوت اليومي")
-    providers = {"gemini": _gemini, "groq": _groq}
-    # R48: كل مفتاح له 9 ثواني بس (قبل كانت 25 = تأخير 30 ثانية لو مفتاح علّق)، والمفتاح البطيء يتخطى
-    # دقيقتين. المحاولة الثانية بس تجرب حتى البطيء.
+    providers = {"gemini": _gemini_call, "groq": _groq}
+    # R52: كل مفتاح ياخذ وقته (لين 25 ثانية)، بس لو ما خلص بـ5 ثواني يبدأ المفتاح اللي بعده معه.
     token = _PATIENT.set(patient)
     try:
-        audio = await _race(_shared_client(CALL_SLOT_TIMEOUT), [providers[name] for name in call_order(env)], text, env)
+        audio = await _race(_shared_client(CALL_REQUEST_TIMEOUT), [providers[name] for name in call_order(env)],
+                            text, env)
     finally:
         _PATIENT.reset(token)
     if audio:
@@ -569,6 +609,49 @@ async def _race(client: httpx.AsyncClient, makers: list, text: str, env) -> byte
     finally:
         for task in running:
             task.cancel()
+
+
+# ═══════════════════════════ «فحص الذكاء»: صوت كل مفتاح ═══════════════════════════
+VOICE_PROBE_REASONS = {400: "الطلب مرفوض (النموذج أو الصوت)", 401: "المفتاح غلط", 403: "المفتاح مرفوض",
+                       404: "نموذج الصوت مو موجود", 429: "خلص رصيد الصوت الحين"}
+
+
+async def probe_voice(env=None, timeout: float = 30.0) -> list[str]:
+    """طلب صوت صغير («هلا») لكل مفتاح Gemini — يقول شغال وكم أخذ، أو السبب. ما يطبع المفاتيح."""
+    env = os.environ if env is None else env
+    keys = _numbered(env, "GEMINI_API_KEY")
+    if not keys:
+        return ["⚪ صوت: ما فيه مفتاح Gemini"]
+    pools = key_pools(len(keys), env)
+    voice, style = _voice_style(env)
+    model = voice_models(env)[0]
+    client = _shared_client(timeout)
+    lines = []
+    for index, key in enumerate(keys):
+        use = ("المكالمة و«نايا صوت»" if index in pools["call"] and index in pools["note"]
+               else "المكالمة" if index in pools["call"] else "«نايا صوت»")
+        started = time.monotonic()
+        try:
+            resp = await client.post(GEMINI_URL, json=_gemini_body("هلا", model, voice, style),
+                                     headers={"x-goog-api-key": key})
+        except httpx.HTTPError as exc:
+            lines.append(f"❌ صوت مفتاح {index + 1} ({use}): ما رد ({exc.__class__.__name__})")
+            continue
+        took = time.monotonic() - started
+        audio = None
+        if resp.status_code == 200:
+            try:
+                audio = find_audio(resp.json())
+            except ValueError:
+                audio = None
+        if audio:
+            lines.append(f"✅ صوت مفتاح {index + 1} ({use}) شغال — {took:.1f} ثانية")
+        else:
+            reason = VOICE_PROBE_REASONS.get(resp.status_code, "رد بدون صوت" if resp.status_code == 200 else "خطأ بالخدمة")
+            if resp.status_code == 429 and _quota_cooldown(resp) > COOLDOWN_SECONDS:
+                reason = "خلص رصيد الصوت لليوم"
+            lines.append(f"❌ صوت مفتاح {index + 1} ({use}): {reason} (HTTP {resp.status_code})")
+    return lines
 
 
 # ═══════════════════════════ رسالة صوتية تلجرام ═══════════════════════════

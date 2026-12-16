@@ -204,7 +204,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             return _wav(0.7)
 
         env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
-        with patch.object(tts, "_gemini", new=slow_gemini), patch.object(tts, "_groq", new=quick_groq), \
+        with patch.object(tts, "_gemini_call", new=slow_gemini), patch.object(tts, "_groq", new=quick_groq), \
                 patch.object(tts, "CALL_HEDGE_AFTER", 0.05):
             begin = asyncio.get_running_loop().time()
             audio = await tts.synthesize("هلا", env, fast=True)
@@ -228,7 +228,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             await tts.synthesize("هلا", env, fast=True)
             await tts.synthesize("هلا مرة ثانية", env)
         self.assertIs(clients[0], clients[1])
-        self.assertEqual(timeouts, [tts.CALL_SLOT_TIMEOUT, 40.0])   # R51: كل مفتاح 5 ثواني بالمكالمة
+        self.assertEqual(timeouts, [tts.CALL_REQUEST_TIMEOUT, 40.0])   # R52: الطلب ما ينقطع بعد 5 ثواني
         await clients[0].aclose()
         tts._CLIENTS.clear()
 
@@ -248,14 +248,14 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
-        with patch.object(tts, "_gemini", new=gemini), patch.object(tts, "_groq", new=groq):
+        with patch.object(tts, "_gemini_call", new=gemini), patch.object(tts, "_groq", new=groq):
             self.assertAlmostEqual(tts.wav_seconds(await tts.synthesize("هلا", env, fast=True)), 0.5, places=2)
         self.assertEqual(calls, ["gemini"])                                  # Gemini أسرع: Groq ما اشتغل
         calls.clear()
-        with patch.object(tts, "_gemini", new=broken), patch.object(tts, "_groq", new=groq):
+        with patch.object(tts, "_gemini_call", new=broken), patch.object(tts, "_groq", new=groq):
             self.assertAlmostEqual(tts.wav_seconds(await tts.synthesize("هلا", env, fast=True)), 0.7, places=2)
         self.assertEqual(calls, ["broken", "groq"])
-        with patch.object(tts, "_gemini", new=broken), patch.object(tts, "_groq", new=broken):
+        with patch.object(tts, "_gemini_call", new=broken), patch.object(tts, "_groq", new=broken):
             with self.assertRaises(tts.TTSUnavailable):
                 await tts.synthesize("هلا", env, fast=True)
 
