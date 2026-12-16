@@ -33,6 +33,10 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 DEFAULT_GEMINI_MODELS = "gemini-3.8-flash-lite-tts,gemini-3.8-flash-tts"
 DEFAULT_GEMINI_VOICE = "Leda"             # صوت أنثوي شبابي
 DEFAULT_STYLE = "casual, playful and confident, natural colloquial Yemeni Arabic"
+# «نايا صوت / صوت+»: بنت تحكي بهدوء وبالهداوة، بدون عجلة (SOCIAL_SAY_STYLE / SOCIAL_SAY_TEMPO تغيّره)
+CALM_STYLE = ("a young girl speaking softly, calmly and gently, slow relaxed pace with soft natural pauses, "
+              "warm and sweet feminine tone, never rushed, natural colloquial Yemeni Arabic")
+DEFAULT_SAY_TEMPO = 0.9                    # أبطأ 10% (نفس طبقة الصوت — ffmpeg atempo)
 GROQ_URL = "https://api.groq.com/openai/v1/audio/speech"
 GROQ_MODEL = "canopylabs/orpheus-arabic-saudi"
 DEFAULT_GROQ_VOICE = "noura"               # أصوات أنثوية: noura / lulwa / aisha
@@ -100,6 +104,16 @@ def budget_left() -> int:
 
 _SLOW: dict[str, float] = {}               # مزود تأخر (timeout) — يتخطاه الرد السريع بس، والمحاولة الثانية تجربه
 _PATIENT: contextvars.ContextVar[bool] = contextvars.ContextVar("tts_patient", default=False)
+_CALM: contextvars.ContextVar[bool] = contextvars.ContextVar("tts_calm", default=False)
+
+
+def say_tempo(env=None) -> float:
+    env = os.environ if env is None else env
+    try:
+        value = float(env.get("SOCIAL_SAY_TEMPO") or DEFAULT_SAY_TEMPO)
+    except ValueError:
+        value = DEFAULT_SAY_TEMPO
+    return min(1.0, max(0.7, value))
 PATIENT_TIMEOUT = 25.0
 
 
@@ -236,6 +250,8 @@ async def _gemini(client: httpx.AsyncClient, text: str, env) -> bytes | None:
     voice = (env.get("SOCIAL_GEMINI_VOICE") or DEFAULT_GEMINI_VOICE).strip()
     style = env.get("SOCIAL_GEMINI_TTS_STYLE")
     style = DEFAULT_STYLE if style is None else style.strip()
+    if _CALM.get():
+        style = (env.get("SOCIAL_SAY_STYLE") or CALM_STYLE).strip()
     now = time.monotonic()
     for index, key in enumerate(_numbered(env, "GEMINI_API_KEY")):
         for model in gemini_models(env):
@@ -341,11 +357,17 @@ def call_order(env=None) -> list[str]:
 
 
 async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool = False,
-                     patient: bool = False) -> bytes:
+                     patient: bool = False, calm: bool = False) -> bytes:
     """يرجّع WAV. يرمي TTSUnavailable لو ما قدر (حد/خطأ/ما فيه مفاتيح).
     fast=True (المكالمة): مهلة قصيرة لكل مزود وترتيب المكالمة.
     patient=True (محاولة ثانية بالمكالمة): ترتيب المكالمة واحد ورا الثاني، وتجرب حتى اللي تأخر قبل شوي."""
     env = os.environ if env is None else env
+    if calm:                                       # «نايا صوت»: هادي وبالهداوة
+        token = _CALM.set(True)
+        try:
+            return await synthesize(text, env, timeout=timeout, fast=fast, patient=patient)
+        finally:
+            _CALM.reset(token)
     if patient:
         token = _PATIENT.set(True)
         try:
@@ -428,9 +450,10 @@ async def _ffmpeg(args: list[str], data: bytes, timeout: float = 30.0) -> bytes:
     return out
 
 
-async def to_ogg(wav_data: bytes) -> bytes:
-    """WAV ← OGG/Opus (شكل الرسالة الصوتية بتلجرام)."""
-    return await _ffmpeg(["-f", "wav", "-i", "pipe:0", "-ac", "1", "-ar", "48000", "-c:a", "libopus",
+async def to_ogg(wav_data: bytes, tempo: float = 1.0) -> bytes:
+    """WAV ← OGG/Opus (شكل الرسالة الصوتية بتلجرام). tempo<1 = أبطأ بنفس طبقة الصوت."""
+    slow = ["-filter:a", f"atempo={tempo:.2f}"] if 0.5 <= tempo < 1.0 else []
+    return await _ffmpeg(["-f", "wav", "-i", "pipe:0", *slow, "-ac", "1", "-ar", "48000", "-c:a", "libopus",
                           "-b:a", "32k", "-application", "voip", "-f", "ogg", "pipe:1"], wav_data)
 
 

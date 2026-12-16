@@ -527,7 +527,7 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=90)) as send_voice, \
                 patch.object(talk.ai, "chat", new=AsyncMock()) as ai_chat:
             await commands.say_command(message)
-        send_voice.assert_awaited_once_with(CHAT, "كيف حالك عساك طيب", reply_to=9)
+        send_voice.assert_awaited_once_with(CHAT, "كيف حالك عساك طيب", reply_to=9, calm=True)
         ai_chat.assert_not_awaited()
         self.send.assert_not_awaited()
 
@@ -538,7 +538,7 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=90)) as send_voice, \
                 patch.object(talk.ai, "chat", new=AsyncMock()) as ai_chat:
             await commands.say_command(message)
-        send_voice.assert_awaited_once_with(CHAT, "هلا والله بالجميع، كيفكم اليوم؟", reply_to=9)
+        send_voice.assert_awaited_once_with(CHAT, "هلا والله بالجميع، كيفكم اليوم؟", reply_to=9, calm=True)
         ai_chat.assert_not_awaited()                                    # بدون ذكاء
         self.send.assert_not_awaited()
 
