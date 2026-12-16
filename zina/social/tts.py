@@ -406,15 +406,53 @@ async def _gemini_call(client, text: str, env) -> bytes | None:
             task.cancel()
 
 
-def _quota_cooldown(resp) -> float:
-    """خلص رصيد اليوم (PerDay) ← نبرّده 3 ساعات بدل 10 دقايق: كل محاولة على مفتاح خلصان = طلب ضايع."""
-    if getattr(resp, "status_code", 0) != 429:
-        return COOLDOWN_SECONDS
+LAST_QUOTA: dict = {"kind": "", "until": 0.0}     # آخر «خلص الرصيد» (عشان نقول للعضو متى يرجع الصوت)
+
+
+def seconds_to_daily_reset(now: float | None = None) -> float:
+    """رصيد Gemini اليومي يتجدد نص الليل بتوقيت كاليفورنيا = 08:00 UTC (11 الصبح بتوقيت اليمن)."""
+    now = time.time() if now is None else now
+    day = 86400.0
+    left = (8 * 3600.0 - now % day) % day
+    return left or day
+
+
+def quota_info(resp) -> tuple[str, float]:
+    """429 من Gemini: («day» أو «minute»، كم ثانية لين يرجع). يقرا quotaId وretryDelay من الرد."""
     try:
         body = resp.text or ""
     except Exception:  # noqa: BLE001
         body = ""
-    return 3 * 3600.0 if "perday" in body.lower().replace("_", "") else COOLDOWN_SECONDS
+    flat = body.lower().replace("_", "")
+    retry = 0.0
+    match = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body)
+    if match:
+        retry = float(match.group(1))
+    if "perday" in flat:
+        return "day", seconds_to_daily_reset()
+    return "minute", min(120.0, max(15.0, retry or 60.0))
+
+
+def _quota_cooldown(resp) -> float:
+    """R59: حد الدقيقة ← نستنى بس اللي يقوله جوجل (15–120 ثانية) بدل 10 دقايق — قبل كان مفتاح واحد يوقف
+    «نايا صوت» 10 دقايق كاملة بعد بصمة وحدة. خلص رصيد اليوم ← لين يتجدد (11 الصبح بتوقيت اليمن)."""
+    if getattr(resp, "status_code", 0) != 429:
+        return COOLDOWN_SECONDS
+    kind, wait = quota_info(resp)
+    LAST_QUOTA.update(kind=kind, until=time.time() + wait)
+    return wait
+
+
+def quota_message() -> str | None:
+    """رسالة للعضو لو الصوت واقف بسبب الرصيد: متى يرجع بالضبط. None لو مو هذا السبب."""
+    left = LAST_QUOTA["until"] - time.time()
+    if left <= 0 or not LAST_QUOTA["kind"]:
+        return None
+    if LAST_QUOTA["kind"] == "day":
+        hours = int(left // 3600)
+        rest = f"بعد {hours} ساعة تقريباً" if hours >= 1 else f"بعد {max(1, int(left // 60))} دقيقة"
+        return f"خلص رصيد صوتي لليوم 😔 يرجع الساعة 11 الصبح بتوقيت اليمن ({rest})."
+    return f"صوتي تعبان شوي 😅 جرب بعد {max(5, round(left))} ثانية."
 
 
 async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
@@ -655,9 +693,14 @@ async def probe_voice(env=None, timeout: float = 30.0) -> list[str]:
             lines.append(f"✅ صوت مفتاح {index + 1} ({use}) شغال — {took:.1f} ثانية")
         else:
             reason = VOICE_PROBE_REASONS.get(resp.status_code, "رد بدون صوت" if resp.status_code == 200 else "خطأ بالخدمة")
-            if resp.status_code == 429 and _quota_cooldown(resp) > COOLDOWN_SECONDS:
-                reason = "خلص رصيد الصوت لليوم"
+            if resp.status_code == 429:
+                kind, wait = quota_info(resp)
+                reason = (f"خلص رصيد الصوت لليوم — يرجع 11 الصبح بتوقيت اليمن (بعد {wait / 3600:.0f} ساعة تقريباً)"
+                          if kind == "day" else f"وصل حد الدقيقة — يرجع بعد {wait:.0f} ثانية")
             lines.append(f"❌ صوت مفتاح {index + 1} ({use}): {reason} (HTTP {resp.status_code})")
+    if len(keys) == 1:
+        lines.append("💡 عندك مفتاح صوت واحد بس، ورصيد الصوت المجاني صغير مرة. ضيف GEMINI_API_KEY_2 و GEMINI_API_KEY_3 "
+                     "من مشاريع جوجل ثانية (Create API key in new project) — كل مشروع له رصيده.")
     return lines
 
 

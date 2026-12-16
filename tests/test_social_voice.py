@@ -553,6 +553,9 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_say_command_refuses_only_insults_and_limits(self):
         commands._SAY_LAST.clear()
+        from zina.social import tts as _tts
+
+        _tts.LAST_QUOTA.update(kind="", until=0.0)                   # (اختبارات ثانية تخلّي «خلص الرصيد» محفوظ)
         with patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=90)) as send_voice:
             await commands.say_command(_msg("صوت+ انت حمار"))
             self.assertIn("سب", self.send.await_args.args[1])
