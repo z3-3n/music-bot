@@ -165,8 +165,14 @@ def key_pools(count: int, env=None) -> dict[str, list[int]]:
 
 
 def _allowed_keys(keys: list[str], env) -> list[tuple[int, str]]:
-    allowed = set(key_pools(len(keys), env)[_PURPOSE.get()])
-    return [(index, key) for index, key in enumerate(keys) if index in allowed]
+    """المكالمة: مفاتيحها بس. «نايا صوت»: مفتاحها أول، ولو خلص رصيده (أو فشل) تستلف من مفاتيح المكالمة —
+    نفس الصوت ونفس النموذج، فصوتها ما يتغير (R53: قبل كانت تقول «ما قدرت أسجل» ومفاتيح المكالمة شغالة)."""
+    pools = key_pools(len(keys), env)
+    purpose = _PURPOSE.get()
+    picked = list(pools[purpose])
+    if purpose == "note":
+        picked += [index for index in pools["call"] if index not in picked]
+    return [(index, keys[index]) for index in picked if 0 <= index < len(keys)]
 
 
 def say_tempo(env=None) -> float:
@@ -360,12 +366,13 @@ async def _gemini_try(client, text: str, env, index: int, key: str, model: str) 
 
 
 async def _gemini(client: httpx.AsyncClient, text: str, env) -> bytes | None:
-    for index, key, model in _gemini_slots(env):
-        if _cooled(f"gemini#{index + 1}/{model}", time.monotonic()):   # (401/403 برّد باقي نماذج المفتاح)
-            continue
-        audio = await _gemini_try(client, text, env, index, key, model)
-        if audio:
-            return audio
+    for index, key in _allowed_keys(_numbered(env, "GEMINI_API_KEY"), env):
+        for model in voice_models(env):                     # كل مفتاح من جديد: نموذج طلع مو موجود (404) يتخطى
+            if _cooled(f"gemini#{index + 1}/{model}", time.monotonic()):
+                continue
+            audio = await _gemini_try(client, text, env, index, key, model)
+            if audio:
+                return audio
     return None
 
 
