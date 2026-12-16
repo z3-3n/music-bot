@@ -126,7 +126,7 @@ class Session:
     last_tts: float = 0.0
     voice_at: float | None = None                        # متى بدأ صوت ردها الأخير يطلع بالمكالمة
     heard: bool = False                                  # وصلها صوت من المكالمة؟ (للسجل)
-    active_at: float = 0.0                               # آخر مرة أحد تكلم بصوته بالمكالمة (مش هي)
+    active_at: float = float("-inf")                     # آخر مرة أحد تكلم بصوته بالمكالمة (مش هي)
     rejoins: list = field(default_factory=list)
     worker: asyncio.Task | None = None
     watcher: asyncio.Task | None = None
@@ -586,8 +586,10 @@ async def _check_people(session: Session, now: float) -> bool:
 
 def last_activity(session: Session) -> float:
     """آخر حركة بالمكالمة: دخولها، أحد تكلم، أو ردت/سولفت مع أحد."""
-    return max(session.joined_at, session.active_at, session.voice_at or 0.0,
-               max(session.convo.values(), default=0.0))
+    # (-inf مش 0: ساعة الجهاز تبدأ من صفر بعد تشغيله، فالصفر كان ينحسب «تكلم توه»)
+    never = float("-inf")
+    voice_at = session.voice_at if session.voice_at is not None else never
+    return max(session.joined_at, session.active_at, voice_at, max(session.convo.values(), default=never))
 
 
 async def is_present(chat_id: int) -> bool | None:
