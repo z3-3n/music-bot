@@ -1431,3 +1431,9 @@
   ما فيه ناس أبداً ← تطلع بعد EMPTY_GRACE=60 مثل قبل. Session.active_at يتحدث مع أي صوت عالي (غير حساباتنا)،
   last_activity = آخر دخول/كلام/رد. رسالة الدخول: «…أو كلكم كاتمين ومحد تكلم 3 دقايق».
 - اختبارات: tests/test_round50_call_stay_when_muted.py (+MUTED_GRACE باختبار test_social_call). الكل 1259 OK.
+
+## Round 51 — توقيت رد نايا بالمكالمة (طلب المالك)
+- الهدف: ترد بأول 3 ثواني، وما تنتظر أي خطوة أكثر من 5 ثواني.
+  ai.CALL_HEDGE_AFTER=1.0 (الأساسي NVIDIA ما رد بثانية ← Gemini يدخل معه)، talk.CALL_AI_TIMEOUT=5.0 (كل مزود مخ)،
+  tts.CALL_SLOT_TIMEOUT=5.0 (كل مفتاح صوت، بعدها المفتاح اللي بعده بنفس الصوت)، tts.CALL_TIMEOUT=5.0.
+- اختبارات: tests/test_round51_call_timings.py. الكل 1261 OK.

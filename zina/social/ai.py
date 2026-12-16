@@ -38,7 +38,7 @@ DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b"
 DEFAULT_ORDER = "gemini,nvidia,openrouter,groq"   # NVIDIA (مجاني وقوي) يشتغل بس لو فيه NVIDIA_API_KEY
 DEFAULT_DAILY_LIMIT = 1500
 NO_REASONING: set[str] = set()                 # نماذج Gemini رفضت reasoning_effort (نرسل لها بدونه)
-CALL_HEDGE_AFTER = 2.0                         # بالمكالمة: Gemini ما رد خلال كذا ← نبدأ الاحتياطي معه وناخذ الأسرع
+CALL_HEDGE_AFTER = 1.0                         # بالمكالمة: الأساسي ما رد خلال ثانية ← نبدأ الاحتياطي معه وناخذ الأسرع (R51: الرد بأول 3 ثواني)
 _SKIP_GEMINI: contextvars.ContextVar[bool] = contextvars.ContextVar("naya_skip_gemini", default=False)
 _CALL_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar("naya_call_mode", default=False)
 

@@ -398,7 +398,7 @@ async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
     return None
 
 
-CALL_TIMEOUT = 8.0                         # بالمكالمة: أي مزود يتأخر أكثر من كذا ننتقل للي بعده
+CALL_TIMEOUT = 5.0                         # بالمكالمة: أي مزود يتأخر أكثر من كذا ننتقل للي بعده (R51: 5 ثواني بس)
 CALL_HEDGE_AFTER = 1.5                     # بالمكالمة: الأول ما رد خلال كذا ← نبدأ الثاني معه وناخذ اللي يخلص أول
 _CLIENTS: dict = {}
 
@@ -510,7 +510,7 @@ async def _shared_call_speech(text: str, env, timeout: float, patient: bool) -> 
         raise TTSUnavailable("الصوت تأخر") from None
 
 
-CALL_SLOT_TIMEOUT = 9.0                    # مفتاح ما رد خلال كذا ← «بطيء» دقيقتين وننتقل للمفتاح اللي بعده (نفس الصوت)
+CALL_SLOT_TIMEOUT = 5.0                    # مفتاح ما رد خلال 5 ثواني ← «بطيء» دقيقتين وننتقل للمفتاح اللي بعده (نفس الصوت)
 
 
 async def _call_request(text: str, env, patient: bool = False) -> bytes:

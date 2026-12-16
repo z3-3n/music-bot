@@ -53,7 +53,7 @@ class CallVoiceSpeedTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(tts.wav_seconds(wav), 0.2)
             self.assertEqual(calls, ["k1", "k2"])
             self.assertEqual(timeouts, [tts.CALL_SLOT_TIMEOUT])
-            self.assertLess(tts.CALL_SLOT_TIMEOUT, 10)
+            self.assertLessEqual(tts.CALL_SLOT_TIMEOUT, 5)
             calls.clear()
             await tts.synthesize("هلا ثاني", ENV2, fast=True)   # المرة الجاية: البطيء يتخطى على طول
             self.assertEqual(calls, ["k2"])

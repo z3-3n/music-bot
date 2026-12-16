@@ -31,7 +31,7 @@ USER_GAP_SECONDS = 8.0
 HOURLY_REPLIES = {"quiet": 12, "medium": 25, "active": 40}
 CALL_HOURLY_REPLIES = 150          # ردودها بالمكالمة بالساعة (لكل قروب)
 CALL_USER_GAP_SECONDS = 1.5
-CALL_AI_TIMEOUT = 7.0               # بالمكالمة: مزود الذكاء البطيء نتركه بسرعة ونجرب اللي بعده
+CALL_AI_TIMEOUT = 5.0               # بالمكالمة: مزود الذكاء ما رد خلال 5 ثواني ← اللي بعده (R51)
 FALLBACK_GAP_SECONDS = 15 * 60
 FALLBACK_LINES = (
     "راسي داير شوية 🥴 كلموني بعد شوي.",

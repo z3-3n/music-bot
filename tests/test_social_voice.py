@@ -228,7 +228,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             await tts.synthesize("هلا", env, fast=True)
             await tts.synthesize("هلا مرة ثانية", env)
         self.assertIs(clients[0], clients[1])
-        self.assertEqual(timeouts, [tts.CALL_SLOT_TIMEOUT, 40.0])   # R48: كل مفتاح 9 ثواني بالمكالمة
+        self.assertEqual(timeouts, [tts.CALL_SLOT_TIMEOUT, 40.0])   # R51: كل مفتاح 5 ثواني بالمكالمة
         await clients[0].aclose()
         tts._CLIENTS.clear()
 
