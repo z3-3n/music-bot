@@ -63,10 +63,25 @@ def _numbered(env, base: str) -> list[str]:
     return [key for key in _numbered_keys(env, base) if key]
 
 
+def one_voice(env=None) -> bool:
+    """صوت واحد ما يتغير (الافتراضي): مزود واحد بس — Gemini «Leda» وGroq «noura» صوتين مختلفين تماماً،
+    فما ننتقل بينهم. لو خلص رصيد مفتاح ننتقل لمفتاح ثاني لنفس المزود (نفس الصوت). SOCIAL_TTS_ONE_VOICE=0 يرجّع التبديل."""
+    env = os.environ if env is None else env
+    return str(env.get("SOCIAL_TTS_ONE_VOICE", "1")).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _has_keys(name: str, env) -> bool:
+    return bool(_numbered(env, "GEMINI_API_KEY")) if name == "gemini" else bool(groq_keys(env))
+
+
 def order(env=None) -> list[str]:
     env = os.environ if env is None else env
-    return [name.lower() for name in _split(env.get("SOCIAL_TTS_ORDER", DEFAULT_ORDER))
-            if name.lower() in {"gemini", "groq"}]
+    names = [name.lower() for name in _split(env.get("SOCIAL_TTS_ORDER", DEFAULT_ORDER))
+             if name.lower() in {"gemini", "groq"}]
+    if one_voice(env):
+        ready = [name for name in names if _has_keys(name, env)]
+        return ready[:1] or names[:1]
+    return names
 
 
 def gemini_models(env=None) -> list[str]:
@@ -351,6 +366,8 @@ def _shared_client(timeout: float) -> _Timed:
 def call_order(env=None) -> list[str]:
     """ترتيب مزودين الصوت بالمكالمة: نفس الترتيب العادي، إلا لو SOCIAL_CALL_TTS_ORDER محدد."""
     env = os.environ if env is None else env
+    if one_voice(env):
+        return order(env)                          # نفس صوت البصمات بالضبط
     custom = [name.lower() for name in _split(env.get("SOCIAL_CALL_TTS_ORDER", ""))
               if name.lower() in {"gemini", "groq"}]
     return custom or order(env)

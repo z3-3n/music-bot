@@ -1332,3 +1332,10 @@
   + ffmpeg atempo=0.9 (أبطأ 10% بنفس طبقة الصوت — يشتغل على Gemini و Groq).
 - يتغير اختيارياً من .env: SOCIAL_SAY_STYLE و SOCIAL_SAY_TEMPO (0.7–1.0). ما يحتاج أي تغيير.
 - اختبارات: tests/test_round39_calm_say_voice.py. الكل 1170 OK.
+
+## Round 40 — صوت نايا واحد ما يتغير
+- السبب: كانت تنتقل بين Gemini (صوت «Leda») و Groq (صوت «noura») لما الأول يتأخر أو يخلص رصيده، وبالمكالمة تاخذ الأسرع ← كل تسجيل بصوت.
+- الحين (افتراضي SOCIAL_TTS_ONE_VOICE=1): مزود واحد بس — أول مزود بـ SOCIAL_TTS_ORDER عنده مفاتيح (Gemini افتراضياً) —
+  للبصمات والمكالمة (SOCIAL_CALL_TTS_ORDER يتجاهل). خلص رصيد مفتاح ← المفتاح اللي بعده لنفس المزود (نفس الصوت).
+  خلص كل رصيده ← ما فيه صوت (ترد كتابة) بدل ما يتغير الصوت. SOCIAL_TTS_ONE_VOICE=0 يرجّع التبديل القديم.
+- اختبارات: OneVoiceTests بـ tests/test_round39_calm_say_voice.py؛ اختبارات التبديل القديمة صارت مع SOCIAL_TTS_ONE_VOICE=0.

@@ -132,7 +132,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(len(body["input"]), 200)
             return httpx.Response(200, content=_wav(0.3))
 
-        env = {"GEMINI_API_KEY": "g1", "GROQ_API_KEY": "q1"}
+        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g1", "GROQ_API_KEY": "q1"}
         with patch.object(tts.httpx, "AsyncClient", _client_factory(handler)):
             wav = await tts.synthesize("كلام نايا " * 30, env)
         self.assertGreater(tts.wav_seconds(wav), 0.5)              # جزئين انلصقوا
@@ -154,16 +154,17 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(tts.configured({"GROQ_API_KEY": "q"}))
 
     def test_call_order_defaults_to_normal_order_and_can_be_changed(self):
-        self.assertEqual(tts.call_order({}), tts.order({}))
-        self.assertEqual(tts.call_order({"SOCIAL_CALL_TTS_ORDER": "groq,gemini"}), ["groq", "gemini"])
-        self.assertEqual(tts.call_order({"SOCIAL_CALL_TTS_ORDER": "x"}), tts.order({}))
+        mix = {"SOCIAL_TTS_ONE_VOICE": "0"}
+        self.assertEqual(tts.call_order(mix), tts.order(mix))
+        self.assertEqual(tts.call_order({**mix, "SOCIAL_CALL_TTS_ORDER": "groq,gemini"}), ["groq", "gemini"])
+        self.assertEqual(tts.call_order({**mix, "SOCIAL_CALL_TTS_ORDER": "x"}), tts.order(mix))
 
     async def test_slow_gemini_is_skipped_for_a_while(self):
         def handler(request):
             if "googleapis" in str(request.url):
                 raise httpx.ReadTimeout("slow")
             return httpx.Response(200, content=_wav())
-        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_GEMINI_TTS_MODELS": "m1"}
+        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_GEMINI_TTS_MODELS": "m1"}
         with patch("httpx.AsyncClient", side_effect=_client_factory(handler)):
             self.assertTrue(await tts.synthesize("هلا", env, fast=True))
         self.assertEqual(tts.LAST_OK["provider"], "Groq (Orpheus)")
@@ -202,7 +203,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             started.append("groq")
             return _wav(0.7)
 
-        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
+        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
         with patch.object(tts, "_gemini", new=slow_gemini), patch.object(tts, "_groq", new=quick_groq), \
                 patch.object(tts, "CALL_HEDGE_AFTER", 0.05):
             begin = asyncio.get_running_loop().time()
@@ -246,7 +247,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             calls.append("broken")
             return None
 
-        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
+        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
         with patch.object(tts, "_gemini", new=gemini), patch.object(tts, "_groq", new=groq):
             self.assertAlmostEqual(tts.wav_seconds(await tts.synthesize("هلا", env, fast=True)), 0.5, places=2)
         self.assertEqual(calls, ["gemini"])                                  # Gemini أسرع: Groq ما اشتغل
@@ -296,7 +297,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_order_can_be_changed(self):
         self.assertEqual(tts.order({"SOCIAL_TTS_ORDER": "groq"}), ["groq"])
-        self.assertEqual(tts.order({}), ["gemini", "groq"])
+        self.assertEqual(tts.order({"SOCIAL_TTS_ONE_VOICE": "0"}), ["gemini", "groq"])
 
 
 # ═══════════════════════════ الرد بالصوت ═══════════════════════════

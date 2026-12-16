@@ -51,3 +51,21 @@ class CalmVoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("atempo=0.90", ff.await_args.args[0])
             await tts.to_ogg(b"w")
             self.assertFalse([a for a in ff.await_args.args[0] if "atempo" in a])
+
+
+class OneVoiceTests(unittest.TestCase):
+    """«كل تسجيل بصوت مختلف» ← صوت واحد: مزود واحد بس (Gemini «Leda» افتراضياً)، بالبصمات والمكالمة."""
+
+    def test_only_one_provider_everywhere(self):
+        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_CALL_TTS_ORDER": "groq"}
+        self.assertEqual(tts.order(env), ["gemini"])
+        self.assertEqual(tts.call_order(env), ["gemini"])              # المكالمة نفس صوت البصمات
+
+    def test_uses_the_provider_that_has_keys(self):
+        self.assertEqual(tts.order({"GROQ_API_KEY": "q"}), ["groq"])
+        self.assertEqual(tts.order({"SOCIAL_TTS_ORDER": "groq,gemini", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}),
+                         ["groq"])
+
+    def test_switching_can_be_turned_back_on(self):
+        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_TTS_ONE_VOICE": "0"}
+        self.assertEqual(tts.order(env), ["gemini", "groq"])
