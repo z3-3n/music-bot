@@ -231,8 +231,8 @@ async def notify_owner_shout(bot, message: Message, target_id: int) -> None:
 
 
 async def notify_group_event(bot, chat, actor, target, action: str, details: str = ""):
-    actor_text = _user_label(actor) + (f" (<code>{actor.id}</code>)" if actor else "غير معروف")
-    target_text = _user_label(target) + (f" (<code>{target.id}</code>)" if target else "غير محدد")
+    actor_text = _user_label(actor) + f" (<code>{actor.id}</code>)" if actor else "غير معروف"
+    target_text = _user_label(target) + f" (<code>{target.id}</code>)" if target else "—"   # R58: كان «غير معروفغير محدد»
     group = f'<a href="{_chat_link(chat)}">{html.escape(chat.title or "المجموعة")}</a>'
     report = (
         f"نوع المخالفة/الإجراء: <b>{html.escape(action)}</b>\n"

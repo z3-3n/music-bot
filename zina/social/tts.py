@@ -406,15 +406,68 @@ async def _gemini_call(client, text: str, env) -> bytes | None:
             task.cancel()
 
 
-def _quota_cooldown(resp) -> float:
-    """خلص رصيد اليوم (PerDay) ← نبرّده 3 ساعات بدل 10 دقايق: كل محاولة على مفتاح خلصان = طلب ضايع."""
-    if getattr(resp, "status_code", 0) != 429:
-        return COOLDOWN_SECONDS
+LAST_QUOTA: dict = {"kind": "", "until": 0.0}     # آخر «خلص الرصيد» (عشان نقول للعضو متى يرجع الصوت)
+
+
+def seconds_to_daily_reset(now: float | None = None) -> float:
+    """رصيد Gemini اليومي يتجدد نص الليل بتوقيت كاليفورنيا = 08:00 UTC (11 الصبح بتوقيت اليمن)."""
+    now = time.time() if now is None else now
+    day = 86400.0
+    left = (8 * 3600.0 - now % day) % day
+    return left or day
+
+
+def quota_info(resp) -> tuple[str, float]:
+    """429 من Gemini: («day» أو «minute»، كم ثانية لين يرجع). يقرا quotaId وretryDelay من الرد."""
     try:
         body = resp.text or ""
     except Exception:  # noqa: BLE001
         body = ""
-    return 3 * 3600.0 if "perday" in body.lower().replace("_", "") else COOLDOWN_SECONDS
+    flat = body.lower().replace("_", "")
+    retry = 0.0
+    match = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body)
+    if match:
+        retry = float(match.group(1))
+    if "perday" in flat:
+        return "day", seconds_to_daily_reset()
+    return "minute", min(120.0, max(15.0, retry or 60.0))
+
+
+def quota_detail(resp) -> str:
+    """تفاصيل الحد من رد جوجل (بدون مفاتيح): نوع الحد ورقمه، مثل «GenerateRequestsPerDay… · الحد 10»."""
+    try:
+        body = resp.text or ""
+    except Exception:  # noqa: BLE001
+        return ""
+    quota = re.search(r'"quotaId"\s*:\s*"([A-Za-z0-9_\-]+)"', body)
+    limit = re.search(r'"quotaValue"\s*:\s*"?(\d+)', body) or re.search(r"limit:\s*(\d+)", body)
+    parts = [quota.group(1)] if quota else []
+    if limit:
+        parts.append(f"الحد {limit.group(1)}" + (" (صفر = هذا النموذج ما له رصيد مجاني بهذا المشروع)"
+                                                   if limit.group(1) == "0" else ""))
+    return " · ".join(parts)
+
+
+def _quota_cooldown(resp) -> float:
+    """R59: حد الدقيقة ← نستنى بس اللي يقوله جوجل (15–120 ثانية) بدل 10 دقايق — قبل كان مفتاح واحد يوقف
+    «نايا صوت» 10 دقايق كاملة بعد بصمة وحدة. خلص رصيد اليوم ← لين يتجدد (11 الصبح بتوقيت اليمن)."""
+    if getattr(resp, "status_code", 0) != 429:
+        return COOLDOWN_SECONDS
+    kind, wait = quota_info(resp)
+    LAST_QUOTA.update(kind=kind, until=time.time() + wait)
+    return wait
+
+
+def quota_message() -> str | None:
+    """رسالة للعضو لو الصوت واقف بسبب الرصيد: متى يرجع بالضبط. None لو مو هذا السبب."""
+    left = LAST_QUOTA["until"] - time.time()
+    if left <= 0 or not LAST_QUOTA["kind"]:
+        return None
+    if LAST_QUOTA["kind"] == "day":
+        hours = int(left // 3600)
+        rest = f"بعد {hours} ساعة تقريباً" if hours >= 1 else f"بعد {max(1, int(left // 60))} دقيقة"
+        return f"خلص رصيد صوتي لليوم 😔 يرجع الساعة 11 الصبح بتوقيت اليمن ({rest})."
+    return f"صوتي تعبان شوي 😅 جرب بعد {max(5, round(left))} ثانية."
 
 
 async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
@@ -423,7 +476,10 @@ async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
     if not parts:
         return None
     now = time.monotonic()
-    for index, key in _allowed_keys(list(groq_keys(env)), env):
+    keys = list(groq_keys(env))
+    # R60: البصمات ما تستخدم Groq (صوتها Gemini) ← المكالمة تاخذ كل مفاتيح Groq
+    allowed = list(enumerate(keys)) if _PURPOSE.get() == "call" and "groq" not in order(env) else _allowed_keys(keys, env)
+    for index, key in allowed:
         slot = f"groq#{index + 1}"
         if _cooled(slot, now):
             continue
@@ -477,13 +533,23 @@ def _shared_client(timeout: float) -> _Timed:
 
 
 def call_order(env=None) -> list[str]:
-    """ترتيب مزودين الصوت بالمكالمة: نفس الترتيب العادي، إلا لو SOCIAL_CALL_TTS_ORDER محدد."""
+    """ترتيب مزودين الصوت بالمكالمة.
+    R60 (طلب المالك): المكالمة بصوت Groq — وصوت Gemini الثابت يبقى لـ«نايا صوت»/البصمات بس، فرصيده ما يخلص
+    بالمكالمات. Gemini احتياط بالمكالمة بس لو عنده مفاتيح مكالمة غير مفتاح «نايا صوت» (مفتاحين أو أكثر).
+    SOCIAL_CALL_TTS_ORDER يحدد الترتيب يدوي، وSOCIAL_CALL_VOICE=gemini يرجّع المكالمة لنفس صوت البصمات."""
     env = os.environ if env is None else env
-    if one_voice(env):
-        return order(env)                          # نفس صوت البصمات بالضبط
     custom = [name.lower() for name in _split(env.get("SOCIAL_CALL_TTS_ORDER", ""))
               if name.lower() in {"gemini", "groq"}]
-    return custom or order(env)
+    if custom:
+        return custom
+    if str(env.get("SOCIAL_CALL_VOICE", "groq")).strip().lower() == "gemini" or not groq_keys(env):
+        return order(env)
+    names = ["groq"]
+    gemini_count = len(_numbered(env, "GEMINI_API_KEY"))
+    pools = key_pools(gemini_count, env) if gemini_count else {"call": [], "note": []}
+    if any(index not in pools["note"] for index in pools["call"]):
+        names.append("gemini")                     # احتياط: مفاتيح المكالمة بس (مفتاح «نايا صوت» ما ينلمس)
+    return names
 
 
 async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool = False,
@@ -619,6 +685,33 @@ async def _race(client: httpx.AsyncClient, makers: list, text: str, env) -> byte
 
 
 # ═══════════════════════════ «فحص الذكاء»: صوت كل مفتاح ═══════════════════════════
+async def _probe_groq_voice(env, client) -> list[str]:
+    """صوت المكالمة (Groq Orpheus): طلب صغير — شغال، أو السبب (الشروط مو موافق عليها، خلص الرصيد…)."""
+    keys = list(groq_keys(env))
+    if not keys or "groq" not in call_order(env):
+        return []
+    voice = (env.get("SOCIAL_GROQ_VOICE") or DEFAULT_GROQ_VOICE).strip().lower()
+    started = time.monotonic()
+    try:
+        resp = await client.post(GROQ_URL, headers={"Authorization": f"Bearer {keys[0]}"}, json={
+            "model": GROQ_MODEL, "input": "هلا", "voice": voice, "response_format": "wav"})
+    except httpx.HTTPError as exc:
+        return [f"❌ صوت المكالمة (Groq): ما رد ({exc.__class__.__name__})"]
+    if resp.status_code == 200 and resp.content:
+        return [f"✅ صوت المكالمة (Groq) شغال — {time.monotonic() - started:.1f} ثانية"]
+    try:
+        body = (resp.text or "").lower()
+    except Exception:  # noqa: BLE001
+        body = ""
+    if "terms" in body:
+        reason = "لازم توافق على شروط نموذج الصوت بموقع Groq مرة وحدة"
+    elif resp.status_code == 429:
+        reason = "خلص رصيد صوت Groq الحين"
+    else:
+        reason = VOICE_PROBE_REASONS.get(resp.status_code, "خطأ بالخدمة")
+    return [f"❌ صوت المكالمة (Groq): {reason} (HTTP {resp.status_code})"]
+
+
 VOICE_PROBE_REASONS = {400: "الطلب مرفوض (النموذج أو الصوت)", 401: "المفتاح غلط", 403: "المفتاح مرفوض",
                        404: "نموذج الصوت مو موجود", 429: "خلص رصيد الصوت الحين"}
 
@@ -637,6 +730,8 @@ async def probe_voice(env=None, timeout: float = 30.0) -> list[str]:
     for index, key in enumerate(keys):
         use = ("المكالمة و«نايا صوت»" if index in pools["call"] and index in pools["note"]
                else "المكالمة" if index in pools["call"] else "«نايا صوت»")
+        if "gemini" not in call_order(env):              # R60: المكالمة بصوت Groq ← Gemini لـ«نايا صوت» بس
+            use = "«نايا صوت»"
         started = time.monotonic()
         try:
             resp = await client.post(GEMINI_URL, json=_gemini_body("هلا", model, voice, style),
@@ -655,9 +750,20 @@ async def probe_voice(env=None, timeout: float = 30.0) -> list[str]:
             lines.append(f"✅ صوت مفتاح {index + 1} ({use}) شغال — {took:.1f} ثانية")
         else:
             reason = VOICE_PROBE_REASONS.get(resp.status_code, "رد بدون صوت" if resp.status_code == 200 else "خطأ بالخدمة")
-            if resp.status_code == 429 and _quota_cooldown(resp) > COOLDOWN_SECONDS:
-                reason = "خلص رصيد الصوت لليوم"
+            if resp.status_code == 429:
+                kind, wait = quota_info(resp)
+                reason = (f"خلص رصيد الصوت لليوم — يرجع 11 الصبح بتوقيت اليمن (بعد {wait / 3600:.0f} ساعة تقريباً)"
+                          if kind == "day" else f"وصل حد الدقيقة — يرجع بعد {wait:.0f} ثانية")
+                if detail := quota_detail(resp):
+                    reason += f" [{detail}]"
             lines.append(f"❌ صوت مفتاح {index + 1} ({use}): {reason} (HTTP {resp.status_code})")
+    lines.extend(await _probe_groq_voice(env, client))
+    labels = {"gemini": "Gemini", "groq": "Groq"}
+    lines.append("🔊 صوت المكالمة: " + " ← ".join(labels[name] for name in call_order(env)) +
+                 " · «نايا صوت»: Gemini (صوت ثابت ما يتغير)")
+    if len(keys) == 1:
+        lines.append("💡 عندك مفتاح صوت واحد بس، ورصيد الصوت المجاني صغير مرة. ضيف GEMINI_API_KEY_2 و GEMINI_API_KEY_3 "
+                     "من مشاريع جوجل ثانية (Create API key in new project) — كل مشروع له رصيده.")
     return lines
 
 

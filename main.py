@@ -23,6 +23,8 @@ from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import BotCommand
 
 from zina.admin_gate import AdminOnlyMiddleware
+from zina.chat_watch import WatchMiddleware
+from zina.chat_watch import router as chat_watch_router
 from zina.ai_memory import cleanup_expired_messages
 from zina.ai_quiz import router as ai_quiz_router
 from zina.bank import router as bank_router
@@ -150,6 +152,9 @@ async def _set_bot_commands(bot):
 def build_dispatcher() -> Dispatcher:
     """نفس ترتيب الراوترات والوسطاء في التشغيل الفعلي (تستخدمه الاختبارات أيضاً)."""
     dp = Dispatcher()
+    # R56: «مراقبة قروب» (لمطور البوت): يرسل لخاصه طلبات القروب المراقب — قبل كل شي وما يوقف شي
+    dp.message.outer_middleware(WatchMiddleware())
+    dp.callback_query.outer_middleware(WatchMiddleware())
     # R55: زينا ما تشتغل بالقروب إلا إذا كانت مشرفة — أول فحص قبل كل شي (حتى نايا والأغاني)
     dp.message.outer_middleware(AdminOnlyMiddleware())
     dp.edited_message.outer_middleware(AdminOnlyMiddleware())
@@ -181,6 +186,7 @@ def build_dispatcher() -> Dispatcher:
     # 🌐 «حظر عام / كتم عام» (للمطور الثانوي ومالك البوت) — قبل «حظر» العادي عشان ما يفهم «عام» كيوزر
     dp.include_router(global_bans_router)
     dp.include_router(developer_blocks_router)       # قبل «منع <كلمة>» (banned_words)
+    dp.include_router(chat_watch_router)             # «مراقبة قروب» لمطور البوت
     dp.include_router(like_gifts_router)
     dp.include_router(updater_router)
     # «تغير يوزر المطور» (لمالك البوت بس) — مين يطلع بأمر «المطور»

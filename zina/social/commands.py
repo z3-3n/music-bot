@@ -364,7 +364,8 @@ async def say_command(message: Message):
     await service.typing(chat_id, "record")                     # «نايا تسجل صوت...»
     sent = await voice.send_voice_reply(chat_id, spoken, reply_to=message.message_id, calm=True)  # هادي وبالهداوة
     if not sent:
-        await service.send(chat_id, "ما قدرت أسجل الحين 😑 جرب بعد شوي.", reply_to=message.message_id)
+        await service.send(chat_id, tts.quota_message() or "ما قدرت أسجل الحين 😑 جرب بعد شوي.",
+                           reply_to=message.message_id)
 
 
 @router.message(AddressedToNaya())

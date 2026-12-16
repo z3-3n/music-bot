@@ -164,7 +164,8 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             if "googleapis" in str(request.url):
                 raise httpx.ReadTimeout("slow")
             return httpx.Response(200, content=_wav())
-        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_GEMINI_TTS_MODELS": "m1"}
+        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_GEMINI_TTS_MODELS": "m1",
+               "SOCIAL_CALL_VOICE": "gemini"}
         with patch("httpx.AsyncClient", side_effect=_client_factory(handler)):
             self.assertTrue(await tts.synthesize("هلا", env, fast=True))
         self.assertEqual(tts.LAST_OK["provider"], "Groq (Orpheus)")
@@ -203,7 +204,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             started.append("groq")
             return _wav(0.7)
 
-        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
+        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_CALL_VOICE": "gemini"}
         with patch.object(tts, "_gemini_call", new=slow_gemini), patch.object(tts, "_groq", new=quick_groq), \
                 patch.object(tts, "CALL_HEDGE_AFTER", 0.05):
             begin = asyncio.get_running_loop().time()
@@ -247,7 +248,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             calls.append("broken")
             return None
 
-        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
+        env = {"SOCIAL_TTS_ONE_VOICE": "0", "GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_CALL_VOICE": "gemini"}
         with patch.object(tts, "_gemini_call", new=gemini), patch.object(tts, "_groq", new=groq):
             self.assertAlmostEqual(tts.wav_seconds(await tts.synthesize("هلا", env, fast=True)), 0.5, places=2)
         self.assertEqual(calls, ["gemini"])                                  # Gemini أسرع: Groq ما اشتغل
@@ -553,6 +554,9 @@ class VoiceTalkTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_say_command_refuses_only_insults_and_limits(self):
         commands._SAY_LAST.clear()
+        from zina.social import tts as _tts
+
+        _tts.LAST_QUOTA.update(kind="", until=0.0)                   # (اختبارات ثانية تخلّي «خلص الرصيد» محفوظ)
         with patch.object(voice, "send_voice_reply", new=AsyncMock(return_value=90)) as send_voice:
             await commands.say_command(_msg("صوت+ انت حمار"))
             self.assertIn("سب", self.send.await_args.args[1])
