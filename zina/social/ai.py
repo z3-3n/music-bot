@@ -38,7 +38,7 @@ DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b"
 DEFAULT_ORDER = "gemini,nvidia,openrouter,groq"   # NVIDIA (مجاني وقوي) يشتغل بس لو فيه NVIDIA_API_KEY
 DEFAULT_DAILY_LIMIT = 1500
 NO_REASONING: set[str] = set()                 # نماذج Gemini رفضت reasoning_effort (نرسل لها بدونه)
-CALL_HEDGE_AFTER = 2.0                         # بالمكالمة: Gemini ما رد خلال كذا ← نبدأ الاحتياطي معه وناخذ الأسرع
+CALL_HEDGE_AFTER = 1.0                         # بالمكالمة: الأساسي ما رد خلال ثانية ← نبدأ الاحتياطي معه وناخذ الأسرع (R51: الرد بأول 3 ثواني)
 _SKIP_GEMINI: contextvars.ContextVar[bool] = contextvars.ContextVar("naya_skip_gemini", default=False)
 _CALL_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar("naya_call_mode", default=False)
 
@@ -346,7 +346,14 @@ async def _hedged(current: SocialPool, hedge_after: float, **kwargs):
         return await primary
     done, _ = await asyncio.wait({primary}, timeout=hedge_after)
     if done:
-        return primary.result()
+        failed = primary.exception() is not None
+        if not failed and (primary.result().choices[0].message.content or "").strip():
+            return primary.result()
+        if not failed and not current.nvidia_leads_calls():
+            return primary.result()                 # (الترتيب القديم: الأساسي جرّب الكل — نرجّع مثل قبل)
+        # R48: الأساسي (NVIDIA) فشل بسرعة (حد/نموذج انشال) أو رد فاضي ← الاحتياطي على طول بدل ما تسكت
+        _USAGE["count"] += 1
+        return await _backup_chat(current, **kwargs)
     _USAGE["count"] += 1
     backup = asyncio.create_task(_backup_chat(current, **kwargs))
     running = {primary, backup}

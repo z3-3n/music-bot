@@ -14,7 +14,7 @@
 - لو شغلوا أغاني: تطلع (مثل قبل) — إلا لو مراقبة السب شغالة: تبقى وتسكت (ترد كتابة) وتتجاهل صوت المساعد.
 
 متى تطلع؟
-- لحالها بس لو ما فيه أحد بالمكالمة، أو كلهم كاتمين، لمدة EMPTY_GRACE ثانية (ما فيه طلوع بسبب السكوت).
+- لحالها بس لو ما فيه أحد بالمكالمة لمدة EMPTY_GRACE ثانية، أو كلهم كاتمين ومحد تكلم من MUTED_GRACE ثانية.
 - أو لو شغلوا أغاني (شوف فوق).
 - أو بأمر «نايا اطلعي من المكالمة» (أي أحد — إلا لو مراقبة السب شغالة: المالك الأساسي وفوق).
   ولو رجعوا قالوا «نايا اصعدي المكالمة / الكول» أو «نايا اصعدي راقبي» ← تصعد على طول وترجع تراقب وتسولف.
@@ -58,6 +58,9 @@ FOLLOWUP_VOICE_SECONDS = 60.0      # بالصوت: نفس الشي بس أطول
 WATCH_EVERY = 2.0
 PEOPLE_EVERY = 15.0                # كل كم ثانية تشوف مين بالمكالمة
 EMPTY_GRACE = 60.0                 # فاضية/كلهم كاتمين كذا ثانية ← تطلع
+# R50: فيه ناس بس مايكاتهم مسكّرة (كثير يكتمون بين كل كلام): ما تطلع إلا لو محد تكلم ولا ردت على أحد
+# من كذا ثانية. قبل كانت تطلع وهو توه يكلمها لأن الفحص صادف وهو كاتم.
+MUTED_GRACE = 180.0
 REJOIN_GAP = 60.0
 GUARD_EVERY = 15.0                 # كل كم ثانية تشيك على مكالمات القروبات اللي فيها المراقبة
 GUARD_RETRY_AFTER_FAIL = 5 * 60       # المراقبة ما قدرت تدخل: تعيد المحاولة بعد 5 دقايق
@@ -123,6 +126,7 @@ class Session:
     last_tts: float = 0.0
     voice_at: float | None = None                        # متى بدأ صوت ردها الأخير يطلع بالمكالمة
     heard: bool = False                                  # وصلها صوت من المكالمة؟ (للسجل)
+    active_at: float = float("-inf")                     # آخر مرة أحد تكلم بصوته بالمكالمة (مش هي)
     rejoins: list = field(default_factory=list)
     worker: asyncio.Task | None = None
     watcher: asyncio.Task | None = None
@@ -421,7 +425,7 @@ def announce_text(origin: str, chat_id: int = 0, silent: bool = False) -> str:
         head = "🎙️ دخلت المكالمة: مراقبة السب شغالة وأسمعكم الحين."
     else:
         head = "🎙️ دخلت المكالمة وأسمعكم الحين" + (" (ومراقبة السب شغالة)." if guard_on(chat_id) else ".")
-    return f"{head}\n{talk_line}\nما أطلع إلا إذا فضت المكالمة أو كلكم كاتمين."
+    return f"{head}\n{talk_line}\nما أطلع إلا إذا فضت المكالمة، أو كلكم كاتمين ومحد تكلم 3 دقايق."
 
 
 async def join(chat_id: int, origin: str = "invite", silent: bool = False) -> str:
@@ -567,14 +571,25 @@ async def _check_people(session: Session, now: float) -> bool:
     if service.ME_ID and now - session.joined_at >= JOIN_GRACE:
         here = any(user_id == service.ME_ID for user_id, _muted, _source in rows)
         session.missing = 0 if here else session.missing + 1
-    open_mics = [row for row in _talkers(rows) if not row[1]]
+    humans = _talkers(rows)
+    open_mics = [row for row in humans if not row[1]]
     session.talkers = len(open_mics)
     if open_mics:
         session.empty_since = None
         return True
     if session.empty_since is None:
         session.empty_since = now
+    if humans and (session.speaking or now - last_activity(session) < MUTED_GRACE):
+        return True                     # موجودين وكاتمين بين الكلام، أو هي تحكي الحين ← تبقى
     return now - session.empty_since < EMPTY_GRACE
+
+
+def last_activity(session: Session) -> float:
+    """آخر حركة بالمكالمة: دخولها، أحد تكلم، أو ردت/سولفت مع أحد."""
+    # (-inf مش 0: ساعة الجهاز تبدأ من صفر بعد تشغيله، فالصفر كان ينحسب «تكلم توه»)
+    never = float("-inf")
+    voice_at = session.voice_at if session.voice_at is not None else never
+    return max(session.joined_at, session.active_at, voice_at, max(session.convo.values(), default=never))
 
 
 async def is_present(chat_id: int) -> bool | None:
@@ -845,6 +860,8 @@ def feed_frame(session: Session, ssrc: int, frame: bytes, now: float) -> None:
     if ssrc in session.ignored:
         return
     loud = frame_level(frame) >= LEVEL_THRESHOLD
+    if loud:
+        session.active_at = now
     seg = session.buffers.get(ssrc)
     if seg is None:
         before = session.preroll.setdefault(ssrc, bytearray())
