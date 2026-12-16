@@ -16,6 +16,8 @@ from aiogram import Router
 from aiogram.filters import BaseFilter
 from aiogram.types import Message
 
+from zina.config import OWNER_IDS
+
 from zina.social import (addressing, ai, config, context, control, group_memory, initiative, memory, panel, service,
                          settings, talk, voice, voice_call)
 
@@ -224,6 +226,36 @@ async def memory_report(chat_id: int) -> str:
                      "ساعات بالكثير).")
     lines.append("\n<i>للمسح: «حذف ذاكرة نايا» — وللإيقاف: «لوحة نايا».</i>")
     return "\n".join(lines)
+
+
+PROBE_COMMANDS = ("فحص الذكاء", "فحص نفيديا", "فحص nvidia")
+
+
+class _ProbeCommand(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        return bool(message.text) and message.from_user is not None \
+            and _clean(message.text).casefold() in {c.casefold() for c in PROBE_COMMANDS}
+
+
+@router.message(_ProbeCommand())
+async def probe_command(message: Message):
+    """للمطور الأساسي (بالخاص أو القروب): يتأكد إن مفاتيح الذكاء شغالة — NVIDIA أول."""
+    if message.from_user.id not in OWNER_IDS:
+        await message.reply("هذا الأمر للمطور الأساسي بس.")
+        return
+    wait = await message.reply("🔎 جاري فحص مفاتيح الذكاء ... (ممكن ياخذ نص دقيقة)")
+    try:
+        lines = await ai.probe()
+    except Exception as exc:  # noqa: BLE001
+        log.exception("فحص الذكاء")
+        lines = [f"❌ صار خطأ بالفحص: {exc.__class__.__name__}"]
+    text = "🧠 <b>فحص ذكاء نايا</b>\n" + "\n".join(html.escape(line) for line in lines)
+    if ai.pool().nvidia_leads_calls():
+        text += "\n\n🎙 مخ المكالمة: NVIDIA أول ← Gemini\n🎤 البصمات والكتابة: Gemini أول"
+    try:
+        await wait.edit_text(text)
+    except Exception:  # noqa: BLE001
+        await message.reply(text)
 
 
 @router.message(SocialCommand(STATUS_COMMANDS))

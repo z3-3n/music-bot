@@ -50,6 +50,7 @@ try:  # مكتبات المكالمات — لو ناقصة، زينا يكمل 
         GroupCallParticipant,
         MediaStream,
         StreamEnded,
+        VideoQuality,
     )
     from yt_dlp import YoutubeDL
 
@@ -297,6 +298,7 @@ class Track:
     source: str = ""         # مصدر بديل (SoundCloud)
     tg_chat_id: int = 0      # لتحميل الملفات الكبيرة (>20MB) عن طريق المساعد
     tg_message_id: int = 0
+    video: bool = False      # «بث»: صوت وصورة بالمكالمة
     uid: str = field(default_factory=lambda: secrets.token_hex(4))
 
     @property
@@ -334,6 +336,7 @@ class Track:
             title=self.title, url=self.url, file_id=self.file_id, duration=self.duration,
             performer=self.performer, source=self.source, requester=requester,
             requester_id=requester_id, tg_chat_id=self.tg_chat_id, tg_message_id=self.tg_message_id,
+            video=self.video,
         ))
 
 
@@ -553,10 +556,28 @@ async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
     return results
 
 
-def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", **extra) -> tuple[dict, str]:
+def video_height() -> int:
+    """أعلى دقة للبث (MUSIC_VIDEO_HEIGHT، الافتراضي 720). أقل = أخف على السيرفر."""
+    height = _env_int("MUSIC_VIDEO_HEIGHT", 720)
+    return min((1080, 720, 480, 360), key=lambda h: abs(h - height))
+
+
+def video_format(height: int | None = None) -> str:
+    h = height or video_height()
+    return (f"bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/best[height<={h}][ext=mp4]/"
+            f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best")
+
+
+def video_quality():
+    return {1080: VideoQuality.FHD_1080p, 720: VideoQuality.HD_720p,
+            480: VideoQuality.SD_480p, 360: VideoQuality.SD_360p}[video_height()]
+
+
+def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", tag: str = "",
+                   max_seconds: int = 0, **extra) -> tuple[dict, str]:
     opts = _ydl_opts(
         format=fmt,
-        outtmpl=str(DOWNLOADS_DIR / "%(extractor_key)s_%(id)s.%(ext)s"),
+        outtmpl=str(DOWNLOADS_DIR / f"%(extractor_key)s_%(id)s{tag}.%(ext)s"),  # tag: ملف الفيديو غير ملف الصوت
         default_search="ytsearch",
         **extra,
     )
@@ -573,6 +594,8 @@ def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", **e
             raise MusicError("البث المباشر غير مدعوم.")
         duration = int(info.get("duration") or 0)
         limit = CFG["max_duration"]
+        if max_seconds and (not limit or max_seconds < limit):
+            limit = max_seconds                    # «فيد»: أكبر مدة 10 دقايق (قبل التحميل)
         if limit and duration > limit:
             raise MusicError(f"مدة المقطع ({fmt_time(duration)}) أطول من الحد المسموح ({fmt_time(limit)}).")
         filename = ydl.prepare_filename(info)
@@ -621,10 +644,14 @@ def _error_text(exc: Exception) -> str:
     return "تعذّر تحميل المقطع من المصدر."
 
 
-def ytdl_download(url: str, fallback_query: str = "") -> tuple[dict, str]:
-    """يحمّل الصوت. لو يوتيوب حظر السيرفر: عملاء يوتيوب ثانيين ← بعدها ساوندكلاود."""
+def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, height: int | None = None,
+                  max_seconds: int = 0, tag: str = "_v") -> tuple[dict, str]:
+    """يحمّل الصوت (أو الفيديو لـ«بث»/«فيد»). لو يوتيوب حظر السيرفر: عملاء يوتيوب ثانيين ← بعدها ساوندكلاود (للصوت بس)."""
+    kind = {"fmt": video_format(height), "tag": tag, "merge_output_format": "mp4"} if video else {}
+    if max_seconds:
+        kind["max_seconds"] = max_seconds
     try:
-        return _download_once(url)
+        return _download_once(url, **kind)
     except MusicError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -634,12 +661,14 @@ def ytdl_download(url: str, fallback_query: str = "") -> tuple[dict, str]:
     if _is_youtube(url) and _is_blocked(first_error):
         for clients in YT_ALT_CLIENTS:
             try:
-                return _download_once(url, extractor_args={"youtube": {"player_client": clients}})
+                return _download_once(url, extractor_args={"youtube": {"player_client": clients}}, **kind)
             except MusicError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 log.debug("YouTube clients %s failed: %s", clients, str(exc)[:200])
         query = fallback_query or ("" if URL_RE.match(url) else url)
+        if video:
+            raise MusicError("يوتيوب حاظر السيرفر حالياً وما قدرت أجيب الفيديو. جرّب <code>شغل</code> للصوت بس.") from first_error
         if query:
             log.info("🔁 يوتيوب حاظر السيرفر — جاري البحث في SoundCloud عن: %s", query)
             found = soundcloud_download(query)
@@ -687,7 +716,7 @@ async def prepare(track: Track) -> str:
         raise MusicError("ما فيه مصدر للأغنية.")
 
     fallback = "" if track.title == track.url else track.title
-    info, path = await asyncio.to_thread(ytdl_download, track.url, fallback)
+    info, path = await asyncio.to_thread(ytdl_download, track.url, fallback, track.video)
     track.path = path
     if info.get("_source"):
         track.source = info["_source"]
@@ -886,7 +915,7 @@ def clear_downloads(keep: set[str] | None = None) -> None:
 def panel_text(st: ChatState) -> str:
     track = st.current
     lines = [
-        f"<b>{'⏸ متوقف مؤقتاً' if st.paused else '▶️ يتم التشغيل الآن'}</b>",
+        f"<b>{'⏸ متوقف مؤقتاً' if st.paused else ('📺 يتم البث الآن' if getattr(track, 'video', False) else '▶️ يتم التشغيل الآن')}</b>",
         "",
         f"🎵 <b>{track.html_title()}</b>",
         f"⏱ المدة: {fmt_time(track.duration)}",
@@ -1264,7 +1293,7 @@ def search_page(sid: str, page: int):
     rows.append([btn("❌ إغلاق", "x", STOP)])
     text = (
         f"🔎 نتائج البحث عن: <b>{esc(short(data['query'], 60))}</b>\n"
-        f"📄 صفحة {page + 1} من {pages} — اضغط على أي أغنية لتشغيلها"
+        f"📄 صفحة {page + 1} من {pages} — اضغط على أي نتيجة وتختار 🎵 صوت أو 🎬 فيديو"
     )
     return text, kb(rows)
 
@@ -1351,12 +1380,21 @@ async def ensure_assistant(chat_id: int) -> None:
 async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
     path = await prepare(track)
     st.ignore_end_until = time.monotonic() + 5
-    media = MediaStream(
-        path,
-        audio_parameters=AudioQuality.HIGH,
-        video_flags=MediaStream.Flags.IGNORE,
-        ffmpeg_parameters=f"-ss {int(seek)}" if seek > 0 else None,
-    )
+    if track.video:                                 # «بث»: صوت وصورة (لو الملف بدون صورة يكمل صوت بس)
+        media = MediaStream(
+            path,
+            audio_parameters=AudioQuality.HIGH,
+            video_parameters=video_quality(),
+            video_flags=MediaStream.Flags.AUTO_DETECT,
+            ffmpeg_parameters=f"-ss {int(seek)}" if seek > 0 else None,
+        )
+    else:
+        media = MediaStream(
+            path,
+            audio_parameters=AudioQuality.HIGH,
+            video_flags=MediaStream.Flags.IGNORE,
+            ffmpeg_parameters=f"-ss {int(seek)}" if seek > 0 else None,
+        )
     await CALLS.play(st.chat_id, media, GroupCallConfig(auto_start=True))
     st.ignore_end_until = time.monotonic() + 1.5
 
@@ -1634,6 +1672,73 @@ async def deliver_audio(chat_id: int, track: Track, reply_to: int | None, status
         await notify(chat_id, f"❌ فشل الإرسال: <code>{esc(str(exc)[:200])}</code>", status)
     finally:
         cleanup_track(track)
+
+
+VIDEO_FILE_MAX_SECONDS = 10 * 60               # «فيد»: أكبر مدة 10 دقايق
+VIDEO_FILE_MAX_BYTES = 50 * 1024 * 1024         # وأكبر حجم 50 ميجا (حد رفع البوتات بتلجرام)
+VIDEO_FILE_HEIGHTS = (720, 480, 360)            # لو طلع أكبر من 50 ميجا نجرب دقة أقل
+
+
+def download_video_file(url: str, fallback_query: str = "") -> tuple[dict, str]:
+    """يحمّل فيديو لـ«فيد»: ≤10 دقايق و≤50 ميجا. يبدأ 720 ولو كبر الحجم ينزل للدقة الأقل."""
+    for height in VIDEO_FILE_HEIGHTS:
+        info, path = ytdl_download(url, fallback_query, True, height=height,
+                                   max_seconds=VIDEO_FILE_MAX_SECONDS, tag=f"_f{height}")
+        if os.path.getsize(path) <= VIDEO_FILE_MAX_BYTES:
+            return info, path
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    raise MusicError("حجم الفيديو أكبر من 50 ميجا حتى بأقل دقة.")
+
+
+async def deliver_video(chat_id: int, track: Track, reply_to: int | None, status: Message | None,
+                        caption_extra: str = "", is_private: bool = False) -> None:
+    """«فيد» / اختيار فيديو من «بحث»: يرسل المقطع كفيديو (≤10 دقايق، ≤50 ميجا)."""
+    path = ""
+    try:
+        if track.duration and track.duration > VIDEO_FILE_MAX_SECONDS:
+            raise MusicError(f"مدة المقطع ({fmt_time(track.duration)}) أطول من 10 دقايق.")
+        if not track.url:
+            raise MusicError("ما فيه رابط للمقطع.")
+        if status:
+            await edit(chat_id, status.message_id, f"⬇️ جاري تحميل الفيديو: <b>{esc(short(track.title, 60))}</b>")
+        fallback = "" if track.title == track.url else track.title
+        info, path = await asyncio.to_thread(download_video_file, track.url, fallback)
+        track.url = info.get("webpage_url") or track.url
+        if not track.title or track.title == track.url:
+            track.title = info.get("title") or track.title
+        track.duration = track.duration or int(info.get("duration") or 0)
+        caption = f"🎬 <b>{track.html_title()}</b>\n⏱ المدة: {fmt_time(track.duration)}"
+        if track.requester:
+            caption += f"\n👤 بطلب: {mention(track.requester_id, track.requester)}"
+        caption += caption_extra
+        await BOT.send_video(
+            chat_id,
+            FSInputFile(path),
+            caption=caption[:1024],
+            duration=track.duration or None,
+            width=int(info.get("width") or 0) or None,
+            height=int(info.get("height") or 0) or None,
+            supports_streaming=True,
+            reply_parameters=ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
+            if reply_to else None,
+            request_timeout=300,
+        )
+        if status:
+            await delete(chat_id, status.message_id)
+    except MusicError as exc:
+        await notify(chat_id, f"❌ {esc(exc)}", status)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("فشل إرسال الفيديو")
+        await notify(chat_id, f"❌ فشل إرسال الفيديو: <code>{esc(str(exc)[:200])}</code>", status)
+    finally:
+        if path and not file_in_use(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 # ═══════════════════════════ التحكم ═══════════════════════════

@@ -14,6 +14,7 @@
   AI_MODEL=openai/gpt-oss-20b
   AI_FALLBACK_MODELS=openai/gpt-oss-120b,qwen/qwen3.8-27b
   EXTRA_AI_API_KEY, EXTRA_AI_BASE_URL, EXTRA_AI_MODEL
+  NVIDIA_API_KEY (مجاني من build.nvidia.com) ← احتياطي قوي لو ما فيه EXTRA_AI_*، ونماذجه NVIDIA_MODELS
 """
 
 from __future__ import annotations
@@ -32,6 +33,23 @@ import httpx
 logger = logging.getLogger(__name__)
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+# نماذج NVIDIA المجانية القوية (Free Endpoint). لو واحد انشال (404/410) يتبرّد ونكمل على اللي بعده.
+DEFAULT_NVIDIA_MODELS = ("moonshotai/kimi-k3.1-pro,nvidia/nemotron-3-ultra-550b-a55b,"
+                         "minimaxai/minimax-m3.1-flash,z-ai/glm-5.3-flash")
+NVIDIA_MIN_TOKENS = 1500   # نماذجه تفكر قبل الرد: حد صغير يخلص بالتفكير ويرجع رد فاضي (الحد بالدقيقة مش بالتوكن)
+
+
+def nvidia_keys(env=None) -> list[str]:
+    env = os.environ if env is None else env
+    keys = [env.get("NVIDIA_API_KEY", ""), env.get("NVIDIA_NIM_API_KEY", "")]
+    keys += [value for name, value in sorted(env.items()) if re.fullmatch(r"NVIDIA_API_KEY_?\d+", name)]
+    return _unique(key.strip() for key in keys if key and key.strip())
+
+
+def nvidia_models(env=None) -> list[str]:
+    env = os.environ if env is None else env
+    return _unique([*_split(env.get("NVIDIA_MODELS")), *_split(DEFAULT_NVIDIA_MODELS)])
 DEFAULT_MODEL = "openai/gpt-oss-20b"            # الأسرع في Groq (~1000 توكن/ثانية)
 DEFAULT_FALLBACKS = "openai/gpt-oss-120b,qwen/qwen3.8-27b"
 DEFAULT_STT_MODELS = ("whisper-large-v3-turbo", "whisper-large-v3")
@@ -128,7 +146,7 @@ class Pool:
         elif status in (401, 403) and not any(h in low for h in _MODEL_GONE_HINTS):
             self.cooldown[(provider.name, "*")] = time.monotonic() + 3600
             logger.error("🤖 مفتاح %s مرفوض (HTTP %s) — نتجاهله ساعة. تأكد منه في .env", provider.name, status)
-        elif status in (400, 403, 404) and any(h in low for h in _MODEL_GONE_HINTS):
+        elif status == 410 or (status in (400, 403, 404) and any(h in low for h in _MODEL_GONE_HINTS)):
             self._cool(provider, model, 6 * 3600, "النموذج مو متاح")
         elif status >= 500:
             self._cool(provider, model, 20, f"خطأ بالخدمة {status}")
@@ -170,6 +188,8 @@ class Pool:
         if not provider.is_groq:
             payload.pop("reasoning_format", None)
             payload.pop("response_format", None)
+        if provider.name.startswith("nvidia") and int(payload.get("max_tokens") or 0) < NVIDIA_MIN_TOKENS:
+            payload["max_tokens"] = NVIDIA_MIN_TOKENS
         return payload
 
     async def chat(self, *, model: str | None = None, timeout: float = 25.0,
@@ -201,6 +221,10 @@ class Pool:
                     last = f"{provider.name}/{name}: bad json"
                     continue
                 content = _THINK_RE.sub("", content).strip()
+                if not content and provider.name.startswith("nvidia"):   # خلص بالتفكير بدون رد ← اللي بعده
+                    self._cool(provider, name, 60, "رد فاضي")
+                    last = f"{provider.name}/{name}: empty"
+                    continue
                 return SimpleNamespace(
                     model=name, provider=provider.name,
                     choices=[SimpleNamespace(message=SimpleNamespace(content=content, role="assistant"))],
@@ -256,9 +280,12 @@ def build_pool(env=None) -> Pool:
         extra = Provider("extra", extra_url, extra_key, is_groq=False)
     elif extra_key:
         logger.warning("🤖 EXTRA_AI_API_KEY موجود بس ناقص EXTRA_AI_BASE_URL — المزوّد الاحتياطي متوقف")
+    extra_models = _split(env.get("EXTRA_AI_MODEL")) if extra else []
+    if extra is None and nvidia_keys(env):     # مفتاح NVIDIA المجاني = احتياطي قوي لزينا
+        extra, extra_models = Provider("nvidia#1", NVIDIA_BASE_URL, nvidia_keys(env)[0], is_groq=False), nvidia_models(env)
     stt = _split(env.get("CALL_STT_MODEL")) or list(DEFAULT_STT_MODELS)
     return Pool(providers=providers, models=models, extra=extra,
-                extra_models=_split(env.get("EXTRA_AI_MODEL")) if extra else [],
+                extra_models=extra_models,
                 stt_models=_unique([*stt, *DEFAULT_STT_MODELS]))
 
 
