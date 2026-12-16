@@ -36,6 +36,10 @@ DEFAULT_STYLE = "casual, playful and confident, natural colloquial Yemeni Arabic
 # «نايا صوت / صوت+»: بنت تحكي بهدوء وبالهداوة، بدون عجلة (SOCIAL_SAY_STYLE / SOCIAL_SAY_TEMPO تغيّره)
 CALM_STYLE = ("a young girl speaking softly, calmly and gently, slow relaxed pace with soft natural pauses, "
               "warm and sweet feminine tone, never rushed, natural colloquial Yemeni Arabic")
+# النطق حسب المعنى: العربي بدون تشكيل يتلخبط («قلب اسود» تنقرا «أُسُود» جمع أسد بدل «أَسْوَد» اللون)
+PRONOUNCE_HINT = ("Pronounce every Arabic word according to its meaning in the sentence context, not the first "
+                  "reading that comes to mind; follow any diacritics given (e.g. «قلب اسود» = qalb aswad, "
+                  "the colour black — not usood, lions).")
 DEFAULT_SAY_TEMPO = 0.9                    # أبطأ 10% (نفس طبقة الصوت — ffmpeg atempo)
 GROQ_URL = "https://api.groq.com/openai/v1/audio/speech"
 GROQ_MODEL = "canopylabs/orpheus-arabic-saudi"
@@ -314,6 +318,7 @@ async def _gemini(client: httpx.AsyncClient, text: str, env) -> bytes | None:
     style = DEFAULT_STYLE if style is None else style.strip()
     if _CALM.get():
         style = (env.get("SOCIAL_SAY_STYLE") or CALM_STYLE).strip()
+    style = f"{style}. {PRONOUNCE_HINT}" if style else PRONOUNCE_HINT
     now = time.monotonic()
     for index, key in _allowed_keys(_numbered(env, "GEMINI_API_KEY"), env):
         for model in voice_models(env):
@@ -447,7 +452,10 @@ async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool =
         finally:
             _PURPOSE.reset(token)
     if fast or patient:
-        return await _shared_call_speech(text, env, timeout, patient)
+        started = time.monotonic()
+        audio = await _shared_call_speech(text, env, timeout, patient)
+        log.info("🎙 صوت المكالمة جاهز بعد %.1f ثانية (%s)", time.monotonic() - started, LAST_OK["provider"])
+        return audio
     if calm:                                       # «نايا صوت»: هادي وبالهداوة
         token = _CALM.set(True)
         try:
@@ -486,7 +494,7 @@ async def _shared_call_speech(text: str, env, timeout: float, patient: bool) -> 
     key = (spoken, _CALM.get())
     task = _INFLIGHT.get(key)
     if task is None or task.done():
-        task = asyncio.create_task(_call_request(spoken, env))
+        task = asyncio.create_task(_call_request(spoken, env, patient))
         _INFLIGHT[key] = task
 
         def _forget(done: asyncio.Task, key=key) -> None:
@@ -502,15 +510,20 @@ async def _shared_call_speech(text: str, env, timeout: float, patient: bool) -> 
         raise TTSUnavailable("الصوت تأخر") from None
 
 
-async def _call_request(text: str, env) -> bytes:
+CALL_SLOT_TIMEOUT = 9.0                    # مفتاح ما رد خلال كذا ← «بطيء» دقيقتين وننتقل للمفتاح اللي بعده (نفس الصوت)
+
+
+async def _call_request(text: str, env, patient: bool = False) -> bytes:
     if not text:
         raise TTSUnavailable("نص فاضي")
     if budget_left() <= 0:
         raise TTSUnavailable("خلص حد الصوت اليومي")
     providers = {"gemini": _gemini, "groq": _groq}
-    token = _PATIENT.set(True)                     # ما نتخطى مزود «بطيء» — ما فيه طلب ينلغي الحين
+    # R48: كل مفتاح له 9 ثواني بس (قبل كانت 25 = تأخير 30 ثانية لو مفتاح علّق)، والمفتاح البطيء يتخطى
+    # دقيقتين. المحاولة الثانية بس تجرب حتى البطيء.
+    token = _PATIENT.set(patient)
     try:
-        audio = await _race(_shared_client(PATIENT_TIMEOUT), [providers[name] for name in call_order(env)], text, env)
+        audio = await _race(_shared_client(CALL_SLOT_TIMEOUT), [providers[name] for name in call_order(env)], text, env)
     finally:
         _PATIENT.reset(token)
     if audio:

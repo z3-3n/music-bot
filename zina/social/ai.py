@@ -346,7 +346,14 @@ async def _hedged(current: SocialPool, hedge_after: float, **kwargs):
         return await primary
     done, _ = await asyncio.wait({primary}, timeout=hedge_after)
     if done:
-        return primary.result()
+        failed = primary.exception() is not None
+        if not failed and (primary.result().choices[0].message.content or "").strip():
+            return primary.result()
+        if not failed and not current.nvidia_leads_calls():
+            return primary.result()                 # (الترتيب القديم: الأساسي جرّب الكل — نرجّع مثل قبل)
+        # R48: الأساسي (NVIDIA) فشل بسرعة (حد/نموذج انشال) أو رد فاضي ← الاحتياطي على طول بدل ما تسكت
+        _USAGE["count"] += 1
+        return await _backup_chat(current, **kwargs)
     _USAGE["count"] += 1
     backup = asyncio.create_task(_backup_chat(current, **kwargs))
     running = {primary, backup}
