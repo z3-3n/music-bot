@@ -2,7 +2,7 @@
 
 قروب تشك فيه (مثلاً صاحب بوت ثاني ضاف زينا بقروب «موضوعات» عشان ينسخ ميزاتها): زينا ترسل لخاصك
 كل أمر ينكتب لها هناك، وكل رد على رسائلها، وكل زر ينضغط — مع اسم الشخص (رابط) والموضوع (التوبك).
-الكلام العادي بين الأعضاء ما يوصلك — بس اللي ينطلب من البوت.
+وسوالف الأعضاء: بس لو تدل إنهم يحكون عن زينا/ميزاتها/نسخها (about_zeena) — غيرها ما يوصلك.
 
 الأوامر (بالخاص أو أي مكان):
   مراقبة قروب + آيدي/يوزر/رابط        ← تبدأ المراقبة
@@ -96,6 +96,7 @@ async def _chat_info(bot, chat) -> str:
     if getattr(chat, "username", None):
         lines.append(f"اليوزر: @{html.escape(chat.username)}")
     lines.append("الموضوعات: " + ("✅ مفعّلة" if getattr(chat, "is_forum", False) else "❌ مو مفعّلة"))
+    lines.append("الرابط: " + (html.escape(await group_link(bot, chat)) or NO_LINK))
     try:
         lines.append(f"الأعضاء: {await bot.get_chat_member_count(chat.id)}")
     except TelegramAPIError:
@@ -112,6 +113,24 @@ async def _chat_info(bot, chat) -> str:
     except TelegramAPIError:
         pass
     return "\n".join(lines)
+
+
+NO_LINK = ("ما قدرت أجيبه 🔒 — تلجرام ما يعطي رابط القروب الخاص إلا لو زينا مشرفة بصلاحية «إضافة أعضاء». "
+           "أول ما يرفعونها مشرفة يوصلك الرابط بخاصك على طول.")
+
+
+async def group_link(bot, chat) -> str:
+    """الرابط العام، أو رابط الدعوة لو موجود، أو نسوي رابط (يحتاج زينا مشرفة بصلاحية الدعوة)."""
+    if getattr(chat, "username", None):
+        return f"https://t.me/{chat.username}"
+    if isinstance(getattr(chat, "invite_link", None), str):
+        return chat.invite_link
+    try:
+        from zina.owner_notify import chat_link
+
+        return await chat_link(bot, chat) or ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _person(user) -> str:
@@ -149,7 +168,8 @@ async def watch_command(message: Message):
                   "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title", (target, title, message.from_user.id))
     (await watched())[target] = title
     await message.reply("✅ تم تفعيل مراقبة القروب 👁\n" + info +
-                        "\n\nبيوصلك بالخاص: كل أمر ينكتب لزينا، كل رد على رسائلها، وكل زر ينضغط — مع اسم الشخص والموضوع.\n"
+                        "\n\nبيوصلك بالخاص: كل أمر ينكتب لزينا، كل رد على رسائلها، كل زر ينضغط، وأي كلام بين الأعضاء يحكون فيه "
+                        "عن زينا أو ميزاتها أو نسخها — مع اسم الشخص والموضوع.\n"
                         "توقفها بـ: <code>الغاء مراقبة قروب " + str(target) + "</code>")
 
 
@@ -241,6 +261,35 @@ def _wanted(message: Message, bot_id: int) -> bool:
     return _looks_like_command(text)
 
 
+# ═══════════════════════════ كلام الأعضاء عن زينا ═══════════════════════════
+def _norm(text: str) -> str:
+    text = re.sub("[\u064B-\u0652\u0640]", "", (text or "").lower())          # تشكيل وتطويل
+    return text.translate(str.maketrans("أإآىةؤئ", "اااهءءء"))
+
+
+_ZEENA = re.compile(r"(?<![\w])(?:زينا|زيـنا|ziena|zeena|zina|z3_3n\w*|زينابوت)(?![\w])")
+_BOT = re.compile(r"(?<![\w])(?:ال)?(?:بوت|بوتات|بوتك|بوتي|بوتها|بوته|بوتكم|bot)(?![\w])")
+_FEATURE = re.compile(r"(?:ميز|خاصي|خواص|امر|اوامر|كود|سورس|source|ملفات|ملف|برمج|نسخ|انسخ|اسرق|سرق|ناخذ|اخذ|"
+                      r"نفس|مثل|يشبه|زي |تقليد|نقلد|اقلد|فكره|فكرت|طريقه|تصميم|ازرار|زر |لوحه|مطور|صاحب|github|جيت|"
+                      r"احسن|افضل|اقوى)")
+_STEAL = re.compile(r"(?:سورس|source|كود البوت|ملفات البوت|اسرق|نسرق|سرقت|سرقه|انسخ ميز|ننسخ|نسخت|"
+                    r"نفس ميزات|نفس الميزات|نفس الخاصي|نقلد|تقليد البوت|github|جيت هب)")
+
+
+def about_zeena(text: str) -> str | None:
+    """كلام بين الأعضاء يدل إنهم يحكون عن زينا أو ميزاتها أو نسخها — يرجع السبب، أو None."""
+    clean = _norm(text)
+    if not clean.strip():
+        return None
+    if _ZEENA.search(clean):
+        return "ذكروا زينا"
+    if _STEAL.search(clean):
+        return "كلام عن نسخ/سرقة"
+    if _BOT.search(clean) and _FEATURE.search(clean):
+        return "يحكون عن بوت وميزاته"
+    return None
+
+
 def _allowed_now(chat_id: int) -> bool:
     now = time.monotonic()
     sent = [t for t in _SENT.get(chat_id, []) if now - t < 60]
@@ -284,11 +333,21 @@ async def report(bot, event) -> None:
         topic = _topic(event.message) if isinstance(getattr(event, "message", None), Message) else ""
     else:
         me = await bot.me()
-        if user.id == me.id or not _wanted(event, me.id):
+        if user.id == me.id:
             return
         body = (event.text or event.caption or "").strip()
-        what = (f"💬 <code>{html.escape(body[:400])}</code>" if body
-                else f"📎 رد على زينا ({html.escape(str(getattr(event, 'content_type', 'ملف')))})")
+        if _wanted(event, me.id):
+            what = (f"💬 <code>{html.escape(body[:400])}</code>" if body
+                    else f"📎 رد على زينا ({html.escape(str(getattr(event, 'content_type', 'ملف')))})")
+        elif reason := about_zeena(body):                     # سوالف الأعضاء: بس لو تدل إنهم يحكون عن زينا
+            what = f"🚨 <b>كلام عن زينا</b> ({reason}):\n<code>{html.escape(body[:600])}</code>"
+            quoted = getattr(event, "reply_to_message", None)
+            quoted_text = (getattr(quoted, "text", None) or getattr(quoted, "caption", None) or "").strip()
+            if quoted_text and not getattr(quoted, "forum_topic_created", None):
+                what += (f"\n↩️ رد على {_person(getattr(quoted, 'from_user', None))}:\n"
+                         f"<code>{html.escape(quoted_text[:300])}</code>")
+        else:
+            return
         topic = _topic(event)
     if not _allowed_now(chat.id):
         return

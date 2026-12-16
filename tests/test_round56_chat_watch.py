@@ -87,6 +87,30 @@ class ChatWatchTests(DispatcherHarness):
         await self.say(TARGET, "الاوامر")
         self.assertEqual(self.dms(), [])
 
+    async def test_members_talking_about_zeena_reported(self):
+        await self.watch()
+        await self.say(TARGET, "عطني سورس البوت ذا ابي انسخ ميزاته")
+        dm = self.dms()
+        self.assertEqual(len(dm), 1)
+        self.assertIn("🚨", dm[0])
+        self.assertIn("سورس البوت", dm[0])
+        await self.say(TARGET, "شفتو زينا؟", reply=True)
+        self.assertIn("ذكروا زينا", self.dms()[-1])
+        self.assertIn("↩️ رد على", self.dms()[-1])                            # الرسالة اللي رد عليها
+
+    async def test_chat_about_other_things_not_reported(self):
+        await self.watch()
+        for text in ("هلا والله", "الجو زين اليوم", "وش أخبارك"):
+            await self.say(TARGET, text)
+        self.assertEqual(self.dms(), [])
+
+    def test_detection_words(self):
+        for text in ("وش رايكم بالبوت الجديد يشبه بوتي", "خلونا ننسخ الاوامر حقته", "@z3_3nbot حلو",
+                     "البوت حقه فيه خاصية حلوة", "بوتي احسن من ذا"):
+            self.assertIsNotNone(chat_watch.about_zeena(text), text)
+        for text in ("زين والله", "شغل اغنية", "تعال نلعب"):
+            self.assertIsNone(chat_watch.about_zeena(text), text)
+
     async def test_flood_is_capped(self):
         await self.watch()
         with patch.object(chat_watch, "PER_MINUTE", 2):
