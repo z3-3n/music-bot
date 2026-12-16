@@ -378,7 +378,8 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(voice_call, "idle_seconds"))
 
     async def test_leaves_when_everyone_muted_or_empty(self):
-        with patch.object(voice_call, "PEOPLE_EVERY", 0.0), patch.object(voice_call, "EMPTY_GRACE", 0.05):
+        with patch.object(voice_call, "PEOPLE_EVERY", 0.0), patch.object(voice_call, "EMPTY_GRACE", 0.05), \
+                patch.object(voice_call, "MUTED_GRACE", 0.05):
             await voice_call.join(CHAT)
             self.people = [(MEMBER, True, 5), (OTHER, True, 6), (NAYA, False, 9), (ASSISTANT, False, 11)]
             self.assertTrue(await self._until(lambda: CHAT not in voice_call.SESSIONS))
