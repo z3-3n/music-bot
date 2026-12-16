@@ -1508,6 +1508,10 @@ async def edited_message_protection(m: Message):
     """Reapply enabled link and content locks when a group message is edited."""
     if not m.from_user or getattr(m.from_user, "is_bot", False) or m.chat.type == "private":
         return
+    from zina.command_locks import is_channel_or_anonymous_admin
+
+    if is_channel_or_anonymous_admin(m):                 # R58: تعديل منشور القناة المربوطة/المشرف المخفي مو مخالفة
+        return
     if not await protection_is_enabled(m.chat.id):
         return
     cfg = await one("SELECT anti_links FROM groups_cfg WHERE chat_id=?", (m.chat.id,))

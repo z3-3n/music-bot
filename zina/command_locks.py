@@ -514,6 +514,21 @@ class CommandTextMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
+TELEGRAM_SERVICE_IDS = {777000, 1087968824}   # منشورات القناة المربوطة، المشرف المخفي (اللي يكتب «باسم قناته» يبقى يتحاسب)
+
+
+def is_channel_or_anonymous_admin(message) -> bool:
+    """منشور القناة المربوطة (يجي من «Telegram» 777000) أو مشرف مخفي (باسم القروب نفسه) — مو عضو يخالف.
+    R58: قبل كانت الحماية تحذف منشورات القناة بقروب التعليقات لما تنعدل وتطلع «مخالفة» من Telegram (777000)."""
+    if getattr(message, "is_automatic_forward", None):
+        return True
+    user = getattr(message, "from_user", None)
+    if user is not None and user.id in TELEGRAM_SERVICE_IDS:
+        return True
+    sender_chat = getattr(message, "sender_chat", None)
+    return sender_chat is not None and sender_chat.id == getattr(getattr(message, "chat", None), "id", None)
+
+
 class CommandLockMiddleware(BaseMiddleware):
     def __init__(self):
         super().__init__()
@@ -527,7 +542,7 @@ class CommandLockMiddleware(BaseMiddleware):
         ):
             return await handler(event, data)
 
-        if event.from_user and await protection_is_enabled(event.chat.id):
+        if event.from_user and not is_channel_or_anonymous_admin(event) and await protection_is_enabled(event.chat.id):
             content_types = message_content_types(event)
             if content_types:
                 rows = await _cached_rows(
