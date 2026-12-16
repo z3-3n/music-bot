@@ -40,6 +40,17 @@ DEFAULT_DAILY_LIMIT = 1500
 NO_REASONING: set[str] = set()                 # نماذج Gemini رفضت reasoning_effort (نرسل لها بدونه)
 CALL_HEDGE_AFTER = 2.0                         # بالمكالمة: Gemini ما رد خلال كذا ← نبدأ الاحتياطي معه وناخذ الأسرع
 _SKIP_GEMINI: contextvars.ContextVar[bool] = contextvars.ContextVar("naya_skip_gemini", default=False)
+_CALL_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar("naya_call_mode", default=False)
+
+
+def _is_nvidia(provider: Provider) -> bool:
+    return provider.name.startswith("nvidia")
+
+
+def call_brain_nvidia(env=None) -> bool:
+    """مخ نايا بالمكالمة: NVIDIA أول (لو مفتاحه موجود). SOCIAL_CALL_AI=gemini يرجّع Gemini أول."""
+    env = os.environ if env is None else env
+    return str(env.get("SOCIAL_CALL_AI", "nvidia")).strip().lower() != "gemini"
 
 
 def _numbered_keys(env, base: str) -> list[str]:
@@ -80,15 +91,25 @@ class SocialPool(Pool):
                 for provider, models in routes:
                     if index < len(models) and not self._cooled(provider, models[index], now):
                         out.append((provider, models[index]))
-        if _SKIP_GEMINI.get():                      # طلب الاحتياطي بسباق المكالمة: بدون Gemini
+        nvidia_first = _CALL_MODE.get() and self.nvidia_leads_calls()
+        if _SKIP_GEMINI.get():                      # طلب الاحتياطي بسباق المكالمة
+            if nvidia_first:                        # الأساسي كان NVIDIA ← الاحتياطي: Gemini ثم الباقي
+                return [x for x in out if not _is_nvidia(x[0])]
             out = [(p, m) for p, m in out if not p.name.startswith("gemini")]
             # المكالمة تبي رد سريع: نماذج NVIDIA القوية تفكر وتتأخر، فتجي آخر شي بالسباق
-            out = [x for x in out if not x[0].name.startswith("nvidia")] + \
-                [x for x in out if x[0].name.startswith("nvidia")]
+            out = [x for x in out if not _is_nvidia(x[0])] + [x for x in out if _is_nvidia(x[0])]
+        elif nvidia_first:                          # R47: مخ المكالمة NVIDIA — النماذج السريعة (flash) أول
+            nv = [x for x in out if _is_nvidia(x[0])]
+            out = [x for x in nv if "flash" in x[1]] + [x for x in nv if "flash" not in x[1]]
         return out
+
+    def nvidia_leads_calls(self) -> bool:
+        return call_brain_nvidia() and any(_is_nvidia(p) for p, _m in self.routes)
 
     def _payload(self, provider: Provider, model: str, kwargs: dict, reasoning: str | None) -> dict:
         payload = Pool._payload(provider, model, kwargs, reasoning)
+        if _is_nvidia(provider) and payload.get("messages"):   # NVIDIA ما يسمع الصوت: نرسل النص بس
+            payload["messages"] = [_text_only(m) for m in payload["messages"]]
         if provider.name.startswith("gemini") and reasoning and model not in NO_REASONING:
             # مجمّع زينا يشيل reasoning_effort لغير Groq، فكان Gemini يفكر بمستواه الافتراضي (عالي بـGemini 3)
             # وهذا يأخر الرد ثواني. «low» مدعوم بكل عائلات Gemini (2.5 = ميزانية صغيرة)، و2.5 نطفيه فيها كامل.
@@ -113,8 +134,10 @@ class SocialPool(Pool):
         super()._handle_error(provider, model, status, body, headers)
 
     def has_backup(self) -> bool:
-        """فيه Gemini وفيه مزود غيره (يقدر يسابقه بالمكالمة)؟"""
-        names = {p.name.startswith("gemini") for p, _m in self.routes}
+        """فيه مزود أساسي وفيه غيره (يقدر يسابقه بالمكالمة)؟ (الأساسي: Gemini، أو NVIDIA بمخ المكالمة)"""
+        lead = _is_nvidia if (_CALL_MODE.get() and self.nvidia_leads_calls()) else \
+            (lambda p: p.name.startswith("gemini"))
+        names = {bool(lead(p)) for p, _m in self.routes}
         return names == {True, False}
 
     def describe(self) -> str:
@@ -210,9 +233,50 @@ def status_line() -> str:
     if not current.configured:
         return "🔴 ما فيه مفاتيح ذكاء (GEMINI_API_KEY أو GROQ_API_KEY)"
     line = f"🟢 {current.describe()} · باقي اليوم {max(0, budget_left())}"
+    if current.nvidia_leads_calls():
+        line += "\nمخ المكالمة: NVIDIA ← Gemini · البصمات والكتابة: Gemini أول"
     if LAST_OK["model"]:
         line += f"\nآخر رد من: {LAST_OK['provider'].split('#')[0]} / {LAST_OK['model']}"
     return line
+
+
+# ═══════════════ «فحص الذكاء»: طلب صغير لكل مزود ويقول شغال ولا لا ═══════════════
+PROBE_LABELS = {"gemini": "Gemini", "nvidia": "NVIDIA", "openrouter": "OpenRouter", "groq": "Groq"}
+PROBE_REASONS = {401: "المفتاح غلط", 403: "المفتاح مرفوض/مو مفعّل", 404: "النموذج مو موجود",
+                 410: "النموذج انشال", 429: "خلص الحد الحين"}
+
+
+async def probe(families=("nvidia", "gemini", "groq", "openrouter"), timeout: float = 30.0) -> list[str]:
+    """لكل مزود: أول مفتاح، ونجرب لين نموذجين. سطر ✅/❌ لكل واحد (بدون ما نطبع المفاتيح)."""
+    current = pool()
+    lines = []
+    for family in families:
+        routes = [(p, m) for p, m in current.routes if p.name.split("#")[0] == family]
+        label = PROBE_LABELS.get(family, family)
+        if not routes:
+            lines.append(f"⚪ {label}: ما فيه مفتاح بالإعدادات"
+                         + (" (NVIDIA_API_KEY)" if family == "nvidia" else ""))
+            continue
+        provider, models = routes[0]
+        result = ""
+        for model in models[:2]:
+            started = time.monotonic()
+            payload = current._payload(provider, model, {"messages": [{"role": "user", "content": "قولي: تمام"}],
+                                                         "max_tokens": 20}, "low")
+            try:
+                resp = await current._post(provider, "/chat/completions", timeout, json=payload)
+            except Exception as exc:  # noqa: BLE001
+                result = f"❌ {label}: ما رد ({exc.__class__.__name__})"
+                continue
+            if resp.status_code == 200:
+                result = f"✅ {label} شغال — {model.split('/')[-1]} ({time.monotonic() - started:.1f} ثانية)"
+                break
+            reason = PROBE_REASONS.get(resp.status_code, "خطأ بالخدمة")
+            result = f"❌ {label}: {reason} (HTTP {resp.status_code})"
+            if resp.status_code in (401, 403):
+                break                               # المفتاح نفسه: ما له داعي نجرب نموذج ثاني
+        lines.append(result)
+    return lines
 
 
 # ═══════════════ صوت المكالمة مع النص ═══════════════
@@ -248,7 +312,18 @@ def with_audio(messages: list[dict], audio: bytes) -> list[dict]:
     return [*messages[:-1], {**last, "content": parts}]
 
 
+def _text_only(message: dict) -> dict:
+    content = message.get("content")
+    if not isinstance(content, list):
+        return message
+    text = "".join(part.get("text", "") for part in content
+                   if isinstance(part, dict) and part.get("type") == "text" and part.get("text") != AUDIO_HINT)
+    return {**message, "content": text}
+
+
 def _audio_result(provider: str) -> None:
+    if provider.startswith("nvidia"):              # NVIDIA ما ينرسل له صوت أصلاً — ما ينحسب فشل لـGemini
+        return
     if provider.startswith("gemini"):
         _AUDIO_STATE["fails"] = 0
         return
@@ -315,7 +390,14 @@ async def chat(messages: list[dict], *, max_tokens: int = 220, temperature: floa
         _USAGE["count"] += 1
         params = dict(messages=messages, max_tokens=max_tokens, temperature=temperature, timeout=timeout,
                       reasoning="low")
-        result = await (_hedged(current, hedge_after, **params) if hedge_after else current.chat(**params))
+        if hedge_after:                             # المكالمة: مخها NVIDIA أول (لو موجود) ويسابقه Gemini
+            token = _CALL_MODE.set(True)
+            try:
+                result = await _hedged(current, hedge_after, **params)
+            finally:
+                _CALL_MODE.reset(token)
+        else:
+            result = await current.chat(**params)
         text = (result.choices[0].message.content or "").strip()
         if text:
             LAST_OK.update(provider=str(getattr(result, "provider", "")), model=str(getattr(result, "model", "")))
