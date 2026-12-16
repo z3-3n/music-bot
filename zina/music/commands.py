@@ -31,6 +31,7 @@ PREFIXES = ("/", "!", ".")
 CONTROL_MIN_ROLE = "مدير"
 
 PLAY_WORDS = {"play", "p", "شغل", "تشغيل", "موسيقى"}
+VIDEO_WORDS = {"vplay", "بث"}                 # «بث» + اسم/رابط ← فيديو بالمكالمة
 YT_WORDS = {"yt", "يوت", "song"}
 SEARCH_WORDS = {"search", "s", "بحث"}
 QUEUE_WORDS = {"queue", "q", "القائمة", "الانتظار", "قائمة"}
@@ -49,7 +50,7 @@ CONTROL_WORDS = {
 # عشان زينا يحوّلها لأوامر داخل القروبات.
 MUSIC_BARE_COMMANDS = (
     "يوت", "بحث", "شغل", "تشغيل", "موسيقى", "مفضلاتي", "مفضلتي",
-    "تخطي", "ايقاف", "القائمة", "الانتظار", "اوامر الموسيقى", "أوامر الموسيقى", "السابق",
+    "تخطي", "ايقاف", "القائمة", "الانتظار", "اوامر الموسيقى", "أوامر الموسيقى", "السابق", "بث",
 )
 BARE_WORDS = set(MUSIC_BARE_COMMANDS)
 # أوامر زينا اللي تبدأ بـ "تشغيل/ايقاف" (تشغيل الذكاء، تشغيل الموسيقى ...) ما نلمسها
@@ -65,6 +66,7 @@ HELP_TEXT = """🎵 <b>أوامر الموسيقى</b>
 <b>▶️ التشغيل بالمكالمة الصوتية:</b>
 • <code>شغل</code> + اسم الأغنية أو رابط
 • رد على أغنية أو ملف صوتي واكتب <code>شغل</code>
+• <code>بث</code> + اسم المقطع أو رابط — يشتغل فيديو (صوت وصورة) بالمكالمة، أو رد على فيديو واكتب <code>بث</code>
 • <code>القائمة</code> — قائمة الانتظار
 • <code>تخطي</code> • <code>السابق</code> • <code>ايقاف</code> • <code>/مؤقت</code> • <code>/كمل</code> • <code>/تكرار</code> • <code>/عشوائي</code>
 • أو استخدم أزرار لوحة التشغيل
@@ -208,8 +210,9 @@ async def music_help(message: Message, music_cmd: str):
     await message.reply(HELP_TEXT, link_preview_options=E.NO_PREVIEW)
 
 
-@router.message(MusicCommand(PLAY_WORDS))
-async def music_play(message: Message, music_args: str, music_bare: bool):
+@router.message(MusicCommand(PLAY_WORDS | VIDEO_WORDS))
+async def music_play(message: Message, music_args: str, music_bare: bool, music_cmd: str = ""):
+    video = music_cmd in VIDEO_WORDS
     requester = message.from_user
     reply = message.reply_to_message
     track = None
@@ -228,6 +231,10 @@ async def music_play(message: Message, music_args: str, music_bare: bool):
     if not track and not query:
         if music_bare:
             return  # كلمة "شغل" لحالها بدون رد — نتجاهلها
+        if video:
+            await message.reply("📺 الاستخدام:\n• <code>بث اسم المقطع</code>\n• <code>بث رابط</code>\n"
+                                "• أو رد على فيديو واكتب <code>بث</code>")
+            return
         await message.reply(
             "🎵 الاستخدام:\n• <code>شغل اسم الأغنية</code>\n• <code>شغل رابط</code>\n"
             "• أو رد على أغنية/ملف صوتي واكتب <code>شغل</code>"
@@ -238,11 +245,13 @@ async def music_play(message: Message, music_args: str, music_bare: bool):
     if not is_private(message) and not E.ENABLED:
         await message.reply(assistant_missing_text())
         return
-    status = await message.reply("🔎 جاري البحث ...")
-    spawn(_play_flow(message, track, query, status))
+    if track is not None and video:
+        track.video = True
+    status = await message.reply("📺 جاري البحث عن المقطع ..." if video else "🔎 جاري البحث ...")
+    spawn(_play_flow(message, track, query, status, video=video))
 
 
-async def _play_flow(message: Message, track, query: str, status: Message) -> None:
+async def _play_flow(message: Message, track, query: str, status: Message, video: bool = False) -> None:
     requester = message.from_user
     if not track:
         url = E.find_url(query)
@@ -260,6 +269,7 @@ async def _play_flow(message: Message, track, query: str, status: Message) -> No
                 return
             r = results[0]
             track = E.Track(title=r["title"], url=r["url"], duration=r["duration"], performer=r["channel"])
+        track.video = video and not is_private(message)   # بالخاص يوصل كملف صوتي زي «شغل»
         track.requester = E.user_name(requester)
         track.requester_id = requester.id
         E.register(track)

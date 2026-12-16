@@ -228,7 +228,7 @@ class SynthesizeTests(unittest.IsolatedAsyncioTestCase):
             await tts.synthesize("هلا", env, fast=True)
             await tts.synthesize("هلا مرة ثانية", env)
         self.assertIs(clients[0], clients[1])
-        self.assertEqual(timeouts, [tts.CALL_TIMEOUT, 40.0])
+        self.assertEqual(timeouts, [tts.PATIENT_TIMEOUT, 40.0])   # R45: طلب المكالمة ما ينلغي (المهلة على الانتظار بس)
         await clients[0].aclose()
         tts._CLIENTS.clear()
 

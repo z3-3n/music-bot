@@ -50,6 +50,7 @@ try:  # مكتبات المكالمات — لو ناقصة، زينا يكمل 
         GroupCallParticipant,
         MediaStream,
         StreamEnded,
+        VideoQuality,
     )
     from yt_dlp import YoutubeDL
 
@@ -297,6 +298,7 @@ class Track:
     source: str = ""         # مصدر بديل (SoundCloud)
     tg_chat_id: int = 0      # لتحميل الملفات الكبيرة (>20MB) عن طريق المساعد
     tg_message_id: int = 0
+    video: bool = False      # «بث»: صوت وصورة بالمكالمة
     uid: str = field(default_factory=lambda: secrets.token_hex(4))
 
     @property
@@ -334,6 +336,7 @@ class Track:
             title=self.title, url=self.url, file_id=self.file_id, duration=self.duration,
             performer=self.performer, source=self.source, requester=requester,
             requester_id=requester_id, tg_chat_id=self.tg_chat_id, tg_message_id=self.tg_message_id,
+            video=self.video,
         ))
 
 
@@ -553,10 +556,27 @@ async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
     return results
 
 
-def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", **extra) -> tuple[dict, str]:
+def video_height() -> int:
+    """أعلى دقة للبث (MUSIC_VIDEO_HEIGHT، الافتراضي 720). أقل = أخف على السيرفر."""
+    height = _env_int("MUSIC_VIDEO_HEIGHT", 720)
+    return min((1080, 720, 480, 360), key=lambda h: abs(h - height))
+
+
+def video_format() -> str:
+    h = video_height()
+    return (f"bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/best[height<={h}][ext=mp4]/"
+            f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best")
+
+
+def video_quality():
+    return {1080: VideoQuality.FHD_1080p, 720: VideoQuality.HD_720p,
+            480: VideoQuality.SD_480p, 360: VideoQuality.SD_360p}[video_height()]
+
+
+def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", tag: str = "", **extra) -> tuple[dict, str]:
     opts = _ydl_opts(
         format=fmt,
-        outtmpl=str(DOWNLOADS_DIR / "%(extractor_key)s_%(id)s.%(ext)s"),
+        outtmpl=str(DOWNLOADS_DIR / f"%(extractor_key)s_%(id)s{tag}.%(ext)s"),  # tag: ملف الفيديو غير ملف الصوت
         default_search="ytsearch",
         **extra,
     )
@@ -621,10 +641,11 @@ def _error_text(exc: Exception) -> str:
     return "تعذّر تحميل المقطع من المصدر."
 
 
-def ytdl_download(url: str, fallback_query: str = "") -> tuple[dict, str]:
-    """يحمّل الصوت. لو يوتيوب حظر السيرفر: عملاء يوتيوب ثانيين ← بعدها ساوندكلاود."""
+def ytdl_download(url: str, fallback_query: str = "", video: bool = False) -> tuple[dict, str]:
+    """يحمّل الصوت (أو الفيديو لـ«بث»). لو يوتيوب حظر السيرفر: عملاء يوتيوب ثانيين ← بعدها ساوندكلاود (للصوت بس)."""
+    kind = {"fmt": video_format(), "tag": "_v", "merge_output_format": "mp4"} if video else {}
     try:
-        return _download_once(url)
+        return _download_once(url, **kind)
     except MusicError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -634,12 +655,14 @@ def ytdl_download(url: str, fallback_query: str = "") -> tuple[dict, str]:
     if _is_youtube(url) and _is_blocked(first_error):
         for clients in YT_ALT_CLIENTS:
             try:
-                return _download_once(url, extractor_args={"youtube": {"player_client": clients}})
+                return _download_once(url, extractor_args={"youtube": {"player_client": clients}}, **kind)
             except MusicError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 log.debug("YouTube clients %s failed: %s", clients, str(exc)[:200])
         query = fallback_query or ("" if URL_RE.match(url) else url)
+        if video:
+            raise MusicError("يوتيوب حاظر السيرفر حالياً وما قدرت أجيب الفيديو. جرّب <code>شغل</code> للصوت بس.") from first_error
         if query:
             log.info("🔁 يوتيوب حاظر السيرفر — جاري البحث في SoundCloud عن: %s", query)
             found = soundcloud_download(query)
@@ -687,7 +710,7 @@ async def prepare(track: Track) -> str:
         raise MusicError("ما فيه مصدر للأغنية.")
 
     fallback = "" if track.title == track.url else track.title
-    info, path = await asyncio.to_thread(ytdl_download, track.url, fallback)
+    info, path = await asyncio.to_thread(ytdl_download, track.url, fallback, track.video)
     track.path = path
     if info.get("_source"):
         track.source = info["_source"]
@@ -886,7 +909,7 @@ def clear_downloads(keep: set[str] | None = None) -> None:
 def panel_text(st: ChatState) -> str:
     track = st.current
     lines = [
-        f"<b>{'⏸ متوقف مؤقتاً' if st.paused else '▶️ يتم التشغيل الآن'}</b>",
+        f"<b>{'⏸ متوقف مؤقتاً' if st.paused else ('📺 يتم البث الآن' if getattr(track, 'video', False) else '▶️ يتم التشغيل الآن')}</b>",
         "",
         f"🎵 <b>{track.html_title()}</b>",
         f"⏱ المدة: {fmt_time(track.duration)}",
@@ -1351,12 +1374,21 @@ async def ensure_assistant(chat_id: int) -> None:
 async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
     path = await prepare(track)
     st.ignore_end_until = time.monotonic() + 5
-    media = MediaStream(
-        path,
-        audio_parameters=AudioQuality.HIGH,
-        video_flags=MediaStream.Flags.IGNORE,
-        ffmpeg_parameters=f"-ss {int(seek)}" if seek > 0 else None,
-    )
+    if track.video:                                 # «بث»: صوت وصورة (لو الملف بدون صورة يكمل صوت بس)
+        media = MediaStream(
+            path,
+            audio_parameters=AudioQuality.HIGH,
+            video_parameters=video_quality(),
+            video_flags=MediaStream.Flags.AUTO_DETECT,
+            ffmpeg_parameters=f"-ss {int(seek)}" if seek > 0 else None,
+        )
+    else:
+        media = MediaStream(
+            path,
+            audio_parameters=AudioQuality.HIGH,
+            video_flags=MediaStream.Flags.IGNORE,
+            ffmpeg_parameters=f"-ss {int(seek)}" if seek > 0 else None,
+        )
     await CALLS.play(st.chat_id, media, GroupCallConfig(auto_start=True))
     st.ignore_end_until = time.monotonic() + 1.5
 

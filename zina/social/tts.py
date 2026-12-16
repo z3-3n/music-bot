@@ -89,6 +89,18 @@ def gemini_models(env=None) -> list[str]:
     return _unique([*_split(env.get("SOCIAL_GEMINI_TTS_MODELS")), *_split(DEFAULT_GEMINI_MODELS)])
 
 
+def voice_models(env=None) -> list[str]:
+    """النماذج اللي يتكلم فيها الصوت. صوت واحد (الافتراضي): نموذج واحد بس — نموذج ثاني بنفس «Leda»
+    يطلع نبرة مختلفة شوي. ننتقل للي بعده بس لو الأول مو موجود أصلاً (400/404)، مش لو خلص رصيده."""
+    env = os.environ if env is None else env
+    models = gemini_models(env)
+    if not one_voice(env) or str(env.get("SOCIAL_TTS_ONE_MODEL", "1")).strip().lower() in {"0", "false", "no", "off"}:
+        return models
+    now = time.monotonic()
+    usable = [model for model in models if not _cooled(f"gemini-model/{model}", now)]
+    return (usable or models)[:1]
+
+
 def configured(env=None) -> bool:
     env = os.environ if env is None else env
     names = order(env)
@@ -120,6 +132,41 @@ def budget_left() -> int:
 _SLOW: dict[str, float] = {}               # مزود تأخر (timeout) — يتخطاه الرد السريع بس، والمحاولة الثانية تجربه
 _PATIENT: contextvars.ContextVar[bool] = contextvars.ContextVar("tts_patient", default=False)
 _CALM: contextvars.ContextVar[bool] = contextvars.ContextVar("tts_calm", default=False)
+_PURPOSE: contextvars.ContextVar[str] = contextvars.ContextVar("tts_purpose", default="note")
+_INFLIGHT: dict[tuple, asyncio.Task] = {}   # نفس الكلام قيد التجهيز ← ننتظره بدل طلب ثاني (الطلب الملغي ينحسب من الرصيد)
+
+
+def _key_numbers(env, name: str, count: int) -> list[int]:
+    picked = []
+    for part in _split(env.get(name) or ""):
+        if part.strip().isdigit() and 1 <= int(part) <= count and int(part) - 1 not in picked:
+            picked.append(int(part) - 1)
+    return picked
+
+
+def key_pools(count: int, env=None) -> dict[str, list[int]]:
+    """مفاتيح صوت المكالمة غير مفاتيح «نايا صوت»/البصمات — عشان المكالمة ما تخلّص رصيد «نايا صوت».
+    الافتراضي (بدون إعداد): لو فيه مفتاحين أو أكثر ← آخر مفتاح لـ«نايا صوت»، والباقي للمكالمة. مفتاح واحد ← مشترك.
+    اختياري: SOCIAL_CALL_TTS_KEYS=1,2 و SOCIAL_SAY_TTS_KEYS=3 (أرقام المفاتيح بالترتيب)."""
+    env = os.environ if env is None else env
+    every = list(range(count))
+    call = _key_numbers(env, "SOCIAL_CALL_TTS_KEYS", count)
+    note = _key_numbers(env, "SOCIAL_SAY_TTS_KEYS", count)
+    if not call and not note:
+        if count >= 2:
+            note, call = [count - 1], every[:-1]
+        else:
+            call = note = every
+    elif not call:
+        call = [i for i in every if i not in note] or note
+    elif not note:
+        note = [i for i in every if i not in call] or call
+    return {"call": call, "note": note}
+
+
+def _allowed_keys(keys: list[str], env) -> list[tuple[int, str]]:
+    allowed = set(key_pools(len(keys), env)[_PURPOSE.get()])
+    return [(index, key) for index, key in enumerate(keys) if index in allowed]
 
 
 def say_tempo(env=None) -> float:
@@ -268,8 +315,8 @@ async def _gemini(client: httpx.AsyncClient, text: str, env) -> bytes | None:
     if _CALM.get():
         style = (env.get("SOCIAL_SAY_STYLE") or CALM_STYLE).strip()
     now = time.monotonic()
-    for index, key in enumerate(_numbered(env, "GEMINI_API_KEY")):
-        for model in gemini_models(env):
+    for index, key in _allowed_keys(_numbered(env, "GEMINI_API_KEY"), env):
+        for model in voice_models(env):
             slot = f"gemini#{index + 1}/{model}"
             if _cooled(slot, now):
                 continue
@@ -295,13 +342,26 @@ async def _gemini(client: httpx.AsyncClient, text: str, env) -> bytes | None:
             log.info("🎙 Gemini TTS (%s): HTTP %s", slot, resp.status_code)
             if resp.status_code in (400, 404):          # النموذج/الصوت غلط عند هذا المفتاح: نبرّده طويل
                 _cool(slot, 6 * 3600)
+                if resp.status_code == 404:             # النموذج نفسه مو موجود ← الصوت الواحد ينتقل للي بعده
+                    _cool(f"gemini-model/{model}", 6 * 3600)
             elif resp.status_code in (401, 403):        # المفتاح نفسه فيه مشكلة
                 for other in gemini_models(env):
                     _cool(f"gemini#{index + 1}/{other}", 3600)
                 break
             else:                                       # 429 / 5xx
-                _cool(slot)
+                _cool(slot, _quota_cooldown(resp))
     return None
+
+
+def _quota_cooldown(resp) -> float:
+    """خلص رصيد اليوم (PerDay) ← نبرّده 3 ساعات بدل 10 دقايق: كل محاولة على مفتاح خلصان = طلب ضايع."""
+    if getattr(resp, "status_code", 0) != 429:
+        return COOLDOWN_SECONDS
+    try:
+        body = resp.text or ""
+    except Exception:  # noqa: BLE001
+        body = ""
+    return 3 * 3600.0 if "perday" in body.lower().replace("_", "") else COOLDOWN_SECONDS
 
 
 async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
@@ -310,7 +370,7 @@ async def _groq(client: httpx.AsyncClient, text: str, env) -> bytes | None:
     if not parts:
         return None
     now = time.monotonic()
-    for index, key in enumerate(groq_keys(env)):
+    for index, key in _allowed_keys(list(groq_keys(env)), env):
         slot = f"groq#{index + 1}"
         if _cooled(slot, now):
             continue
@@ -379,6 +439,15 @@ async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool =
     fast=True (المكالمة): مهلة قصيرة لكل مزود وترتيب المكالمة.
     patient=True (محاولة ثانية بالمكالمة): ترتيب المكالمة واحد ورا الثاني، وتجرب حتى اللي تأخر قبل شوي."""
     env = os.environ if env is None else env
+    purpose = "call" if (fast or patient) else "note"
+    if _PURPOSE.get() != purpose:
+        token = _PURPOSE.set(purpose)
+        try:
+            return await synthesize(text, env, timeout=timeout, fast=fast, patient=patient, calm=calm)
+        finally:
+            _PURPOSE.reset(token)
+    if fast or patient:
+        return await _shared_call_speech(text, env, timeout, patient)
     if calm:                                       # «نايا صوت»: هادي وبالهداوة
         token = _CALM.set(True)
         try:
@@ -408,6 +477,47 @@ async def synthesize(text: str, env=None, *, timeout: float = 40.0, fast: bool =
             return audio
         raise TTSUnavailable("كل مزودين الصوت مو متاحين الحين")
     return await _synthesize(text, env, timeout, order(env))
+
+
+async def _shared_call_speech(text: str, env, timeout: float, patient: bool) -> bytes:
+    """المكالمة: الطلب ما ينلغي لو تأخر (تلجرام/جوجل يحسبونه حتى لو لغيناه). نوقف الانتظار بس،
+    والمحاولة الثانية («patient») تنتظر نفس الطلب بدل ما ترسل طلب جديد = نص الاستهلاك تقريباً."""
+    spoken = speakable(text)
+    key = (spoken, _CALM.get())
+    task = _INFLIGHT.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(_call_request(spoken, env))
+        _INFLIGHT[key] = task
+
+        def _forget(done: asyncio.Task, key=key) -> None:
+            if _INFLIGHT.get(key) is done:
+                _INFLIGHT.pop(key, None)
+            if not done.cancelled():
+                done.exception()                    # ما يطلع «exception was never retrieved»
+        task.add_done_callback(_forget)
+    wait = max(timeout, PATIENT_TIMEOUT) if patient else min(timeout, CALL_TIMEOUT)
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), wait)
+    except asyncio.TimeoutError:
+        raise TTSUnavailable("الصوت تأخر") from None
+
+
+async def _call_request(text: str, env) -> bytes:
+    if not text:
+        raise TTSUnavailable("نص فاضي")
+    if budget_left() <= 0:
+        raise TTSUnavailable("خلص حد الصوت اليومي")
+    providers = {"gemini": _gemini, "groq": _groq}
+    token = _PATIENT.set(True)                     # ما نتخطى مزود «بطيء» — ما فيه طلب ينلغي الحين
+    try:
+        audio = await _race(_shared_client(PATIENT_TIMEOUT), [providers[name] for name in call_order(env)], text, env)
+    finally:
+        _PATIENT.reset(token)
+    if audio:
+        used_today()
+        _USAGE["count"] += 1
+        return audio
+    raise TTSUnavailable("كل مزودين الصوت مو متاحين الحين")
 
 
 async def _synthesize(text: str, env, timeout: float, names: list[str]) -> bytes:
@@ -484,5 +594,10 @@ def status_line() -> str:
         return "ما فيه مفاتيح صوت"
     labels = {"gemini": "Gemini", "groq": "Groq"}
     line = " ← ".join(labels[name] for name in order())
+    count = len(_numbered(os.environ, "GEMINI_API_KEY")) if order()[:1] == ["gemini"] else len(list(groq_keys(os.environ)))
+    if count:
+        pools = key_pools(count)
+        nums = lambda items: "،".join(str(i + 1) for i in items)  # noqa: E731
+        line += f" | مفاتيح المكالمة: {nums(pools['call'])} · نايا صوت: {nums(pools['note'])}"
     extra = f" | آخر شغّال: {LAST_OK['provider']}" if LAST_OK["provider"] else ""
     return f"{line} | اليوم {used_today()}/{daily_limit()}{extra}"
