@@ -26,6 +26,9 @@ class DispatcherHarness(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.mkdtemp()
         path = os.path.join(self.tmp, "z.sqlite3")
         self.patches = [
+            # R55: بالاختبارات زينا مشرفة بالقروب (الفحص نفسه له اختباراته في test_round55_admin_only)
+            patch.dict(os.environ, {"ZEENA_REQUIRE_ADMIN": "0"}),
+        ] + [
             patch.object(module, "DB_PATH", path)
             for name, module in list(sys.modules.items())
             if (name == "zina" or name.startswith("zina.")) and hasattr(module, "DB_PATH")

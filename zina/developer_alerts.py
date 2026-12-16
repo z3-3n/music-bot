@@ -243,8 +243,8 @@ async def notify_group_event(bot, chat, actor, target, action: str, details: str
     )
     if details:
         report += "\nالتفاصيل: " + html.escape(details[:500])
+    # R54: لسجل القروب نفسه بس — قبل كانت توصل كمان لقروب المطورين من كل القروبات (إزعاج)
     await _group_alert(bot, chat.id, report)
-    await _send_dev_channel(bot, "🧾 <b>تقرير إجراء إداري</b>\n" + report)
 
 
 async def _group_alert(bot, chat_id: int, text: str):
@@ -586,8 +586,7 @@ async def group_settings_audit(message: Message):
         f"المجموعة: <a href=\"{_chat_link(message.chat)}\">{html.escape(message.chat.title or 'المجموعة')}</a>\n"
         f"الآيدي: <code>{message.chat.id}</code>"
     )
-    await _group_alert(message.bot, message.chat.id, text)
-    await _send_dev_channel(message.bot, "⚙️ <b>تعديل إعدادات مجموعة</b>\n" + text)
+    await _group_alert(message.bot, message.chat.id, text)          # R54: سجل القروب بس، مش قروب المطورين
 
 
 class OwnerMentionFilter(BaseFilter):

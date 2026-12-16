@@ -36,6 +36,7 @@ class ModerationFlowTests(unittest.IsolatedAsyncioTestCase):
         import zina.handlers as handlers
 
         self.patches.append(patch.object(handlers, "OWNER_IDS", {OWNER_ID}))
+        self.patches.append(patch.dict(os.environ, {"ZEENA_REQUIRE_ADMIN": "0"}))   # R55: زينا مشرفة بالاختبار
         for p in self.patches:
             p.start()
         roles._MEMBER_STATUS_CACHE.clear()
