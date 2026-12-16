@@ -33,8 +33,8 @@ class CallVoiceSpeedTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         _reset()
 
-    async def test_hung_key_is_dropped_and_next_key_answers(self):
-        """مفتاح علّق ← مهلته 9 ثواني (مش 25) ويصير «بطيء» وننتقل لمفتاح ثاني بنفس الصوت."""
+    async def test_failed_key_moves_to_next_key(self):
+        """مفتاح فشل (مهلة) ← ننتقل لمفتاح ثاني بنفس الصوت على طول."""
         calls, timeouts = [], []
 
         class Client:
@@ -52,13 +52,10 @@ class CallVoiceSpeedTests(unittest.IsolatedAsyncioTestCase):
             wav = await tts.synthesize("هلا", ENV2, fast=True)
             self.assertGreater(tts.wav_seconds(wav), 0.2)
             self.assertEqual(calls, ["k1", "k2"])
-            self.assertEqual(timeouts, [tts.CALL_SLOT_TIMEOUT])
-            self.assertLessEqual(tts.CALL_SLOT_TIMEOUT, 5)
-            calls.clear()
-            await tts.synthesize("هلا ثاني", ENV2, fast=True)   # المرة الجاية: البطيء يتخطى على طول
-            self.assertEqual(calls, ["k2"])
+            self.assertEqual(timeouts, [tts.CALL_REQUEST_TIMEOUT])
 
-    async def test_pronounce_hint_in_every_voice_request(self):
+    async def test_voice_style_back_to_normal(self):
+        """R52: تلميح النطق انشال من أسلوب الصوت (خلّى صوتها ثقيل) — الأسلوب العادي بس."""
         bodies = []
 
         class Client:
@@ -70,15 +67,15 @@ class CallVoiceSpeedTests(unittest.IsolatedAsyncioTestCase):
             await tts.synthesize("قلب اسود", ENV2, fast=True)
             await tts.synthesize("قلب اسود", ENV2, calm=True)
         for body in bodies:
-            self.assertIn("aswad", str(body))
-            self.assertIn("context", str(body))
+            self.assertNotIn("aswad", str(body))
+        self.assertIn(tts.DEFAULT_STYLE, str(bodies[0]))
         self.assertIn("softly", str(bodies[1]))                     # «نايا صوت» تبقى هادية
 
 
 class PronounceHintTests(unittest.TestCase):
     def test_voice_hints_ask_for_tashkeel(self):
         for hint in (voice.VOICE_HINT, voice.HELP_VOICE_HINT):
-            self.assertIn("التشكيل", hint)
+            self.assertIn("لا تشكّلي", hint)                       # R52: كلمة وحدة بس، مش كل الكلام
             self.assertIn("أَسْوَد", hint)
 
     def test_speakable_keeps_tashkeel(self):

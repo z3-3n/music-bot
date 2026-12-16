@@ -10,7 +10,7 @@ class CallTimingTests(unittest.TestCase):
 
     def test_nothing_waits_more_than_five_seconds(self):
         self.assertEqual(talk.CALL_AI_TIMEOUT, 5.0)          # المخ: كل مزود 5 ثواني
-        self.assertEqual(tts.CALL_SLOT_TIMEOUT, 5.0)         # الصوت: كل مفتاح 5 ثواني
+        self.assertEqual(tts.CALL_STAGGER, 5.0)              # الصوت: مفتاح ما خلص بـ5 ثواني ← اللي بعده معه
         self.assertEqual(tts.CALL_TIMEOUT, 5.0)              # أول انتظار للصوت
 
 

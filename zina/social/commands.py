@@ -243,12 +243,19 @@ async def probe_command(message: Message):
     if message.from_user.id not in OWNER_IDS:
         await message.reply("هذا الأمر للمطور الأساسي بس.")
         return
-    wait = await message.reply("🔎 جاري فحص مفاتيح الذكاء ... (ممكن ياخذ نص دقيقة)")
+    wait = await message.reply("🔎 جاري فحص مفاتيح الذكاء والصوت ... (ممكن ياخذ دقيقة)")
     try:
         lines = await ai.probe()
     except Exception as exc:  # noqa: BLE001
         log.exception("فحص الذكاء")
         lines = [f"❌ صار خطأ بالفحص: {exc.__class__.__name__}"]
+    try:
+        from zina.social import tts
+
+        lines += ["", *await tts.probe_voice()]
+    except Exception as exc:  # noqa: BLE001
+        log.exception("فحص الصوت")
+        lines += ["", f"❌ صار خطأ بفحص الصوت: {exc.__class__.__name__}"]
     text = "🧠 <b>فحص ذكاء نايا</b>\n" + "\n".join(html.escape(line) for line in lines)
     if ai.pool().nvidia_leads_calls():
         text += "\n\n🎙 مخ المكالمة: NVIDIA أول ← Gemini\n🎤 البصمات والكتابة: Gemini أول"

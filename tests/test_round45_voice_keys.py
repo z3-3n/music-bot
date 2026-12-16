@@ -86,7 +86,7 @@ class KeyRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({key for key, _ in client.calls}, {"k1", "k2"})       # k3 لـ«نايا صوت» محفوظ
         self.assertEqual(len({model for _, model in client.calls}), 1)          # نفس النموذج = نفس الصوت
 
-    async def test_say_uses_only_its_own_key(self):
+    async def test_say_uses_its_own_key_first(self):
         client = _Client()
         with patch.object(tts, "_shared_client", return_value=client):
             await tts.synthesize("هلا", ENV3, calm=True)
@@ -94,9 +94,16 @@ class KeyRoutingTests(unittest.IsolatedAsyncioTestCase):
         client = _Client({"k3": _Resp(429)})
         _reset()
         with patch.object(tts, "_shared_client", return_value=client):
+            wav = await tts.synthesize("هلا", ENV3, calm=True)               # R53: خلص مفتاحها ← تستلف (نفس الصوت)
+        self.assertGreater(tts.wav_seconds(wav), 0.2)
+        self.assertEqual([key for key, _ in client.calls], ["k3", "k1"])
+
+    async def test_call_never_uses_say_key(self):
+        client = _Client({"k1": _Resp(429), "k2": _Resp(429)})
+        with patch.object(tts, "_shared_client", return_value=client):
             with self.assertRaises(tts.TTSUnavailable):
-                await tts.synthesize("هلا", ENV3, calm=True)
-        self.assertEqual({key for key, _ in client.calls}, {"k3"})              # ما ياخذ من رصيد المكالمة
+                await tts.synthesize("هلا", ENV3, fast=True)
+        self.assertNotIn("k3", {key for key, _ in client.calls})               # المكالمة ما تخلّص رصيد «نايا صوت»
 
     async def test_second_try_waits_for_the_same_request(self):
         client = _Client(delay=0.3)
@@ -117,12 +124,10 @@ class KeyRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_model_moves_to_next_model(self):
         first, second = tts.gemini_models({})[:2]
-        client = _Client({("k3", first): _Resp(404)})
+        client = _Client({("k3", first): _Resp(404), ("k1", first): _Resp(404), ("k2", first): _Resp(404)})
         with patch.object(tts, "_shared_client", return_value=client):
-            with self.assertRaises(tts.TTSUnavailable):
-                await tts.synthesize("هلا", ENV3)
             await tts.synthesize("هلا", ENV3)
-        self.assertEqual(client.calls, [("k3", first), ("k3", second)])
+        self.assertEqual(client.calls, [("k3", first), ("k1", second)])       # النموذج المفقود ما يتجرب ثاني
 
     def test_status_line_shows_key_split(self):
         with patch.dict("os.environ", ENV3, clear=False):
