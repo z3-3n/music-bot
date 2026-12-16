@@ -325,7 +325,10 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
         spawned = []
         with patch.object(E, "ENABLED", False), patch.object(E, "send", new=AsyncMock()), \
              patch.object(R, "spawn", new=lambda c: (spawned.append(c.cr_code.co_name), c.close())):
-            await R.music_callback(self.cq(f"mu:sp:{sid}:0"), bot=None)
+            await R.music_callback(self.cq(f"mu:sp:{sid}:0"), bot=None)   # R45: يسأل صوت ولا فيديو
+            self.assertEqual(spawned, [])
+            with patch.object(E, "delete", new=AsyncMock()):
+                await R.music_callback(self.cq(f"mu:sa:{sid}:0:55"), bot=None)
         self.assertEqual(spawned, ["deliver_audio"])
 
     async def test_search_pick_with_assistant_still_sends_file_not_call(self):
@@ -335,7 +338,10 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
         spawned = []
         with patch.object(E, "ENABLED", True), patch.object(E, "send", new=AsyncMock()), \
              patch.object(R, "spawn", new=lambda c: (spawned.append(c.cr_code.co_name), c.close())):
-            await R.music_callback(self.cq(f"mu:sp:{sid}:0"), bot=None)
+            await R.music_callback(self.cq(f"mu:sp:{sid}:0"), bot=None)   # R45: يسأل صوت ولا فيديو
+            self.assertEqual(spawned, [])
+            with patch.object(E, "delete", new=AsyncMock()):
+                await R.music_callback(self.cq(f"mu:sa:{sid}:0:55"), bot=None)
         self.assertEqual(spawned, ["deliver_audio"])
 
 

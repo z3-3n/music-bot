@@ -32,6 +32,7 @@ CONTROL_MIN_ROLE = "مدير"
 
 PLAY_WORDS = {"play", "p", "شغل", "تشغيل", "موسيقى"}
 VIDEO_WORDS = {"vplay", "بث"}                 # «بث» + اسم/رابط ← فيديو بالمكالمة
+VIDEO_FILE_WORDS = {"vid", "فيد"}             # «فيد» + اسم/رابط ← يرسل المقطع كفيديو (≤10 دقايق، ≤50 ميجا)
 YT_WORDS = {"yt", "يوت", "song"}
 SEARCH_WORDS = {"search", "s", "بحث"}
 QUEUE_WORDS = {"queue", "q", "القائمة", "الانتظار", "قائمة"}
@@ -50,7 +51,7 @@ CONTROL_WORDS = {
 # عشان زينا يحوّلها لأوامر داخل القروبات.
 MUSIC_BARE_COMMANDS = (
     "يوت", "بحث", "شغل", "تشغيل", "موسيقى", "مفضلاتي", "مفضلتي",
-    "تخطي", "ايقاف", "القائمة", "الانتظار", "اوامر الموسيقى", "أوامر الموسيقى", "السابق", "بث",
+    "تخطي", "ايقاف", "القائمة", "الانتظار", "اوامر الموسيقى", "أوامر الموسيقى", "السابق", "بث", "فيد",
 )
 BARE_WORDS = set(MUSIC_BARE_COMMANDS)
 # أوامر زينا اللي تبدأ بـ "تشغيل/ايقاف" (تشغيل الذكاء، تشغيل الموسيقى ...) ما نلمسها
@@ -73,7 +74,8 @@ HELP_TEXT = """🎵 <b>أوامر الموسيقى</b>
 
 <b>🔎 البحث:</b>
 • <code>يوت</code> + اسم أو تلميح — بحث ذكي ويرسل لك الأغنية كملف
-• <code>بحث</code> + كلمة — 5 نتائج بأزرار مع التالي/السابق، واختيار نتيجة يرسلها كملف بالقروب
+• <code>بحث</code> + كلمة — 5 نتائج بأزرار مع التالي/السابق، وتختار النتيجة وبعدها 🎵 صوت أو 🎬 فيديو
+• <code>فيد</code> + اسم المقطع أو رابط — يرسل المقطع فيديو (أكبر مدة 10 دقايق، وأكبر حجم 50 ميجا)
 
 <b>❤️ المفضلة (داخل القروب، مقسمة لقوائم):</b>
 • <code>مفضلاتي</code> — قوائمك (عود، جلسات يمني، قرآن …) وتحتها ➕ إضافة مفضلة جديدة
@@ -329,6 +331,50 @@ async def _yt_flow(message: Message, hint: str, status: Message) -> None:
         extra = f"\n🤖 فهمت إنك تقصد: <i>{E.esc(guess['song'])}{' - ' + E.esc(artist) if artist else ''}</i>"
     await E.deliver_audio(message.chat.id, track, message.message_id, status, extra,
                           is_private=is_private(message))
+
+
+@router.message(MusicCommand(VIDEO_FILE_WORDS))
+async def music_video_file(message: Message, music_args: str, music_bare: bool):
+    query = music_args
+    if not query and message.reply_to_message:
+        reply = message.reply_to_message
+        query = E.find_url(reply.text or reply.caption) or (reply.text or reply.caption or "").strip()
+    if not query:
+        if not music_bare:
+            await message.reply("🎬 اكتب: <code>فيد</code> + اسم المقطع أو الرابط\n"
+                                "(أكبر مدة 10 دقايق، وأكبر حجم 50 ميجا)")
+        return
+    if missing := libs_missing_text():
+        await message.reply(missing)
+        return
+    if not await music_allowed(message):
+        return
+    status = await message.reply(f"🎬 جاري البحث عن: <b>{E.esc(E.short(query, 60))}</b> ...")
+    spawn(_video_file_flow(message, query, status))
+
+
+async def _video_file_flow(message: Message, query: str, status: Message) -> None:
+    url = E.find_url(query)
+    if url:
+        track = E.Track(title=url, url=url)
+    else:
+        try:
+            results = await E.search_youtube(query, 5)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("فيد: %s", exc)
+            results = []
+        # أول نتيجة مدتها ≤10 دقايق (الأغاني الطويلة/الحفلات نتخطاها)
+        fit = [r for r in results if 0 < int(r.get("duration") or 0) <= E.VIDEO_FILE_MAX_SECONDS]
+        if not fit:
+            text = ("❌ ما لقيت مقطع مدته 10 دقايق أو أقل باسم: " if results else "❌ ما لقيت شي باسم: ")
+            await E.edit(message.chat.id, status.message_id, f"{text}<b>{E.esc(E.short(query, 60))}</b>")
+            return
+        r = fit[0]
+        track = E.Track(title=r["title"], url=r["url"], duration=r["duration"], performer=r["channel"])
+    track.requester = E.user_name(message.from_user)
+    track.requester_id = message.from_user.id
+    E.register(track)
+    await E.deliver_video(message.chat.id, track, message.message_id, status, is_private=is_private(message))
 
 
 @router.message(MusicCommand(SEARCH_WORDS))
@@ -798,15 +844,43 @@ async def music_callback(cq: CallbackQuery, bot: Bot):
                 await answer(cq, "⌛ انتهت صلاحية البحث، ابحث من جديد.", True)
                 return
             r = data["results"][index]
+            # يسأل اللي ضغط: صوت ولا فيديو؟ (الاختيار له هو بس)
+            await answer(cq)
+            await E.send(
+                chat_id,
+                f"🎯 <b>{E.esc(E.short(r['title'], 70))}</b>\nتبيه 🎵 صوت ولا 🎬 فيديو؟",
+                E.kb([[E.btn("🎵 صوت", f"sa:{parts[1]}:{index}:{user.id}", E.GO),
+                       E.btn("🎬 فيديو", f"sv:{parts[1]}:{index}:{user.id}", E.GO)],
+                      [E.btn("❌ إغلاق", "x", E.STOP)]]),
+                reply_to=message.message_id,
+            )
+            return
+
+        if kind in ("sa", "sv") and len(parts) == 4:
+            if _int(parts[3]) != user.id:
+                await answer(cq, "هذا الاختيار مو لك — اضغط النتيجة بنفسك 🌹", True)
+                return
+            data = E.SEARCHES.get(parts[1])
+            index = _int(parts[2], -1)
+            if not data or not 0 <= index < len(data["results"]):
+                await answer(cq, "⌛ انتهت صلاحية البحث، ابحث من جديد.", True)
+                return
+            r = data["results"][index]
             track = E.register(E.Track(
                 title=r["title"], url=r["url"], duration=r["duration"], performer=r["channel"],
                 requester=E.user_name(user), requester_id=user.id,
             ))
+            video = kind == "sv"
+            if video and track.duration > E.VIDEO_FILE_MAX_SECONDS:
+                await answer(cq, "🎬 الفيديو لازم يكون 10 دقايق أو أقل — اختر 🎵 صوت.", True)
+                return
             await answer(cq, f"⬇️ {E.short(track.title, 60)}")
-            status = await E.send(chat_id, "⏳ جاري التحميل ...", reply_to=message.message_id)
-            # زر نتيجة «بحث» يحمّل المقطع ويرسله للقروب كملف (ما يشغله بالمكالمة).
-            # تحت الملف زر «تشغيل بالمكالمة» لو أحد يبيه يشتغل.
-            spawn(E.deliver_audio(chat_id, track, message.message_id, status, is_private=private))
+            reply_to = getattr(message.reply_to_message, "message_id", None) or message.message_id
+            await E.delete(chat_id, message.message_id)
+            status = await E.send(chat_id, "⏳ جاري التحميل ...", reply_to=reply_to)
+            # الصوت: ملف صوتي وتحته «تشغيل بالمكالمة». الفيديو: ≤10 دقايق و≤50 ميجا.
+            deliver = E.deliver_video if video else E.deliver_audio
+            spawn(deliver(chat_id, track, reply_to, status, is_private=private))
             return
 
         await answer(cq)

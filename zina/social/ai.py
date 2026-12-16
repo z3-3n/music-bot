@@ -23,7 +23,8 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from zina.ai_pool import GROQ_BASE_URL, AIUnavailable, Pool, Provider, _split, _unique, groq_keys
+from zina.ai_pool import (GROQ_BASE_URL, NVIDIA_BASE_URL, AIUnavailable, Pool, Provider, _split, _unique, groq_keys,
+                          nvidia_keys, nvidia_models)
 
 log = logging.getLogger("zina.social.ai")
 
@@ -34,7 +35,7 @@ DEFAULT_GEMINI_MODELS = ("gemini-flash-lite-latest,gemini-flash-latest,"
                          "gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.8-flash")
 DEFAULT_OPENROUTER_MODELS = "openrouter/free"
 DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b"
-DEFAULT_ORDER = "gemini,openrouter,groq"
+DEFAULT_ORDER = "gemini,nvidia,openrouter,groq"   # NVIDIA (مجاني وقوي) يشتغل بس لو فيه NVIDIA_API_KEY
 DEFAULT_DAILY_LIMIT = 1500
 NO_REASONING: set[str] = set()                 # نماذج Gemini رفضت reasoning_effort (نرسل لها بدونه)
 CALL_HEDGE_AFTER = 2.0                         # بالمكالمة: Gemini ما رد خلال كذا ← نبدأ الاحتياطي معه وناخذ الأسرع
@@ -81,6 +82,9 @@ class SocialPool(Pool):
                         out.append((provider, models[index]))
         if _SKIP_GEMINI.get():                      # طلب الاحتياطي بسباق المكالمة: بدون Gemini
             out = [(p, m) for p, m in out if not p.name.startswith("gemini")]
+            # المكالمة تبي رد سريع: نماذج NVIDIA القوية تفكر وتتأخر، فتجي آخر شي بالسباق
+            out = [x for x in out if not x[0].name.startswith("nvidia")] + \
+                [x for x in out if x[0].name.startswith("nvidia")]
         return out
 
     def _payload(self, provider: Provider, model: str, kwargs: dict, reasoning: str | None) -> dict:
@@ -120,7 +124,7 @@ class SocialPool(Pool):
         for provider, _models in self.routes:
             name = provider.name.split("#")[0]
             counts[name] = counts.get(name, 0) + 1
-        labels = {"gemini": "Gemini", "openrouter": "OpenRouter", "groq": "Groq"}
+        labels = {"gemini": "Gemini", "nvidia": "NVIDIA", "openrouter": "OpenRouter", "groq": "Groq"}
         return " ← ".join(f"{labels.get(name, name)} ({count})" for name, count in counts.items())
 
 
@@ -148,6 +152,10 @@ def build_pool(env=None) -> SocialPool:
             _numbered_keys(env, "OPENROUTER_API_KEY"), OPENROUTER_BASE_URL,
             _split(env.get("SOCIAL_OPENROUTER_MODELS", DEFAULT_OPENROUTER_MODELS)),
         ),
+        "nvidia": (
+            nvidia_keys(env), NVIDIA_BASE_URL,
+            _unique([*_split(env.get("SOCIAL_NVIDIA_MODELS")), *nvidia_models(env)]),
+        ),
         "groq": (
             groq_keys(env), GROQ_BASE_URL,
             # الأكبر أول: عربيته ولهجته أحسن بكثير من 20b
@@ -155,7 +163,10 @@ def build_pool(env=None) -> SocialPool:
         ),
     }
     routes: list[tuple[Provider, list[str]]] = []
-    for name in _split(env.get("SOCIAL_AI_ORDER", DEFAULT_ORDER)):
+    names = [name.lower() for name in _split(env.get("SOCIAL_AI_ORDER", DEFAULT_ORDER))]
+    if "nvidia" not in names and names:        # ترتيب قديم بالـ.env: NVIDIA ينضاف بعد الأول (الأساسي يبقى أساسي)
+        names.insert(1, "nvidia")
+    for name in names:
         keys, url, models = available.get(name.lower(), ([], "", []))
         for index, key in enumerate(keys):
             if models:
