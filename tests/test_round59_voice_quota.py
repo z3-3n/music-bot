@@ -49,6 +49,14 @@ class QuotaTests(unittest.TestCase):
         self.assertIsNone(tts.quota_message())
 
 
+class DetailTests(unittest.TestCase):
+    def test_detail_shows_quota_and_limit(self):
+        body = DAY.replace('"quotaId"', '"quotaValue":"10","quotaId"')
+        self.assertEqual(tts.quota_detail(_Resp(body)), "GenerateRequestsPerDayPerProjectPerModel-FreeTier · الحد 10")
+        zero = tts.quota_detail(_Resp('{"message":"Quota exceeded ... limit: 0, model: x"}'))
+        self.assertIn("صفر", zero)
+
+
 class ProbeHintTests(unittest.IsolatedAsyncioTestCase):
     async def test_single_key_gets_hint_and_minute_reason(self):
         class Client:

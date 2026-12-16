@@ -433,6 +433,21 @@ def quota_info(resp) -> tuple[str, float]:
     return "minute", min(120.0, max(15.0, retry or 60.0))
 
 
+def quota_detail(resp) -> str:
+    """تفاصيل الحد من رد جوجل (بدون مفاتيح): نوع الحد ورقمه، مثل «GenerateRequestsPerDay… · الحد 10»."""
+    try:
+        body = resp.text or ""
+    except Exception:  # noqa: BLE001
+        return ""
+    quota = re.search(r'"quotaId"\s*:\s*"([A-Za-z0-9_\-]+)"', body)
+    limit = re.search(r'"quotaValue"\s*:\s*"?(\d+)', body) or re.search(r"limit:\s*(\d+)", body)
+    parts = [quota.group(1)] if quota else []
+    if limit:
+        parts.append(f"الحد {limit.group(1)}" + (" (صفر = هذا النموذج ما له رصيد مجاني بهذا المشروع)"
+                                                   if limit.group(1) == "0" else ""))
+    return " · ".join(parts)
+
+
 def _quota_cooldown(resp) -> float:
     """R59: حد الدقيقة ← نستنى بس اللي يقوله جوجل (15–120 ثانية) بدل 10 دقايق — قبل كان مفتاح واحد يوقف
     «نايا صوت» 10 دقايق كاملة بعد بصمة وحدة. خلص رصيد اليوم ← لين يتجدد (11 الصبح بتوقيت اليمن)."""
@@ -697,6 +712,8 @@ async def probe_voice(env=None, timeout: float = 30.0) -> list[str]:
                 kind, wait = quota_info(resp)
                 reason = (f"خلص رصيد الصوت لليوم — يرجع 11 الصبح بتوقيت اليمن (بعد {wait / 3600:.0f} ساعة تقريباً)"
                           if kind == "day" else f"وصل حد الدقيقة — يرجع بعد {wait:.0f} ثانية")
+                if detail := quota_detail(resp):
+                    reason += f" [{detail}]"
             lines.append(f"❌ صوت مفتاح {index + 1} ({use}): {reason} (HTTP {resp.status_code})")
     if len(keys) == 1:
         lines.append("💡 عندك مفتاح صوت واحد بس، ورصيد الصوت المجاني صغير مرة. ضيف GEMINI_API_KEY_2 و GEMINI_API_KEY_3 "
