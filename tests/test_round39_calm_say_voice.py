@@ -56,10 +56,11 @@ class CalmVoiceTests(unittest.IsolatedAsyncioTestCase):
 class OneVoiceTests(unittest.TestCase):
     """«كل تسجيل بصوت مختلف» ← صوت واحد: مزود واحد بس (Gemini «Leda» افتراضياً)، بالبصمات والمكالمة."""
 
-    def test_only_one_provider_everywhere(self):
-        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "SOCIAL_CALL_TTS_ORDER": "groq"}
-        self.assertEqual(tts.order(env), ["gemini"])
-        self.assertEqual(tts.call_order(env), ["gemini"])              # المكالمة نفس صوت البصمات
+    def test_only_one_provider_for_voice_notes(self):
+        env = {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q"}
+        self.assertEqual(tts.order(env), ["gemini"])                    # «نايا صوت» صوت واحد ثابت
+        self.assertEqual(tts.call_order(env), ["groq"])                 # R60: المكالمة بصوت Groq (طلب المالك)
+        self.assertEqual(tts.call_order({**env, "SOCIAL_CALL_VOICE": "gemini"}), ["gemini"])
 
     def test_uses_the_provider_that_has_keys(self):
         self.assertEqual(tts.order({"GROQ_API_KEY": "q"}), ["groq"])
