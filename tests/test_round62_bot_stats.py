@@ -83,12 +83,17 @@ class BotStatsTests(DispatcherHarness):
         bot_stats.private_blocked(77, False)
         await _settle()
         self.assertEqual(await bot_stats._count("SELECT COUNT(*) FROM bot_private_blocks"), 0)
+        self.calls.clear()
         await self.say_private(self.member(), "حالة البوت")
-        self.assertIn("فريق تطوير", self.replies()[-1])
+        await _settle()
+        replies = self.replies()
+        # (ممكن يوصل إشعار «مشترك جديد» بالخلفية بعد الرد ← ندور بكل الردود)
+        self.assertTrue(any("فريق تطوير" in text for text in replies), replies)
+        self.assertFalse(any("📊" in text for text in replies), replies)
 
     async def test_aliases(self):
         for command in ("احصائيات البوت", "إحصائيات زينا"):
             self.calls.clear()
             await self.say_private(self.owner(), command)
-            self.assertIn("📊", self.replies()[-1])
+            self.assertTrue(any("📊" in text for text in self.replies()), self.replies())
 

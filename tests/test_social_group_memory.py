@@ -224,7 +224,9 @@ class ControlTests(Base):
             labels = [b.text for row in q.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
                       for b in row]
             self.assertIn("🧹 ايوه امسح", labels)
-            self.assertEqual(await group_memory.get(CHAT), ("- القروب يحب الشاي", int(time.time()) - 7200))
+            summary, updated = await group_memory.get(CHAT)
+            self.assertEqual(summary, "- القروب يحب الشاي")
+            self.assertLessEqual(abs(updated - (int(time.time()) - 7200)), 2)   # (الثانية ممكن تتغير بالنص)
 
             await panel.handle_panel(self._query(), "social:mem:wipe")
             self.assertEqual(await sdb.one("SELECT COUNT(*) FROM social_group_memory"), (0,))

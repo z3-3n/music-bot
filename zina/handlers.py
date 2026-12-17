@@ -39,6 +39,7 @@ from zina.command_locks import (
 from zina.config import OWNER_IDS
 from zina.db import all_rows, ensure_group, execute, one
 from zina.developer_alerts import notify_group_event
+from zina.promote_admins import PROMOTE_ADMINS_PATTERN, promote_admins
 from zina.developers import is_developer
 from zina.group_controls import is_feature_enabled, set_feature_enabled
 from zina.member_names import linked_member_names, member_label
@@ -2101,6 +2102,10 @@ async def text_handler(m: Message):
             return
         pending_word_reaction[(chat_id, uid)] = (keyword, time.monotonic() + 300, general)
         await m.reply(f"أرسل الإيموجي المتاح الذي تريد وضعه كتفاعل للكلمة «{html.escape(keyword)}».")
+        return
+
+    if PROMOTE_ADMINS_PATTERN.fullmatch(text):
+        await promote_admins(m)              # R64: «رفع المشرفين» ← كلهم «مالك اساسي»
         return
 
     if text.startswith((".رفع ", ".تنزيل ")):
