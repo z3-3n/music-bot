@@ -3,8 +3,8 @@
 - أي عضو يكتب الكلمة داخل القروب.
 - رسالة أساسية: صورة الشخص + نفس بطاقة «ايدي» + زر باسمه يفتح حسابه.
 - المنشن مخفي (حرف غير مرئي داخل رابط tg://user?id=) فما يبان اسم ولا يوزر ولا آيدي.
-- تيليجرام يرسل إشعار لأول 5 منشن فقط في كل رسالة، فالباقين ينذكرون في ردود صغيرة «📣»
-  على الرسالة الأساسية (5 لكل رد) بإيقاع هادي عشان ما يوقفنا تيليجرام (20 رسالة/دقيقة للقروب).
+- رسالة وحدة بس (R63): كل المنشنات المخفية داخل نفس الرسالة — ما فيه ردود «📣» بعدها
+  (كانت تطلع للأعضاء كأنها رسائل فاضية).
 - ما نقدر نذكر إلا الأعضاء المسجلين عند البوت (اللي تفاعلوا/انضافوا) — Bot API ما يعطي قائمة الأعضاء.
 """
 
@@ -40,7 +40,6 @@ def _env_int(name: str, default: int, low: int, high: int) -> int:
 
 CALL_ALL_MAX = _env_int("CALL_ALL_MAX", 200, 5, 1000)
 CALL_ALL_COOLDOWN = _env_int("CALL_ALL_COOLDOWN", 60, 0, 3600)
-CALL_ALL_GAP = 3.1  # ثواني بين الردود (≈ 19 رسالة/دقيقة)
 
 _running: set[int] = set()
 _last_call: dict[int, float] = {}
@@ -98,22 +97,6 @@ async def _send_head(m: Message, card: str, keyboard, first_batch) -> Message | 
     return await _retrying(lambda: m.answer(text, reply_markup=keyboard, disable_web_page_preview=True))
 
 
-async def _send_rest(m: Message, head: Message | None, batches):
-    reply_to = getattr(head, "message_id", None)
-    for batch in batches:
-        await _sleep(CALL_ALL_GAP)
-        text = f"📣{hidden_mentions(batch)} ⬆️"
-        try:
-            await _retrying(lambda: m.bot.send_message(
-                m.chat.id,
-                text,
-                reply_to_message_id=reply_to,
-                allow_sending_without_reply=True,
-            ))
-        except TelegramAPIError:
-            logger.info("call-all batch failed in %s", m.chat.id, exc_info=True)
-
-
 @router.message(F.text.regexp(CALL_ALL_PATTERN))
 async def call_everyone(m: Message):
     if m.chat.type == "private" or not m.from_user:
@@ -130,10 +113,8 @@ async def call_everyone(m: Message):
     try:
         bot_id = getattr(await m.bot.get_me(), "id", 0)
         ids = await _member_ids(chat_id, {m.from_user.id, int(bot_id or 0)})
-        batches = chunked(ids)
         card, keyboard = await identity_card(m.bot, chat_id, m.from_user)
-        head = await _send_head(m, card, keyboard, batches[0] if batches else [])
-        await _send_rest(m, head, batches[1:])
+        await _send_head(m, card, keyboard, ids)
     except TelegramAPIError:
         logger.exception("call-all failed in %s", chat_id)
     finally:

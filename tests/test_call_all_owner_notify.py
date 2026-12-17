@@ -56,7 +56,7 @@ class CallAllTests(unittest.IsolatedAsyncioTestCase):
         text = call_all.hidden_mentions([1, 2])
         self.assertEqual(text, '<a href="tg://user?id=1">\u200c</a><a href="tg://user?id=2">\u200c</a>')
 
-    async def test_photo_card_then_batches_of_five(self):
+    async def test_one_message_only_with_all_hidden_mentions(self):
         m = _message()
         members = [7, 999] + list(range(10, 22))  # المنادي والبوت ما ينذكرون
         with self._rows(members):
@@ -68,21 +68,13 @@ class CallAllTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(caption.startswith("📣 <b>نداء للجميع</b>"))
         self.assertIn("CARD-TEXT", caption)
         self.assertEqual(kwargs["reply_markup"], "KEYBOARD")
-        self.assertEqual(caption.count("tg://user?id="), 5)
-        self.assertNotIn("tg://user?id=7\"", caption)
+        mentioned = [int(part.split('"')[0]) for part in caption.split("tg://user?id=")[1:]]
+        self.assertEqual(mentioned, list(range(10, 22)))  # الكل بنفس الرسالة
         self.card.assert_awaited_once_with(m.bot, -100, m.from_user)
-        sent = m.bot.send_message.await_args_list
-        self.assertEqual(len(sent), 2)  # 12 عضو = 5 بالصورة + 5 + 2
-        mentioned = []
-        for call in sent:
-            text = call.args[1]
-            self.assertTrue(text.startswith("📣"))
-            self.assertTrue(text.endswith("⬆️"))
-            self.assertEqual(call.kwargs["reply_to_message_id"], 50)
-            mentioned += [int(part.split('"')[0]) for part in text.split("tg://user?id=")[1:]]
-        self.assertEqual(mentioned, list(range(15, 22)))
-        self.assertNotIn(999, mentioned)
-        self.assertEqual(self.sleep.await_count, 2)
+        # R63: ولا رسالة ثانية بعدها (كانت تبان فاضية)
+        m.bot.send_message.assert_not_awaited()
+        m.answer.assert_not_awaited()
+        self.sleep.assert_not_awaited()
 
     async def test_cooldown_blocks_second_call(self):
         m = _message()
