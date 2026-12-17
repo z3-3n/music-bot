@@ -1653,16 +1653,26 @@ async def _send_member_tags(m: Message, user_ids, extra_text="", title="نداء
         (m.chat.id,),
     )
     member_labels = {int(uid): member_label(display_name) for uid, _username, display_name in rows}
-    chunks = [unique_ids[i:i + 5] for i in range(0, len(unique_ids), 5)]
-    for index, chunk in enumerate(chunks):
+    # R65: 3 رسائل بالكثير (كانت رسالة لكل 5 أعضاء) — والتنبيه ينضاف لآخر رسالة بدل رسالة لحاله.
+    from zina.call_all import split_parts
+
+    # (القروبات الكبيرة جداً: 120 اسم بالكثير بالرسالة عشان حد تيليجرام 4096 حرف)
+    chunks = split_parts(unique_ids, max(3, -(-len(unique_ids) // 120)))
+    note = ("\n\nتنبيه: يشمل النداء الأعضاء الذين سبق أن تفاعلوا أمام زينا فقط؛ واجهة Telegram Bot API "
+            "لا تتيح جلب قائمة جميع أعضاء المجموعة.") if title in ("نداء للجميع", "تاك للكل") else ""
+    body = html.escape(extra_text.strip()) if extra_text and extra_text.strip() else f"📢 {title}"
+    for index, chunk in enumerate(chunks, 1):
         mentions = []
         for uid in chunk:
             label = member_labels.get(uid, member_label())
             mentions.append(f'<a href="tg://user?id={uid}">{html.escape(label)}</a>')
-        body = html.escape(extra_text.strip()) if extra_text and extra_text.strip() else f"📢 {title}"
-        await m.answer(body + "\n\n" + "، ".join(mentions))
-    if title in ("نداء للجميع", "تاك للكل"):
-        await m.answer("تنبيه: يشمل النداء الأعضاء الذين سبق أن تفاعلوا أمام زينا فقط؛ واجهة Telegram Bot API لا تتيح جلب قائمة جميع أعضاء المجموعة.")
+        part = f" ({index}/{len(chunks)})" if len(chunks) > 1 else ""
+        text = body + part + "\n\n" + "، ".join(mentions)
+        if index == len(chunks):
+            text += note
+        if index > 1:
+            await asyncio.sleep(1.0)
+        await m.answer(text)
 
 
 @router.message(F.text.regexp(TAG_ALL_PATTERN))

@@ -3,8 +3,8 @@
 - أي عضو يكتب الكلمة داخل القروب.
 - رسالة أساسية: صورة الشخص + نفس بطاقة «ايدي» + زر باسمه يفتح حسابه.
 - المنشن مخفي (حرف غير مرئي داخل رابط tg://user?id=) فما يبان اسم ولا يوزر ولا آيدي.
-- رسالة وحدة بس (R63): كل المنشنات المخفية داخل نفس الرسالة — ما فيه ردود «📣» بعدها
-  (كانت تطلع للأعضاء كأنها رسائل فاضية).
+- R65: النداء على 3 رسائل بالكثير: البطاقة فيها أول جزء من المنشنات، والباقي يتوزع على ردين
+  مكتوب فيهم «📣 تكملة النداء (2/3)» (مو فاضية) — بدل رد كل 5 أعضاء.
 - ما نقدر نذكر إلا الأعضاء المسجلين عند البوت (اللي تفاعلوا/انضافوا) — Bot API ما يعطي قائمة الأعضاء.
 """
 
@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 CALL_ALL_PATTERN = re.compile(r"^\.?(?:نادهم|ناديهم)$")
 INVISIBLE = "\u200c"
 NOTIFY_PER_MESSAGE = 5  # حد تيليجرام: أول 5 منشن بس يوصلهم إشعار
+CALL_ALL_GAP = 3.1      # ثواني بين رسائل النداء
 
 
 def _env_int(name: str, default: int, low: int, high: int) -> int:
@@ -54,6 +55,19 @@ def hidden_mentions(user_ids) -> str:
 
 
 def chunked(items, size: int = NOTIFY_PER_MESSAGE):
+    return [items[i:i + size] for i in range(0, len(items), size)]
+
+
+MAX_MESSAGES = 3
+
+
+def split_parts(items, parts: int = MAX_MESSAGES):
+    """يوزّع القائمة على ``parts`` رسائل بالكثير (بالتساوي تقريباً، وما فيه جزء فاضي)."""
+    items = list(items)
+    if not items:
+        return []
+    count = min(parts, max(1, -(-len(items) // NOTIFY_PER_MESSAGE)))
+    size = -(-len(items) // count)
     return [items[i:i + size] for i in range(0, len(items), size)]
 
 
@@ -97,6 +111,20 @@ async def _send_head(m: Message, card: str, keyboard, first_batch) -> Message | 
     return await _retrying(lambda: m.answer(text, reply_markup=keyboard, disable_web_page_preview=True))
 
 
+async def _send_rest(m: Message, head: Message | None, parts):
+    reply_to = getattr(head, "message_id", None)
+    total = len(parts) + 1
+    for index, part in enumerate(parts, 2):
+        await _sleep(CALL_ALL_GAP)
+        text = f"📣 تكملة النداء ({index}/{total}) ⬆️{hidden_mentions(part)}"
+        try:
+            await _retrying(lambda: m.bot.send_message(
+                m.chat.id, text, reply_to_message_id=reply_to, allow_sending_without_reply=True,
+            ))
+        except TelegramAPIError:
+            logger.info("call-all part failed in %s", m.chat.id, exc_info=True)
+
+
 @router.message(F.text.regexp(CALL_ALL_PATTERN))
 async def call_everyone(m: Message):
     if m.chat.type == "private" or not m.from_user:
@@ -113,8 +141,10 @@ async def call_everyone(m: Message):
     try:
         bot_id = getattr(await m.bot.get_me(), "id", 0)
         ids = await _member_ids(chat_id, {m.from_user.id, int(bot_id or 0)})
+        parts = split_parts(ids)
         card, keyboard = await identity_card(m.bot, chat_id, m.from_user)
-        await _send_head(m, card, keyboard, ids)
+        head = await _send_head(m, card, keyboard, parts[0] if parts else [])
+        await _send_rest(m, head, parts[1:])
     except TelegramAPIError:
         logger.exception("call-all failed in %s", chat_id)
     finally:
