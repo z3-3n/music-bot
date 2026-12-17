@@ -173,6 +173,115 @@ async def zeena_present(bot, chat_id: int) -> bool | None:
 
 def spawn_sweep(bot) -> None:
     _spawn(sweep_zeena_absent(bot))
+    _spawn(presence_loop(bot))                     # R61: وأي قروب/قناة ضافوا نايا فيه وزينا مو فيه ← تشرح وتطلع
+    _watch_new_adds(bot)
+
+
+# ═══════════ R61: نايا ما تجلس بقروب أو قناة زينا مو فيها ═══════════
+# أحد ضاف حساب نايا لقروب/قناة ما فيها زينا ← ترسل «التحكم فيني عن طريق بوت زينا…» وتطلع.
+# فحص كل 5 دقايق لكل محادثات حساب نايا + فوري لو التحديثات شغالة (رسالة «انضم» فيها نايا).
+PRESENCE_EVERY = 300.0
+PRESENT_CACHE = 1800.0                             # زينا موجودة ← ما نعيد الفحص 30 دقيقة
+_PRESENT_OK: dict[int, float] = {}
+_EXPLAINED: set[int] = set()
+
+
+async def not_here_text(bot) -> str:
+    username = ""
+    try:
+        username = (await bot.me()).username or ""
+    except Exception:  # noqa: BLE001
+        pass
+    name = config.name()
+    bot_ref = f"بوت زينا @{username}" if username else "بوت زينا"
+    return (f"هلا والله 🌸 التحكم بـ{name} يكون عن طريق {bot_ref}.\n"
+            f"ضيفوا زينا للقروب وارفعوها مشرفة، وبعدها فعّلوني من خلالها بكلمة «تفعيل {name}». أشوفكم هناك 🌸")
+
+
+async def _naya_chats() -> list:
+    chats = []
+    if not service.READY or service.CLIENT is None:
+        return chats
+    async for dialog in service.CLIENT.get_dialogs():
+        chat = getattr(dialog, "chat", None)
+        kind = str(getattr(getattr(chat, "type", None), "value", getattr(chat, "type", "")) or "").lower()
+        if chat is not None and kind in ("group", "supergroup", "channel"):
+            chats.append(chat)
+    return chats
+
+
+async def explain_and_leave(bot, chat_id: int) -> None:
+    if chat_id not in _EXPLAINED:
+        _EXPLAINED.add(chat_id)
+        try:
+            await service.send(chat_id, await not_here_text(bot))
+        except Exception:  # noqa: BLE001 — قناة ما تقدر تكتب فيها مثلاً: تطلع بدون رسالة
+            log.debug("naya not-here notice failed", exc_info=True)
+    await zeena_gone(chat_id)
+    log.info("🌸 نايا طلعت من %s: ضافوها وزينا مو فيه", chat_id)
+
+
+async def check_chat(bot, chat_id: int) -> bool:
+    """True لو طلعت. زينا موجودة/ما ندري ← تبقى."""
+    import time
+
+    if time.monotonic() - _PRESENT_OK.get(chat_id, float("-inf")) < PRESENT_CACHE:
+        return False
+    present = await zeena_present(bot, chat_id)
+    if present is None:
+        return False
+    if present:
+        _PRESENT_OK[chat_id] = time.monotonic()
+        return False
+    await explain_and_leave(bot, chat_id)
+    return True
+
+
+async def leave_where_zeena_absent(bot) -> int:
+    from zina.developer_blocks import blocked_chats
+
+    gone = 0
+    try:
+        blocked = set(await blocked_chats())
+        for chat in await _naya_chats():
+            if chat.id in blocked:                 # الممنوعة لها مسارها (تطلع بصمت)
+                continue
+            if await check_chat(bot, chat.id):
+                gone += 1
+            await asyncio.sleep(0.3)
+    except Exception:  # noqa: BLE001
+        log.exception("naya presence check")
+    return gone
+
+
+async def presence_loop(bot) -> None:
+    while True:
+        await leave_where_zeena_absent(bot)
+        await asyncio.sleep(PRESENCE_EVERY)
+
+
+def _watch_new_adds(bot) -> None:
+    """لو تحديثات حساب نايا شغالة: أول ما ينضاف حسابها لقروب نفحصه على طول (بدل ما ننتظر 5 دقايق)."""
+    client = service.CLIENT
+    if client is None or not hasattr(client, "add_handler"):
+        return
+    try:
+        from pyrogram import filters
+        from pyrogram.handlers import MessageHandler
+    except Exception:  # noqa: BLE001
+        return
+
+    async def on_join(_client, message) -> None:
+        members = getattr(message, "new_chat_members", None) or []
+        if any(getattr(user, "id", None) == service.ME_ID for user in members):
+            _PRESENT_OK.pop(message.chat.id, None)
+            await asyncio.sleep(3)                 # لو ضافوا زينا ونايا مع بعض
+            await check_chat(bot, message.chat.id)
+
+    try:
+        client.add_handler(MessageHandler(on_join, filters.new_chat_members), group=-5)
+    except Exception:  # noqa: BLE001
+        log.debug("naya join watcher", exc_info=True)
 
 
 async def sweep_zeena_absent(bot) -> int:

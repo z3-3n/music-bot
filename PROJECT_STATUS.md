@@ -1508,3 +1508,10 @@
   SOCIAL_CALL_VOICE=gemini يرجّع القديم، وSOCIAL_CALL_TTS_ORDER يدوي.
 - «فحص الذكاء»: سطر «صوت المكالمة (Groq)» (شغال/الشروط مو موافق عليها/خلص الرصيد) + «🔊 صوت المكالمة: … · «نايا صوت»: Gemini».
 - اختبارات: tests/test_round60_call_voice_groq.py (6) + تحديث test_round39/test_social_voice. الكل 1305 OK.
+
+## Round 61 — نايا ما تجلس بقروب أو قناة زينا مو فيها
+- control.leave_where_zeena_absent / presence_loop (كل 5 دقايق، يبدأ مع spawn_sweep): يمر على محادثات حساب نايا
+  (قروبات/قنوات)؛ زينا مو موجودة (zeena_present False) ← نايا ترسل مرة وحدة «التحكم بنايا يكون عن طريق بوت زينا @…
+  ضيفوا زينا وارفعوها مشرفة وفعّلوني بـ«تفعيل نايا»» وتطلع (zeena_gone). موجودة ← محفوظة 30 دقيقة. ما ندري ← تبقى.
+  الممنوعة لها مسارها القديم. لو تحديثات حساب نايا شغالة: فحص فوري لما ينضاف حسابها (new_chat_members).
+- اختبارات: tests/test_round61_naya_only_with_zeena.py (3). الكل 1308 OK.
