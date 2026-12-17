@@ -1,0 +1,28 @@
+"""أسماء الألعاب الأونلاين وأوامرها."""
+
+from zina.online_games.duel import ConnectFour, QuizDuel, RockPaperScissors
+from zina.online_games.party import EliminationRoulette, Spy, WordChain
+from zina.online_games.solo import GuessNumber, SecretWord
+
+SOLO = (GuessNumber, SecretWord)
+DUEL = (RockPaperScissors, ConnectFour, QuizDuel)
+PARTY = (Spy, EliminationRoulette, WordChain)
+KINDS = {cls.kind: cls for cls in (*SOLO, *DUEL, *PARTY)}
+
+# الأمر ← اللعبة (بالقروب تجي بنقطة قدامها من CommandTextMiddleware — نشيلها)
+COMMANDS = {
+    "خمن الرقم": "guess",
+    "كلمة السر": "word", "كلمه السر": "word",
+    "حجرة ورقة مقص": "rps", "حجره ورقه مقص": "rps",
+    "اربعة بخط": "c4", "أربعة بخط": "c4", "اربعه بخط": "c4",
+    "تحدي اسئلة": "quiz", "تحدي أسئلة": "quiz", "تحدي اسئله": "quiz",
+    "الجاسوس": "spy",
+    "روليت الاقصاء": "rr", "روليت الإقصاء": "rr",
+    "سلسلة الكلمات": "chain", "سلسله الكلمات": "chain",
+}
+COMMAND_OF = {
+    "guess": "خمن الرقم", "word": "كلمة السر", "rps": "حجرة ورقة مقص", "c4": "اربعة بخط",
+    "quiz": "تحدي اسئلة", "spy": "الجاسوس", "rr": "روليت الاقصاء", "chain": "سلسلة الكلمات",
+}
+MENU_COMMANDS = ("العاب اونلاين", "العاب أونلاين", "الالعاب الاونلاين", "الألعاب الأونلاين")
+ALL_COMMANDS = (*MENU_COMMANDS, *COMMANDS)
