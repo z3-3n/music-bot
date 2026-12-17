@@ -23,6 +23,7 @@ from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import BotCommand
 
 from zina.admin_gate import AdminOnlyMiddleware
+from zina.bot_stats import StatsMiddleware
 from zina.chat_watch import WatchMiddleware
 from zina.chat_watch import router as chat_watch_router
 from zina.ai_memory import cleanup_expired_messages
@@ -159,6 +160,7 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(AdminOnlyMiddleware())
     dp.edited_message.outer_middleware(AdminOnlyMiddleware())
     dp.callback_query.outer_middleware(AdminOnlyMiddleware())
+    dp.message.outer_middleware(StatsMiddleware())               # R62: عدادات «إحصائيات زينا» (ما يوقف شي)
     # نايا (زينا الاجتماعية): أول فحص — يعد النشاط، ورسائل حساب نايا نفسها زينا يتجاهلها.
     dp.message.outer_middleware(SocialObserverMiddleware())
     # 🌐 الحظر/الكتم العام: المحظور عام ينحظر أول ما يكتب أو يدخل أي قروب

@@ -560,7 +560,7 @@ COMMAND_LOCK_ROLES = ["مالك المجموعة", "مالك اساسي", "ما�
 DEVELOPER_ONLY_COMMANDS = {
     "لوحة المطورين", "فريق زينا", "فريق المطورين", "رتبتي المطور", "صلاحياتي كمطور",
     "تعيين مطور", "سحب رتبة مطور", "سجل المطورين", "إحصائيات زينا",
-    "احصائيات زينا", "فحص زينا", "/dev",
+    "احصائيات زينا", "فحص زينا", "/dev", "حالة البوت", "احصائيات البوت", "إحصائيات البوت",
 }
 
 
@@ -2478,6 +2478,12 @@ async def text_handler(m: Message):
 
 @router.my_chat_member()
 async def bot_added(event: ChatMemberUpdated, bot: Bot):
+    try:                                                   # R62: «إحصائيات زينا» (القروبات/الحاظرين)
+        from zina.bot_stats import on_my_status
+
+        on_my_status(event)
+    except Exception:  # noqa: BLE001
+        logger.debug("bot stats status", exc_info=True)
     if event.new_chat_member.status in ("administrator","member"):
         await ensure_group(event.chat.id)
     elif event.chat.type != "private" and str(getattr(event.new_chat_member.status, "value",
