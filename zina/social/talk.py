@@ -311,6 +311,10 @@ async def reply(message, voice: str = "") -> bool:
             sent = await service.send(chat_id, text, reply_to=_reply_id(message))   # دايم تقتبس رسالته
         if sent:
             (_CALL_HOURLY if voice == "call" else _HOURLY).setdefault(chat_id, []).append(time.monotonic())
+            if voice != "call":
+                from zina.social import conversation
+
+                conversation.start(chat_id, user_id)               # R70: السالفة معه شغالة
             if not settings.memory_on_cached(chat_id):
                 return True
             try:
@@ -378,6 +382,9 @@ def spawn_reply(message, voice: str = "") -> None:
 
 
 def forget(chat_id: int) -> None:
+    from zina.social import conversation
+
+    conversation.forget(chat_id)
     for store in (_LAST_USER,):
         for key in [k for k in store if k[0] == chat_id]:
             store.pop(key, None)

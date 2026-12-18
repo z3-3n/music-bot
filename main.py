@@ -77,6 +77,7 @@ from zina.call_all import router as call_all_router
 from zina.online_games import router as online_games_router
 from zina.whispers import router as whispers_router
 from zina.social import SocialObserverMiddleware, start_social, stop_social
+from zina.social.conversation import ConversationMiddleware as NayaConversationMiddleware, ZeenaReactionTracker
 from zina.social import router as social_router
 from zina.owner_notify import router as owner_notify_router
 from zina import runtime_state, updater
@@ -179,6 +180,8 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(DeveloperBlocksMiddleware())
     dp.callback_query.outer_middleware(DeveloperBlocksMiddleware())
     dp.my_chat_member.outer_middleware(DeveloperBlocksMiddleware())
+    # R70: سالفة نايا — آخر ميدلوير؛ يكمل معها بس لو زينا سكتت عن الرسالة (ما يوقف شي)
+    dp.message.outer_middleware(NayaConversationMiddleware())
     dp.my_chat_member.outer_middleware(AdminOnlyMiddleware())       # رفعوها/نزلوها ← تحدّث الحالة وتنبّه
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
@@ -287,6 +290,7 @@ async def main():
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(OutgoingPhotoBlurMiddleware())
     bot.session.middleware(ButtonColorMiddleware())   # كل الأزرار ملوّنة (اللوحات الملوّنة تبقى مثل ما هي)
+    bot.session.middleware(ZeenaReactionTracker())    # R70: نايا تعرف إذا زينا ردت على الرسالة
     await restore_contest_timers(bot)
     dp = build_dispatcher()
     updater.DISPATCHER = dp
