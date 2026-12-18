@@ -271,21 +271,17 @@ async def developer_audit_log(message: Message):
     await message.answer("\n".join(lines))
 
 
-@router.message(F.text.in_({"إحصائيات زينا", "احصائيات زينا", ".إحصائيات زينا", ".احصائيات زينا"}))
+STATS_COMMANDS = {"إحصائيات زينا", "احصائيات زينا", "حالة البوت", "احصائيات البوت", "إحصائيات البوت"}
+
+
+@router.message(F.text.in_(STATS_COMMANDS | {"." + command for command in STATS_COMMANDS}))
 async def developer_stats(message: Message):
+    """R62: إحصائيات كاملة (القروبات، المشتركين، الحاظرين، مكالمات الميوزك ونايا، أكثر القروبات شغل…)."""
     if not await _require_developer(message):
         return
-    groups = await one("SELECT COUNT(*) FROM groups_cfg")
-    active_users = await one("SELECT COUNT(DISTINCT user_id) FROM stats")
-    messages = await one("SELECT COALESCE(SUM(messages),0) FROM stats")
-    developers = await one("SELECT COUNT(*) FROM developer_team")
-    await message.answer(
-        "📊 <b>إحصائيات ZEENA العامة</b>\n"
-        f"المجموعات المسجلة: <b>{groups[0] if groups else 0}</b>\n"
-        f"الأعضاء النشطون المسجلون: <b>{active_users[0] if active_users else 0}</b>\n"
-        f"الرسائل المسجلة: <b>{messages[0] if messages else 0}</b>\n"
-        f"أعضاء الفريق المسجلون: <b>{developers[0] if developers else 0}</b>"
-    )
+    from zina.bot_stats import report
+
+    await message.answer(await report(), disable_web_page_preview=True)
 
 
 @router.message(F.text.in_({"فحص زينا", ".فحص زينا"}))

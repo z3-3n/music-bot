@@ -1232,6 +1232,15 @@ def fav_global_top(limit: int = 10) -> list[tuple[str, int]]:
     return [(title, count) for title, count in ranked[:limit]]
 
 
+def _stats_bump(kind: str, chat_id: int) -> None:
+    try:
+        from zina.bot_stats import bump
+
+        bump(kind, chat_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def record_play(track: Track) -> None:
     """عداد التشغيل العام (كل القروبات) لتوب «الأكثر تشغيل». ما يكسر التشغيل أبداً."""
     try:
@@ -1429,6 +1438,7 @@ async def start_track(st: ChatState, track: Track, status: Message | None = None
     st.mark_started(0)
     cancel_auto_leave(st.chat_id)
     record_play(track)
+    _stats_bump("music", st.chat_id)
     await show_panel(st, status)
     return "ok"
 
@@ -1663,6 +1673,7 @@ async def deliver_audio(chat_id: int, track: Track, reply_to: int | None, status
         if sent and sent.audio:
             track.file_id = sent.audio.file_id  # المرات الجاية من تلجرام بدل يوتيوب
         record_play(track)
+        _stats_bump("music", chat_id)
         if status:
             await delete(chat_id, status.message_id)
     except MusicError as exc:

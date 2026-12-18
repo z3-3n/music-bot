@@ -355,8 +355,18 @@ async def send(chat_id: int, text: str, reply_to: int | None = None, *, context_
             from zina.social import context
 
             context.add_naya(chat_id, original, message_id or 0)   # السياق يحفظ الأسماء مو المنشن
+            _stats_bump(chat_id)
             return message_id
     return None
+
+
+def _stats_bump(chat_id: int) -> None:
+    try:
+        from zina.bot_stats import bump
+
+        bump("naya", chat_id)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def send_voice(chat_id: int, ogg: bytes, *, duration: int = 0, reply_to: int | None = None,
@@ -402,5 +412,6 @@ async def send_voice(chat_id: int, ogg: bytes, *, duration: int = 0, reply_to: i
                 from zina.social import context
 
                 context.add_naya(chat_id, transcript, message_id or 0)
+            _stats_bump(chat_id)
             return message_id
     return None

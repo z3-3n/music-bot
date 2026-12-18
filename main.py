@@ -23,6 +23,7 @@ from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import BotCommand
 
 from zina.admin_gate import AdminOnlyMiddleware
+from zina.bot_stats import StatsMiddleware
 from zina.chat_watch import WatchMiddleware
 from zina.chat_watch import router as chat_watch_router
 from zina.ai_memory import cleanup_expired_messages
@@ -73,6 +74,7 @@ from zina.polls import router as polls_router
 from zina.profile_commands import router as profile_router
 from zina.rank_commands import router as rank_router
 from zina.call_all import router as call_all_router
+from zina.online_games import router as online_games_router
 from zina.whispers import router as whispers_router
 from zina.social import SocialObserverMiddleware, start_social, stop_social
 from zina.social import router as social_router
@@ -159,6 +161,7 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(AdminOnlyMiddleware())
     dp.edited_message.outer_middleware(AdminOnlyMiddleware())
     dp.callback_query.outer_middleware(AdminOnlyMiddleware())
+    dp.message.outer_middleware(StatsMiddleware())               # R62: عدادات «إحصائيات زينا» (ما يوقف شي)
     # نايا (زينا الاجتماعية): أول فحص — يعد النشاط، ورسائل حساب نايا نفسها زينا يتجاهلها.
     dp.message.outer_middleware(SocialObserverMiddleware())
     # 🌐 الحظر/الكتم العام: المحظور عام ينحظر أول ما يكتب أو يدخل أي قروب
@@ -206,6 +209,8 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(football_router)
     # 📣 «نادهم/ناديهم»: نص مطابق بالضبط، فما يمسك غيره
     dp.include_router(call_all_router)
+    # 🎮 R66 الألعاب الأونلاين: أوامرها مطابقة بالضبط، والنص بس من صاحب الدور بلعبة شغالة
+    dp.include_router(online_games_router)
     dp.include_router(group_controls_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)

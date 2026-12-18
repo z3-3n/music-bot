@@ -206,6 +206,13 @@ async def _deliver(bot: Bot, job: dict, chat_id: int):
         except TelegramRetryAfter as exc:
             await asyncio.sleep(min(float(exc.retry_after) + 1, 60))
         except TelegramForbiddenError:
+            if chat_id > 0:                                  # R62: حاظر البوت ← «إحصائيات زينا»
+                try:
+                    from zina.bot_stats import private_blocked
+
+                    private_blocked(chat_id)
+                except Exception:  # noqa: BLE001
+                    pass
             return None
         except TelegramAPIError as exc:
             text = str(exc).lower()

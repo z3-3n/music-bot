@@ -39,6 +39,7 @@ from zina.command_locks import (
 from zina.config import OWNER_IDS
 from zina.db import all_rows, ensure_group, execute, one
 from zina.developer_alerts import notify_group_event
+from zina.promote_admins import PROMOTE_ADMINS_PATTERN, promote_admins
 from zina.developers import is_developer
 from zina.group_controls import is_feature_enabled, set_feature_enabled
 from zina.member_names import linked_member_names, member_label
@@ -560,7 +561,7 @@ COMMAND_LOCK_ROLES = ["مالك المجموعة", "مالك اساسي", "ما�
 DEVELOPER_ONLY_COMMANDS = {
     "لوحة المطورين", "فريق زينا", "فريق المطورين", "رتبتي المطور", "صلاحياتي كمطور",
     "تعيين مطور", "سحب رتبة مطور", "سجل المطورين", "إحصائيات زينا",
-    "احصائيات زينا", "فحص زينا", "/dev",
+    "احصائيات زينا", "فحص زينا", "/dev", "حالة البوت", "احصائيات البوت", "إحصائيات البوت",
 }
 
 
@@ -1652,16 +1653,26 @@ async def _send_member_tags(m: Message, user_ids, extra_text="", title="نداء
         (m.chat.id,),
     )
     member_labels = {int(uid): member_label(display_name) for uid, _username, display_name in rows}
-    chunks = [unique_ids[i:i + 5] for i in range(0, len(unique_ids), 5)]
-    for index, chunk in enumerate(chunks):
+    # R65: 3 رسائل بالكثير (كانت رسالة لكل 5 أعضاء) — والتنبيه ينضاف لآخر رسالة بدل رسالة لحاله.
+    from zina.call_all import split_parts
+
+    # (القروبات الكبيرة جداً: 120 اسم بالكثير بالرسالة عشان حد تيليجرام 4096 حرف)
+    chunks = split_parts(unique_ids, max(3, -(-len(unique_ids) // 120)))
+    note = ("\n\nتنبيه: يشمل النداء الأعضاء الذين سبق أن تفاعلوا أمام زينا فقط؛ واجهة Telegram Bot API "
+            "لا تتيح جلب قائمة جميع أعضاء المجموعة.") if title in ("نداء للجميع", "تاك للكل") else ""
+    body = html.escape(extra_text.strip()) if extra_text and extra_text.strip() else f"📢 {title}"
+    for index, chunk in enumerate(chunks, 1):
         mentions = []
         for uid in chunk:
             label = member_labels.get(uid, member_label())
             mentions.append(f'<a href="tg://user?id={uid}">{html.escape(label)}</a>')
-        body = html.escape(extra_text.strip()) if extra_text and extra_text.strip() else f"📢 {title}"
-        await m.answer(body + "\n\n" + "، ".join(mentions))
-    if title in ("نداء للجميع", "تاك للكل"):
-        await m.answer("تنبيه: يشمل النداء الأعضاء الذين سبق أن تفاعلوا أمام زينا فقط؛ واجهة Telegram Bot API لا تتيح جلب قائمة جميع أعضاء المجموعة.")
+        part = f" ({index}/{len(chunks)})" if len(chunks) > 1 else ""
+        text = body + part + "\n\n" + "، ".join(mentions)
+        if index == len(chunks):
+            text += note
+        if index > 1:
+            await asyncio.sleep(1.0)
+        await m.answer(text)
 
 
 @router.message(F.text.regexp(TAG_ALL_PATTERN))
@@ -2103,6 +2114,10 @@ async def text_handler(m: Message):
         await m.reply(f"أرسل الإيموجي المتاح الذي تريد وضعه كتفاعل للكلمة «{html.escape(keyword)}».")
         return
 
+    if PROMOTE_ADMINS_PATTERN.fullmatch(text):
+        await promote_admins(m)              # R64: «رفع المشرفين» ← كلهم «مالك اساسي»
+        return
+
     if text.startswith((".رفع ", ".تنزيل ")):
         if not await is_feature_enabled(chat_id, "role_promotion"):
             await m.reply("ميزة رفع/تنزيل الرتب متوقفة لهذه المجموعة.")
@@ -2478,6 +2493,12 @@ async def text_handler(m: Message):
 
 @router.my_chat_member()
 async def bot_added(event: ChatMemberUpdated, bot: Bot):
+    try:                                                   # R62: «إحصائيات زينا» (القروبات/الحاظرين)
+        from zina.bot_stats import on_my_status
+
+        on_my_status(event)
+    except Exception:  # noqa: BLE001
+        logger.debug("bot stats status", exc_info=True)
     if event.new_chat_member.status in ("administrator","member"):
         await ensure_group(event.chat.id)
     elif event.chat.type != "private" and str(getattr(event.new_chat_member.status, "value",

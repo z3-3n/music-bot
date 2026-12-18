@@ -6,6 +6,7 @@
 - 👍 توب إعجابات الأعضاء     — أكثر أعضاء أخذوا لايكات على بروفايلهم
 - 💬 توب المتفاعلين          — مجموع رسائل العضو في كل القروبات
 - 💰 توب أصحاب النقاط بالبنك — الرصيد العالمي في بنك زينا
+- 🎮 توب الألعاب الأونلاين  — أكثر الأعضاء فوز (R66)
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ DIRECT = {
     "likes": ("الاعجابات", "الإعجابات", "اعجابات", "إعجابات", "اللايكات"),
     "active": ("المتفاعلين", "التفاعل", "المتفاعلين بالقروب"),
     "bank": ("البنك", "النقاط", "الفلوس", "الاغنياء", "الأغنياء"),
+    "games": ("الالعاب", "الألعاب", "الالعاب الاونلاين", "الألعاب الأونلاين"),
 }
 SECTIONS = {
     "fav": "❤️ توب الأغاني المفضلة",
@@ -38,6 +40,7 @@ SECTIONS = {
     "likes": "👍 توب إعجابات الأعضاء",
     "active": "💬 توب المتفاعلين",
     "bank": "💰 توب أصحاب النقاط بالبنك",
+    "games": "🎮 توب الألعاب الأونلاين",
 }
 MEDALS = ("🥇", "🥈", "🥉")
 
@@ -95,6 +98,13 @@ async def section_text(key: str) -> str:
         )
         lines = await _members_lines(rows, "رسالة")
         empty = "ما فيه تفاعل مسجل للحين."
+    elif key == "games":
+        rows = await all_rows(
+            "SELECT user_id,SUM(wins) w FROM online_game_stats GROUP BY user_id HAVING w>0 "
+            "ORDER BY w DESC,user_id LIMIT ?", (TOP_LIMIT,),
+        )
+        lines = await _members_lines(rows, "فوز")
+        empty = "ما أحد فاز بالألعاب الأونلاين للحين."
     else:
         rows = await all_rows(
             "SELECT user_id,points FROM points WHERE chat_id=0 AND points>0 ORDER BY points DESC,user_id LIMIT ?",

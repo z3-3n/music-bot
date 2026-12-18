@@ -57,7 +57,7 @@ class TopTests(unittest.IsolatedAsyncioTestCase):
         await tops.top_command(message)
         self.assertIn("كل القروبات", message.reply.await_args.args[0])
         self.assertEqual(datas(message.reply.await_args.kwargs["reply_markup"]),
-                         ["top:fav", "top:plays", "top:likes", "top:active", "top:bank"])
+                         ["top:fav", "top:plays", "top:likes", "top:active", "top:bank", "top:games"])  # R66
 
     async def test_song_tops_are_global(self):
         a, b = track("أغنية أ"), track("أغنية ب")

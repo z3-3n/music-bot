@@ -56,9 +56,9 @@ class CallAllTests(unittest.IsolatedAsyncioTestCase):
         text = call_all.hidden_mentions([1, 2])
         self.assertEqual(text, '<a href="tg://user?id=1">\u200c</a><a href="tg://user?id=2">\u200c</a>')
 
-    async def test_photo_card_then_batches_of_five(self):
+    async def test_three_messages_at_most_and_not_empty(self):
         m = _message()
-        members = [7, 999] + list(range(10, 22))  # المنادي والبوت ما ينذكرون
+        members = [7, 999] + list(range(10, 22))  # المنادي والبوت ما ينذكرون (12 عضو)
         with self._rows(members):
             await call_all.call_everyone(m)
         m.answer_photo.assert_awaited_once()
@@ -68,21 +68,33 @@ class CallAllTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(caption.startswith("📣 <b>نداء للجميع</b>"))
         self.assertIn("CARD-TEXT", caption)
         self.assertEqual(kwargs["reply_markup"], "KEYBOARD")
-        self.assertEqual(caption.count("tg://user?id="), 5)
-        self.assertNotIn("tg://user?id=7\"", caption)
+        mentioned = [int(part.split('"')[0]) for part in caption.split("tg://user?id=")[1:]]
         self.card.assert_awaited_once_with(m.bot, -100, m.from_user)
         sent = m.bot.send_message.await_args_list
-        self.assertEqual(len(sent), 2)  # 12 عضو = 5 بالصورة + 5 + 2
-        mentioned = []
-        for call in sent:
+        self.assertEqual(len(sent), 2)                 # R65: 3 رسائل بالكثير (البطاقة + 2)
+        for number, call in enumerate(sent, 2):
             text = call.args[1]
-            self.assertTrue(text.startswith("📣"))
-            self.assertTrue(text.endswith("⬆️"))
+            self.assertTrue(text.startswith(f"📣 تكملة النداء ({number}/3) ⬆️"))   # مكتوب فيها شي
             self.assertEqual(call.kwargs["reply_to_message_id"], 50)
             mentioned += [int(part.split('"')[0]) for part in text.split("tg://user?id=")[1:]]
-        self.assertEqual(mentioned, list(range(15, 22)))
-        self.assertNotIn(999, mentioned)
+        self.assertEqual(mentioned, list(range(10, 22)))
         self.assertEqual(self.sleep.await_count, 2)
+
+    async def test_many_members_still_three_messages(self):
+        m = _message()
+        with self._rows(list(range(1000, 1150))):
+            await call_all.call_everyone(m)
+        self.assertEqual(m.bot.send_message.await_count, 2)
+        caption = m.answer_photo.await_args.kwargs["caption"]
+        total = caption.count("tg://user?id=") + sum(c.args[1].count("tg://user?id=")
+                                                     for c in m.bot.send_message.await_args_list)
+        self.assertEqual(total, 150)
+
+    def test_split_parts(self):
+        self.assertEqual(call_all.split_parts([]), [])
+        self.assertEqual(call_all.split_parts([1, 2, 3]), [[1, 2, 3]])
+        self.assertEqual(len(call_all.split_parts(list(range(8)))), 2)
+        self.assertEqual(len(call_all.split_parts(list(range(400)))), 3)
 
     async def test_cooldown_blocks_second_call(self):
         m = _message()
