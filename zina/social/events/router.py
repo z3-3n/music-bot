@@ -1,5 +1,5 @@
 """أوامر وأزرار الفعاليات. ما يمسك إلا أوامر الفعاليات بالضبط (مطابقة كاملة) وأزرار nev:،
-وفي وقت الفعالية: الإجابة الصح في «خمن المشهور» والنكت اللي ترد على بطاقة «ملك الضحك» —
+وفي وقت الفعالية: الإجابة الصح في «خمن المشهور» و«اكتشف الأغنية» والنكت اللي ترد على بطاقة «ملك الضحك» —
 وحتى هذي تكمل بعدها لزينا عادي (الحماية والإحصائيات ما تتأثر).
 كل شي هنا يشتغل بس بالقروبات اللي نايا مفعّلة فيها.
 """
@@ -13,7 +13,7 @@ from aiogram.filters import BaseFilter
 from aiogram.types import CallbackQuery, Message
 
 from zina.social import settings
-from zina.social.events import core, debate, guess, jokes, pulse, teams, whois
+from zina.social.events import core, debate, guess, jokes, pulse, song, teams, whois
 
 log = logging.getLogger("zina.social.events")
 router = Router(name="zeena_social_events")
@@ -22,6 +22,12 @@ START_COMMANDS = {
     "مع او ضد": debate.KIND, "مع أو ضد": debate.KIND,
     "فريق ضد فريق": teams.KIND,
     "خمن المشهور": guess.KIND,
+    # R71: «اكتشف الشخصية المشهورة» + «اكتشف الأغنية» (بالهاء والتاء)
+    **{f"{verb} {what}": guess.KIND for verb in ("اكتشف", "اكتشفي", "خمن")
+       for what in ("الشخصية المشهورة", "الشخصيه المشهوره", "الشخصية", "الشخصيه", "الشخصية المشهوره",
+                    "الشخصيه المشهورة", "المشهور")},
+    **{f"{verb} {what}": song.KIND for verb in ("اكتشف", "اكتشفي", "خمن")
+       for what in ("الاغنية", "الأغنية", "الاغنيه", "الأغنيه", "الاغنيه المشهوره")},
     "من معنا": whois.KIND,
     "ملك الضحك": jokes.KIND,
 }
@@ -60,6 +66,26 @@ class GuessAnswer(BaseFilter):
         return guess.matches(message.text, ev.data["person"]) and not find_insult(message.text)
 
 
+class SongAnswer(BaseFilter):
+    """R71 «اكتشف الأغنية»: اسم الأغنية صح (يفوز) أو المغني بس (تلميح مرة وحدة)."""
+
+    async def __call__(self, message: Message):
+        ev = core.running(message.chat.id)
+        if ev is None or ev.kind != song.KIND or ev.stage != "open" or not message.text:
+            return False
+        if message.from_user is None or message.from_user.is_bot:
+            return False
+        from zina.profanity import find_insult
+
+        if find_insult(message.text):
+            return False
+        if song.matches(message.text, ev.data["song"]):
+            return {"song_result": "win"}
+        if song.artist_only(message.text, ev.data["song"]):
+            return {"song_result": "artist"}
+        return False
+
+
 class JokeEntry(BaseFilter):
     async def __call__(self, message: Message) -> bool:
         ev = core.running(message.chat.id)
@@ -72,7 +98,8 @@ class JokeEntry(BaseFilter):
 def menu_markup():
     rows = [[core.button(debate.TITLE, "nev:go:debate"), core.button(teams.TITLE, "nev:go:teams")],
             [core.button(guess.TITLE, "nev:go:guess"), core.button(whois.TITLE, "nev:go:whois")],
-            [core.button(jokes.TITLE, "nev:go:jokes"), core.button("نبض القروب ❤️", "nev:pulse")]]
+            [core.button(jokes.TITLE, "nev:go:jokes"), core.button(song.TITLE, "nev:go:song")],
+            [core.button("نبض القروب ❤️", "nev:pulse")]]
     return core.markup(rows)
 
 
@@ -80,7 +107,8 @@ MENU_TEXT = (
     "🎉 <b>فعاليات القروب</b>\nاختار فعالية (للأدمن وفوق) — أو اكتب اسمها:\n\n"
     "⚖️ «مع أو ضد» — عبارة وتصويت ونقاش\n"
     "⚔️ «فريق ضد فريق» — فريقين و5 أسئلة\n"
-    "🎭 «خمن المشهور» — تلميحات وأسرع واحد يعرف\n"
+    "🎭 «اكتشف الشخصية المشهورة» — تلميحات وأسرع واحد يعرف\n"
+    "🎵 «اكتشف الأغنية» — بداية أغنية وأسرع واحد يعرف اسمها\n"
     "👀 «من معنا» — مين موجود ونتعرف\n"
     "😂 «ملك الضحك» — نكت وتصويت\n"
     "❤️ «نبض القروب» — حالة القروب (للكل)\n"
@@ -105,6 +133,11 @@ async def _start(bot, chat_id: int, user_id: int, kind: str) -> str:
         return DENIED
     if core.running(chat_id):
         return await _busy_text(chat_id)
+    if kind == song.KIND:                                   # تحميل المقطع ياخذ ثواني ← بالخلفية
+        if chat_id in song._BUSY:
+            return "🎵 لحظة، المقطع يتجهز…"
+        core.spawn(events.start(kind, chat_id, user_id))
+        return ""
     ev = await events.start(kind, chat_id, user_id)
     return "" if ev is not None else "ما قدرت أنزل الفعالية 😑 جرب بعد شوي"
 
@@ -146,6 +179,14 @@ async def guess_answer(message: Message):
     ev = core.running(message.chat.id)
     if ev is not None:
         core.spawn(guess.answer(ev, message))
+    raise SkipHandler
+
+
+@router.message(SongAnswer())
+async def song_answer(message: Message, song_result: str):
+    ev = core.running(message.chat.id)
+    if ev is not None:
+        core.spawn(song.answer(ev, message) if song_result == "win" else song.artist_hint(ev, message))
     raise SkipHandler
 
 
