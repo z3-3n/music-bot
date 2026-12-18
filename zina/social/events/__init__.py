@@ -1,5 +1,7 @@
 """فعاليات نايا (المرحلة 4): مع أو ضد ⚖️ · فريق ضد فريق ⚔️ · اكتشف الشخصية المشهورة 🎭 · من معنا؟ 👀 · ملك الضحك 😂
-· اكتشف الأغنية 🎵 (R71) + نبض القروب ❤️.
+· اكتشف الأغنية 🎵 (R71)
+· R72: أكمل المثل 📜 · من القائل؟ 🖋️ · اكتشف المسلسل/الفيلم 🎬 · أكمل الأغنية 🎤 · الكلمة الممنوعة 🚫 · صح ولا خطأ ✅❌
++ نبض القروب ❤️.
 
 - الأدمن (وفوق) يبدأها بأمر أو من قائمة «فعاليات».
 - ونايا تبدأ وحدة لحالها لما القروب ميت: سالفتين ورا بعض محد رد عليها ← الدور الجاي فعالية بدل سالفة
@@ -11,9 +13,10 @@ import random
 import time
 
 from zina.social import db
-from zina.social.events import core, debate, guess, jokes, song, teams, whois
+from zina.social.events import core, debate, forbidden, guess, jokes, song, teams, truefalse, whois
+from zina.social.events.textquiz import QUIZZES
 
-KINDS = {m.KIND: m for m in (debate, teams, guess, whois, jokes, song)}
+KINDS = {m.KIND: m for m in (debate, teams, guess, whois, jokes, song, forbidden, truefalse, *QUIZZES.values())}
 AUTO_KINDS = (debate.KIND, guess.KIND, whois.KIND)      # تمشي حتى لو اللي موجودين قليل
 AUTO_AFTER_UNANSWERED = 2
 AUTO_GAP = 2 * 3600

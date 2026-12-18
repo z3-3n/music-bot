@@ -13,7 +13,8 @@ from aiogram.filters import BaseFilter
 from aiogram.types import CallbackQuery, Message
 
 from zina.social import settings
-from zina.social.events import core, debate, guess, jokes, pulse, song, teams, whois
+from zina.social.events import core, debate, forbidden, guess, jokes, pulse, song, teams, truefalse, whois
+from zina.social.events.textquiz import QUIZZES, lyric, movie, proverb, quote
 
 log = logging.getLogger("zina.social.events")
 router = Router(name="zeena_social_events")
@@ -28,6 +29,16 @@ START_COMMANDS = {
                     "الشخصيه المشهورة", "المشهور")},
     **{f"{verb} {what}": song.KIND for verb in ("اكتشف", "اكتشفي")       # «خمن الاغنية» = لعبة زينا بالإيموجي
        for what in ("الاغنية", "الأغنية", "الاغنيه", "الأغنيه", "الاغنيه المشهوره")},
+    # R72: ألعاب نايا الست
+    "اكمل المثل": proverb.KIND, "أكمل المثل": proverb.KIND, "كمل المثل": proverb.KIND,
+    "من القائل": quote.KIND, "مين القائل": quote.KIND, "من قائلها": quote.KIND,
+    "اكتشف المسلسل": movie.KIND, "اكتشف الفيلم": movie.KIND, "اكتشف المسلسل او الفيلم": movie.KIND,
+    "اكتشف المسلسل/الفيلم": movie.KIND, "اكتشف الفلم": movie.KIND,
+    "اكمل الاغنية": lyric.KIND, "أكمل الأغنية": lyric.KIND, "اكمل الاغنيه": lyric.KIND, "أكمل الاغنية": lyric.KIND,
+    "كمل الاغنية": lyric.KIND, "كمل الاغنيه": lyric.KIND,
+    "الكلمة الممنوعة": forbidden.KIND, "الكلمه الممنوعه": forbidden.KIND, "الكلمة الممنوعه": forbidden.KIND,
+    "صح ولا خطأ": truefalse.KIND, "صح ولا خطا": truefalse.KIND, "صح او خطأ": truefalse.KIND, "صح او خطا": truefalse.KIND,
+    "صح ام خطأ": truefalse.KIND,
     "من معنا": whois.KIND,
     "ملك الضحك": jokes.KIND,
 }
@@ -86,6 +97,29 @@ class SongAnswer(BaseFilter):
         return False
 
 
+class QuizAnswer(BaseFilter):
+    """R72: الجواب الصح في أكمل المثل / من القائل / اكتشف المسلسل / أكمل الأغنية."""
+
+    async def __call__(self, message: Message) -> bool:
+        ev = core.running(message.chat.id)
+        if ev is None or ev.kind not in QUIZZES or ev.stage != "open" or not message.text:
+            return False
+        if message.from_user is None or message.from_user.is_bot:
+            return False
+        from zina.profanity import find_insult
+
+        return QUIZZES[ev.kind].matches(message.text, ev.data["item"]) and not find_insult(message.text)
+
+
+class ForbiddenWatch(BaseFilter):
+    """R72 «الكلمة الممنوعة»: كل رسالة وقت اللعبة (وتكمل لزينا عادي)."""
+
+    async def __call__(self, message: Message) -> bool:
+        ev = core.running(message.chat.id)
+        return bool(ev is not None and ev.kind == forbidden.KIND and ev.stage == "open" and message.text
+                    and message.from_user is not None and not message.from_user.is_bot)
+
+
 class JokeEntry(BaseFilter):
     async def __call__(self, message: Message) -> bool:
         ev = core.running(message.chat.id)
@@ -99,6 +133,9 @@ def menu_markup():
     rows = [[core.button(debate.TITLE, "nev:go:debate"), core.button(teams.TITLE, "nev:go:teams")],
             [core.button(guess.TITLE, "nev:go:guess"), core.button(whois.TITLE, "nev:go:whois")],
             [core.button(jokes.TITLE, "nev:go:jokes"), core.button(song.TITLE, "nev:go:song")],
+            [core.button(proverb.TITLE, "nev:go:proverb"), core.button(quote.TITLE, "nev:go:quote")],
+            [core.button(movie.TITLE, "nev:go:movie"), core.button(lyric.TITLE, "nev:go:lyric")],
+            [core.button(forbidden.TITLE, "nev:go:forbid"), core.button(truefalse.TITLE, "nev:go:tf")],
             [core.button("نبض القروب ❤️", "nev:pulse")]]
     return core.markup(rows)
 
@@ -109,6 +146,8 @@ MENU_TEXT = (
     "⚔️ «فريق ضد فريق» — فريقين و5 أسئلة\n"
     "🎭 «اكتشف الشخصية المشهورة» — تلميحات وأسرع واحد يعرف\n"
     "🎵 «اكتشف الأغنية» — بداية أغنية وأسرع واحد يعرف اسمها\n"
+    "📜 «أكمل المثل» · 🖋️ «من القائل» · 🎬 «اكتشف المسلسل» · 🎤 «أكمل الأغنية»\n"
+    "🚫 «الكلمة الممنوعة» — اللي يقولها يطلع · ✅❌ «صح ولا خطأ» — 5 جولات بأزرار\n"
     "👀 «من معنا» — مين موجود ونتعرف\n"
     "😂 «ملك الضحك» — نكت وتصويت\n"
     "❤️ «نبض القروب» — حالة القروب (للكل)\n"
@@ -190,6 +229,22 @@ async def song_answer(message: Message, song_result: str):
     raise SkipHandler
 
 
+@router.message(QuizAnswer())
+async def quiz_answer(message: Message):
+    ev = core.running(message.chat.id)
+    if ev is not None and ev.kind in QUIZZES:
+        core.spawn(QUIZZES[ev.kind].answer(ev, message))
+    raise SkipHandler
+
+
+@router.message(ForbiddenWatch())
+async def forbidden_watch(message: Message):
+    ev = core.running(message.chat.id)
+    if ev is not None:
+        core.spawn(forbidden.observe(ev, message))
+    raise SkipHandler
+
+
 @router.message(JokeEntry())
 async def joke_entry(message: Message):
     ev = core.running(message.chat.id)
@@ -243,6 +298,10 @@ async def event_button(callback: CallbackQuery):
             if len(parts) == 5 and parts[2] == "a" and parts[3].isdigit() and parts[4].isdigit():
                 await callback.answer(await teams.answer(ev, user, int(parts[3]), int(parts[4])))
                 return
+        if action == "tf" and len(parts) == 4 and parts[2].isdigit() and parts[3] in {"t", "f"} \
+                and ev is not None and ev.kind == truefalse.KIND and callback.message.message_id == ev.card_id:
+            await callback.answer(truefalse.vote(ev, user, int(parts[2]), parts[3]))
+            return
         if action == "jok" and len(parts) == 3 and parts[2].isdigit() and _same_card(ev, callback, jokes.KIND, "vote"):
             await callback.answer(jokes.vote(ev, user, int(parts[2])))
             return
