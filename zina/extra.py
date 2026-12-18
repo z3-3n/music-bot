@@ -211,6 +211,9 @@ class AICompanionFilter(BaseFilter):
             return False
         if not (ZINA_CALL_PATTERN.search(text) or _is_reply_to_zeena(message)):
             return False
+        # المرحلة 1: بالقروبات الردود الثابتة تتبع «الردود العامة» (مقفلة افتراضياً)
+        if message.chat.type != "private" and not await is_feature_enabled(message.chat.id, "group_replies"):
+            return False
         # زينا ما يسولف بالذكاء: يرد بس بالردود الثابتة (السوالف للشخصية «نايا»).
         from zina.fixed_replies import is_name_only, match_index
 

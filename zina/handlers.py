@@ -8,7 +8,6 @@ import time
 import unicodedata
 from collections import defaultdict, deque
 from datetime import UTC, datetime
-from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
@@ -101,7 +100,7 @@ FEATURE_PANEL_SETTINGS = (
     ("protection_master", "الحماية الرئيسية", True),
     ("id_enabled", "بطاقة الآيدي", True),
     ("responses_enabled", "الردود", True),
-    ("group_replies", "الردود العامة", True),
+    ("group_replies", "الردود العامة", False),
     ("whispers", "الهمس", True),
     ("role_promotion", "رفع الرتب", True),
     ("kick_commands", "أوامر الطرد", True),
@@ -1544,17 +1543,12 @@ async def edited_message_protection(m: Message):
 def _welcome_caption(chat, user) -> str:
     display_name = html.escape(user.full_name)
     group_name = html.escape(chat.title or "المجموعة")
-    username = f'<a href="tg://user?id={user.id}">@{html.escape(user.username)}</a>' if user.username else "لا يوجد"
-    joined_at = datetime.now(ZoneInfo("Asia/Aden")).strftime("%Y/%m/%d — %I:%M %p")
+    # المرحلة 1 (منع الإزعاج): الترحيب مختصر — سطرين + سطر معلومات واحد
+    username = f' · 🔗 <a href="tg://user?id={user.id}">@{html.escape(user.username)}</a>' if user.username else ""
     return (
         f"حيا وقوا يا <b>{display_name}</b>، نورت <b>{group_name}</b>\n"
-        "أهم شيء الأخلاق ورخاي الطبع والرقدة بحين والالتزام بالقوانين، "
-        "وخذ راحتك وافتهن وأنس، لا تدفع لا إيجار ولا شي 😹🌹\n"
-        "━━━━━━━━━━━━━━\n"
-        f"👤 الاسم: {display_name}\n"
-        f"🔗 اليوزر: {username}\n"
-        f"🆔 الآيدي: <code>{user.id}</code>\n"
-        f"🕒 تاريخ ووقت الانضمام: {joined_at}"
+        "أهم شيء الأخلاق والالتزام بالقوانين، وخذ راحتك لا تدفع لا إيجار ولا شي 😹🌹\n"
+        f"🆔 <code>{user.id}</code>{username}"
     )
 
 
@@ -1601,7 +1595,7 @@ async def welcome_channel_member(update: ChatMemberUpdated):
 
 @router.message(F.video_chat_started)
 async def video_chat_started_notice(m: Message):
-    await m.answer("🎙️ بدأت المحادثة الصوتية في المجموعة. حيّاكم الله!")
+    await m.answer("🎙️ بدأت المكالمة، حيّاكم")
     try:  # مراقب السب بالمكالمات (إذا مفعّل لهذا القروب) يدخل المكالمة فوراً
         from zina.music.voice_guard import on_video_chat_started
         on_video_chat_started(m.chat.id)
@@ -1618,8 +1612,8 @@ async def video_chat_ended_notice(m: Message):
         logger.exception("voice guard end hook failed")
     duration = getattr(m.video_chat_ended, "duration", 0) or 0
     minutes, seconds = divmod(duration, 60)
-    elapsed = f" واستمرت {minutes} دقيقة و{seconds} ثانية" if duration else ""
-    await m.answer(f"🔔 انتهت المحادثة الصوتية{elapsed}. شكراً لكل من شارك.")
+    elapsed = f" ({minutes}د {seconds}ث)" if duration else ""
+    await m.answer(f"🔔 انتهت المكالمة{elapsed}")
 
 
 @router.message(F.video_chat_participants_invited)
@@ -1632,7 +1626,7 @@ async def video_chat_invited_notice(m: Message):
         for user in invited if not user.is_bot
     ]
     if mentions:
-        await m.answer("📣 تمت دعوة " + "، ".join(mentions) + " إلى المحادثة الصوتية. ننتظركم!")
+        await m.answer("📣 دعوة للمكالمة: " + "، ".join(mentions))
 
 
 TAG_ALL_PATTERN = re.compile(r"^\.(?:تاك للكل|@all)(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
@@ -1641,6 +1635,10 @@ TAG_ROLE_PATTERN = re.compile(
     r"^\.تاك لل(مشرفين|مالكين|اساسيين|الاساسيين|الأساسيين|منشئين|المنشئين|مدراء|المدراء|ادمنية|الادمنية|مميزين|مستثنين|مالكين الأساسيين|مالكين الاساسيين|مطورين|مطورين الثانويين)(?:\s+(.*))?$",
     re.DOTALL,
 )
+
+
+TAG_MAX_MESSAGES = 2
+TAG_NAMES_PER_MESSAGE = 120  # حد تيليجرام 4096 حرف بالرسالة
 
 
 async def _send_member_tags(m: Message, user_ids, extra_text="", title="نداء"):
@@ -1653,13 +1651,12 @@ async def _send_member_tags(m: Message, user_ids, extra_text="", title="نداء
         (m.chat.id,),
     )
     member_labels = {int(uid): member_label(display_name) for uid, _username, display_name in rows}
-    # R65: 3 رسائل بالكثير (كانت رسالة لكل 5 أعضاء) — والتنبيه ينضاف لآخر رسالة بدل رسالة لحاله.
+    # المرحلة 1 (منع الإزعاج): رسالتين بالكثير (كانت 3 أو أكثر). القائمة مرتبة من الأحدث
+    # تفاعلاً، فلو القروب كبير جداً ينادى أحدث TAG_NAMES_PER_MESSAGE×2 عضو.
     from zina.call_all import split_parts
 
-    # (القروبات الكبيرة جداً: 120 اسم بالكثير بالرسالة عشان حد تيليجرام 4096 حرف)
-    chunks = split_parts(unique_ids, max(3, -(-len(unique_ids) // 120)))
-    note = ("\n\nتنبيه: يشمل النداء الأعضاء الذين سبق أن تفاعلوا أمام زينا فقط؛ واجهة Telegram Bot API "
-            "لا تتيح جلب قائمة جميع أعضاء المجموعة.") if title in ("نداء للجميع", "تاك للكل") else ""
+    unique_ids = unique_ids[:TAG_MAX_MESSAGES * TAG_NAMES_PER_MESSAGE]
+    chunks = split_parts(unique_ids, TAG_MAX_MESSAGES)
     body = html.escape(extra_text.strip()) if extra_text and extra_text.strip() else f"📢 {title}"
     for index, chunk in enumerate(chunks, 1):
         mentions = []
@@ -1668,8 +1665,6 @@ async def _send_member_tags(m: Message, user_ids, extra_text="", title="نداء
             mentions.append(f'<a href="tg://user?id={uid}">{html.escape(label)}</a>')
         part = f" ({index}/{len(chunks)})" if len(chunks) > 1 else ""
         text = body + part + "\n\n" + "، ".join(mentions)
-        if index == len(chunks):
-            text += note
         if index > 1:
             await asyncio.sleep(1.0)
         await m.answer(text)
@@ -1682,7 +1677,9 @@ async def tag_everyone(m: Message):
         return
     match = TAG_ALL_PATTERN.fullmatch(m.text.strip())
     extra_text = match.group(1).strip() if match and match.group(1) else ""
-    rows = await all_rows("SELECT user_id FROM user_group_directory WHERE chat_id=?", (m.chat.id,))
+    rows = await all_rows(
+        "SELECT user_id FROM user_group_directory WHERE chat_id=? ORDER BY updated_at DESC", (m.chat.id,),
+    )
     await _send_member_tags(m, [row[0] for row in rows], extra_text, "تاك للكل")
 
 

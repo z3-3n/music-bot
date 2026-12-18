@@ -89,9 +89,11 @@ async def is_content_locked(chat_id: int, content_type: str) -> bool:
 
 
 _TEXT_LOCK_PATTERNS = {
-    "insults": re.compile(r"(?:يا\s*)?(?:كلب|حمار|غبي|احمق|أحمق|تافه|حقير|لعين)", re.IGNORECASE),
-    "adult": re.compile(r"(?:إباحي|اباحي|سكس|porn|xxx|nudes?)", re.IGNORECASE),
-    "blasphemy": re.compile(r"(?:كفر|كافر|ملحد)", re.IGNORECASE),
+    # المرحلة 1: كلمة كاملة بس (كانت تمسك «كلبي/تحقير/كفرات» وتحذف رسائل عادية)،
+    # و«كلب/لعين» شلناها — مزح مو سب (قرار المالك). الباقي بقائمة words.txt.
+    "insults": re.compile(r"(?<!\w)(?:يا\s*)?(?:حمار|غبي|احمق|أحمق|تافه|حقير)(?!\w)", re.IGNORECASE),
+    "adult": re.compile(r"(?<!\w)(?:إباحي|اباحي|سكس|porn|xxx|nudes?)(?!\w)", re.IGNORECASE),
+    "blasphemy": re.compile(r"(?<!\w)(?:ال|يا\s*)?(?:كافر|ملحد)(?!\w)", re.IGNORECASE),
 }
 _LINK_RE = re.compile(r"(?:https?://|www\.|t\.me/|telegram\.me/)", re.IGNORECASE)
 _USERNAME_RE = re.compile(r"(?<![\w])@[A-Za-z0-9_]{3,32}")

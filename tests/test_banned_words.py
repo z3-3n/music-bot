@@ -1,4 +1,4 @@
-"""«منع + الكلمة» (item 3)."""
+"""«منع كلمة + الكلمة» (item 3؛ المرحلة 1: الأمر صار «منع كلمة» والمطابقة كلمة كاملة)."""
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -24,15 +24,25 @@ def make_message(text, user_id=55, message_id=1):
 
 
 class MatchingTests(unittest.TestCase):
-    def test_normalized_substring_matching(self):
+    def test_normalized_whole_word_matching(self):
         self.assertEqual(BW.find_banned("يا كَلِمـة سيئة", ["كلمة"]), "كلمة")
         self.assertEqual(BW.find_banned("أهلاً", ["اهلا"]), "اهلا")
         self.assertIsNone(BW.find_banned("رسالة عادية", ["كلمة"]))
         self.assertIsNone(BW.find_banned("", ["كلمة"]))
 
+    def test_part_of_a_word_is_not_banned(self):
+        self.assertIsNone(BW.find_banned("انكسر الكاس", ["كس"]))
+        self.assertIsNone(BW.find_banned("زفتها", ["زفت"]))
+        self.assertEqual(BW.find_banned("يا زفت", ["زفت"]), "زفت")
+        self.assertEqual(BW.find_banned("والزفت", ["زفت"]), "زفت")
+        self.assertEqual(BW.find_banned("هذا كلام زفت مره", ["كلام زفت"]), "كلام زفت")
+
     def test_word_commands_are_never_deleted_by_the_filter(self):
-        self.assertTrue(BW._is_word_command("منع كلمة"))
-        self.assertTrue(BW._is_word_command("الغاء منع كلمة"))
+        self.assertTrue(BW._is_word_command("منع كلمة زفت"))
+        self.assertTrue(BW._is_word_command("منع كلمه زفت"))
+        self.assertTrue(BW._is_word_command("الغاء منع كلمة زفت"))
+        self.assertTrue(BW._is_word_command("الغاء منع زفت"))
+        self.assertFalse(BW._is_word_command("منع زفت"))
         self.assertFalse(BW._is_word_command("كلمة"))
 
 
@@ -92,9 +102,9 @@ class BannedWordsFlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_manager_bans_word_and_member_message_is_deleted(self):
         self.power.return_value = 300
-        await self.feed("منع زفت")
+        await self.feed("منع كلمة زفت")
         self.assertEqual(await db.one("SELECT word FROM banned_words WHERE chat_id=-100123"), ("زفت",))
-        self.assertIn("منع زفت", self.deleted)  # the command itself is hidden
+        self.assertIn("منع كلمة زفت", self.deleted)  # the command itself is hidden
         self.power.return_value = 0
         self.deleted.clear()
         await self.feed("انت زفت والله", user_id=77)
@@ -121,14 +131,26 @@ class BannedWordsFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await db.one("SELECT COUNT(*) FROM banned_words"), (0,))
         self.assertEqual(self.downstream, [".منع الروابط تشغيل", ".منع التكرار ايقاف"])
 
+    async def test_old_form_without_kalima_no_longer_bans(self):
+        self.power.return_value = 300
+        await self.feed("منع الدخول بدون اذن")
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM banned_words"), (0,))
+        self.assertIn("منع الدخول بدون اذن", self.downstream)
+
     async def test_unban_and_list(self):
         self.power.return_value = 300
-        await self.feed("منع زفت")
+        await self.feed("منع كلمة زفت")
         await self.feed("الكلمات الممنوعة")
         self.assertIn("زفت", self.replies[-1])
-        await self.feed("الغاء منع زفت")
+        await self.feed("الغاء منع كلمة زفت")
         self.assertEqual(await db.one("SELECT COUNT(*) FROM banned_words"), (0,))
         self.assertIn("ألغيت", self.replies[-1])
+
+    async def test_old_word_can_still_be_unbanned_without_kalima(self):
+        self.power.return_value = 300
+        await db.execute("INSERT INTO banned_words(chat_id,word) VALUES(-100123,'زفت')")
+        await self.feed("الغاء منع زفت")
+        self.assertEqual(await db.one("SELECT COUNT(*) FROM banned_words"), (0,))
 
     async def test_edited_message_is_checked_too(self):
         await db.execute("INSERT INTO banned_words(chat_id,word) VALUES(-100123,'زفت')")

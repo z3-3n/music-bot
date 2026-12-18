@@ -170,7 +170,7 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(CommandTextMiddleware())
     # Apply command and content locks before handler filters, including to media.
     dp.message.outer_middleware(CommandLockMiddleware())
-    # «منع + الكلمة»: banned words are deleted (also when edited in) unless exempt.
+    # «منع كلمة + الكلمة»: banned words are deleted (also when edited in) unless exempt.
     dp.message.outer_middleware(BannedWordsMiddleware())
     dp.edited_message.outer_middleware(BannedWordsMiddleware())
     # التنظيف التلقائي/الذكي: يجدول الحذف فقط ولا يوقف بقية المعالجات.
@@ -188,7 +188,7 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(broadcast_router)
     # 🌐 «حظر عام / كتم عام» (للمطور الثانوي ومالك البوت) — قبل «حظر» العادي عشان ما يفهم «عام» كيوزر
     dp.include_router(global_bans_router)
-    dp.include_router(developer_blocks_router)       # قبل «منع <كلمة>» (banned_words)
+    dp.include_router(developer_blocks_router)       # قبل «منع كلمة <الكلمة>» (banned_words)
     dp.include_router(chat_watch_router)             # «مراقبة قروب» لمطور البوت
     dp.include_router(like_gifts_router)
     dp.include_router(updater_router)

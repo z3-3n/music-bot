@@ -187,6 +187,12 @@ class AICompanionTests(unittest.IsolatedAsyncioTestCase):
 
         companion = AICompanionFilter()
         to_zeena = SimpleNamespace(from_user=SimpleNamespace(id=9000, is_bot=True))
+        # المرحلة 1 (R67): بالقروب تتبع «الردود العامة» المقفلة افتراضياً
+        self.assertFalse(await companion(self.message("يا زينا السلام عليكم", 10)))
+        self.assertFalse(await companion(self.message("زينا", 10)))
+        await db_module.execute(
+            "INSERT INTO feature_settings(chat_id,feature,enabled) VALUES(-100500,'group_replies',1)"
+        )
         self.assertTrue(await companion(self.message("يا زينا السلام عليكم", 10)))
         self.assertTrue(await companion(self.message("زينا", 10)))
         self.assertTrue(await companion(self.message("شكرا", 10, reply_to_message=to_zeena)))

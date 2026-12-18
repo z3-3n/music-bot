@@ -117,7 +117,7 @@ class CallChatGuardTests(unittest.IsolatedAsyncioTestCase):
     async def test_repeated_swears_are_all_deleted_but_punished_once_a_minute(self):
         await self._enable("call")
         await G.handle_call_message(CALL, call_message("يا حمار", message_id=1))
-        await G.handle_call_message(CALL, call_message("يا كلب", message_id=2))
+        await G.handle_call_message(CALL, call_message("يا حمار", message_id=2))
         self.assertEqual(self._deleted_ids(), [[1], [2]])
         import zina.protection as P
         self.assertEqual(P.apply_protection_punishment.await_count, 1)

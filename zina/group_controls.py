@@ -83,7 +83,7 @@ FEATURE_DEFAULTS = {
     "protection_master": True,
     "id_enabled": True,
     "responses_enabled": True,
-    "group_replies": True,       # الردود الثابتة شغالة من البداية (قرار المالك 2026-12-01)
+    "group_replies": False,      # المرحلة 1: الردود العامة مقفلة (منع الإزعاج — قرار المالك)
     "whispers": True,
     "role_promotion": True,
     "kick_commands": True,

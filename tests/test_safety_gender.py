@@ -23,9 +23,14 @@ TOKEN = "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"
 
 class ProfanityTests(unittest.TestCase):
     def test_catches_disguised_insults(self):
-        for text in ("يا كلللب", "يا ك ل ب", "ق ح ب ه", "ق.ح.ب.ة", "ق_ح_ب_ه", "شرمووووطة",
-                     "الشرموطه", "يا حيواااان", "يَا كَلْب", "يا كلـــب", "f u c k", "يلعن ابوك"):
+        for text in ("يا حمممار", "يا ح م ا ر", "ق ح ب ه", "ق.ح.ب.ة", "ق_ح_ب_ه", "شرمووووطة",
+                     "الشرموطه", "يا حيواااان", "يَا حِمَار", "يا حمـــار", "f u c k"):
             self.assertIsNotNone(find_insult(text), text)
+
+    def test_joking_words_are_not_insults(self):
+        # المرحلة 1 (R67): «لعن» بأي صيغة و«كلب/كلاب» مزح مو سب (قرار المالك)
+        for text in ("يا كلب", "يا كلاب", "يلعن ابوك", "الله يلعنك", "يا ملعون", "يا لعين"):
+            self.assertIsNone(find_insult(text), text)
 
     def test_no_false_positives_on_normal_words(self):
         for text in ("كسر الباب", "زبون جديد", "هلا والله يا شباب", "الكلام الطيب", "كسرة خبز",
@@ -37,7 +42,7 @@ class ProfanityTests(unittest.TestCase):
         self.assertEqual(collapse_spaced_letters("يا ك ل ب ذا"), "يا كلب ذا")
 
     def test_chat_insults_lock_uses_strong_list(self):
-        message = SimpleNamespace(text="يا ك ل ب", caption=None, entities=None, caption_entities=None,
+        message = SimpleNamespace(text="يا ح م ا ر", caption=None, entities=None, caption_entities=None,
                                   chat=SimpleNamespace(id=-1), from_user=SimpleNamespace(id=5))
         self.assertIn("insults", message_content_types(message))
         message.text = "كسر الباب"
@@ -230,7 +235,7 @@ class VoiceGuardPunishTests(unittest.IsolatedAsyncioTestCase):
         queue = asyncio.Queue()
         await queue.put((-5, 7, b"x"))
         with patch.object(G, "_QUEUE", queue), patch.object(G, "LISTENING", {-5}), \
-             patch.object(G, "transcribe", new=AsyncMock(side_effect=["يا ك ل ب"])), \
+             patch.object(G, "transcribe", new=AsyncMock(side_effect=["يا ح م ا ر"])), \
              patch.object(G, "user_for_ssrc", new=AsyncMock(return_value=42)), \
              patch.object(G, "punish", new=AsyncMock()) as punish:
             task = asyncio.create_task(G.worker())

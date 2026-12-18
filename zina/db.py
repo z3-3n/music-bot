@@ -523,6 +523,14 @@ async def init_db():
                 "UPDATE command_locks SET min_role='مميز' WHERE min_role='استثناء'"
             )
             await db.execute("INSERT INTO app_migrations(name) VALUES('exemptions_v1')")
+        migration = await db.execute(
+            "SELECT 1 FROM app_migrations WHERE name='group_replies_off_v1'"
+        )
+        if not await migration.fetchone():
+            # المرحلة 1 (منع الإزعاج): الردود العامة تنقفل بكل القروبات مرة وحدة؛
+            # المالك يقدر يرجعها لقروبه بـ «تفعيل الردود العامة».
+            await db.execute("DELETE FROM feature_settings WHERE feature='group_replies'")
+            await db.execute("INSERT INTO app_migrations(name) VALUES('group_replies_off_v1')")
         await db.execute("DELETE FROM ai_messages WHERE created_at < (strftime('%s','now') - 604800)")
         await db.commit()
     # اتصال جديد بدون أوامر مفتوحة (DROP ما يمشي وفيه استعلام شغال على نفس الاتصال)

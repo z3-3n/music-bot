@@ -793,7 +793,7 @@ class RouterPropagationTests(unittest.IsolatedAsyncioTestCase):
             "pin": {"pinned_message": object()}, "notifications": {"new_chat_title": "renamed"},
             "media": {"video": object()}, "insults": {"text": "يا غبي"},
             "persian": {"text": "پ"}, "english": {"text": "hello"},
-            "blasphemy": {"text": "كفر"}, "adult": {"text": "محتوى إباحي"},
+            "blasphemy": {"text": "انت كافر"}, "adult": {"text": "محتوى إباحي"},
             "join": {"new_chat_members": [SimpleNamespace(is_bot=False)]},
             "custom_stickers": {"entities": [SimpleNamespace(type=SimpleNamespace(value="custom_emoji"))]},
             "voice": {"voice": object()}, "video_notes": {"video_note": object()},

@@ -564,14 +564,14 @@ class CallFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.pending)
 
     async def test_real_word_list_catches_joined_ya_insult_and_punishes(self):
-        """اللي صار: «ياكلب» (ملزوقة) ما كانت تنمسك — لا كتم ولا تحذير."""
+        """اللي صار: «ياحمار» (ملزوقة) ما كانت تنمسك — لا كتم ولا تحذير. (R67: «كلب» صار مزح مو سب)"""
         self.guard.add(CHAT)
         reply = AsyncMock(return_value=True)
         with patch("zina.music.voice_guard.punish", new=AsyncMock()) as punish:
-            got = await self._run_speech([(5, MEMBER, "ياكلب اسكت"), (6, OTHER, "عندي كلب صغير")], reply)
+            got = await self._run_speech([(5, MEMBER, "ياحمار اسكت"), (6, OTHER, "عندي حمار صغير")], reply)
             await asyncio.sleep(0.05)
         self.assertEqual(got, [])
-        self.assertEqual([c.args for c in punish.await_args_list], [(CHAT, MEMBER)])   # «عندي كلب» مو سب
+        self.assertEqual([c.args for c in punish.await_args_list], [(CHAT, MEMBER)])   # «عندي حمار» مو سب
 
     async def test_unknown_swearer_triggers_a_fresh_lookup(self):
         self.guard.add(CHAT)
