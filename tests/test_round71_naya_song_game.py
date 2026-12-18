@@ -199,7 +199,8 @@ class SongFlowTests(Base):
 
 class CommandTests(Base):
     def test_command_names(self):
-        for text in ("اكتشف الاغنية", "اكتشف الأغنية", "اكتشف الاغنيه", "خمن الاغنية"):
+        for text in ("اكتشف الاغنية", "اكتشف الأغنية", "اكتشف الاغنيه"):
+            self.assertNotIn("خمن الاغنية", ev_router.START_COMMANDS)          # R72: لزينا
             self.assertEqual(ev_router.START_COMMANDS[ev_router.clean(text)], song.KIND, text)
         for text in ("اكتشف الشخصية المشهورة", "اكتشف الشخصيه المشهوره", "اكتشف الشخصية", "خمن المشهور"):
             self.assertEqual(ev_router.START_COMMANDS[ev_router.clean(text)], guess.KIND, text)
