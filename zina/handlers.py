@@ -170,21 +170,34 @@ def _normalize_word_reaction_text(value: str) -> str:
 
 _REPEATS = re.compile(r"(.)\1+")
 _HAS_LETTER = re.compile(r"\w")
+_WORDS = re.compile(r"\w+")
+_ONLY_WAW = re.compile(r"^و+$")
+_ONLY_HA = re.compile(r"^ه+$")
 
 
 def _squash(word: str) -> str:
-    return _REPEATS.sub(r"\1", word)                 # «ووووو» = «وو» = «و» ، «ههههه» = «هه»
+    return _REPEATS.sub(r"\1", word)                 # «ههههه» = «هه» ، «متتتت» = «متت»
+
+
+def _word_equal(wanted: str, word: str) -> bool:
+    """R73: «وو» = وو بالضبط (مو «و» ولا «ووو»)، والضحك «هه/ههههه» = أي عدد هاءات من 2 وفوق (كلمة لحالها)."""
+    if _ONLY_WAW.match(wanted):
+        return word == wanted
+    if _ONLY_HA.match(wanted):
+        return bool(_ONLY_HA.match(word)) and len(word) >= 2
+    return _squash(word) == _squash(wanted)
 
 
 def _reaction_word_match(keyword: str, text: str) -> bool:
-    """الكلمة لحالها بس (بعدها مسافة أو فاصلة أو آخر الرسالة): «وو ياشيخ» ✅ «ووووو» ✅ «ووووووياشيخ» ❌.
+    """الكلمة لحالها بس: «وو ياشيخ» ✅ «ووووووياشيخ» ❌ «هههاي» ❌ «ههههه😂» ✅.
     إيموجي/رموز بدون حروف ← تنحسب حتى لو لاصقة بكلام."""
     if not _HAS_LETTER.search(keyword):
         return keyword in text
-    wanted = [_squash(word) for word in keyword.split()]
-    words = [_squash(word) for word in text.split()]
+    wanted = keyword.split()
+    words = _WORDS.findall(text)                      # الإيموجي اللاصق بالكلمة ما يخربها
     size = len(wanted)
-    return any(words[i:i + size] == wanted for i in range(len(words) - size + 1))
+    return any(all(_word_equal(w, t) for w, t in zip(wanted, words[i:i + size]))
+               for i in range(len(words) - size + 1))
 
 
 def _special_trigger_match(keyword: str, text: str) -> bool:

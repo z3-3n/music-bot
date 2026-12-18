@@ -34,7 +34,7 @@ _RUDE = re.compile(
 _FLIRT_LOG: dict[tuple[int, int], list[float]] = {}
 
 LAUGH_EMOJI = re.compile(r"[😂🤣😆😁😄😅😹😜🤪]")
-_LAUGH_TEXT = re.compile(r"\bه{3,}\b|ههه+")
+_LAUGH_TEXT = re.compile(r"(?<!\w)ه{3,}(?!\w)")              # R73: «هههاي» مو ضحك
 # بس صيغ النداء (عشان «عمري ما شفت» و«روحي نامي» و«من قلبي» تبقى سليمة)
 _ENDEARMENTS = re.compile(r"\s*(?:\bيا\s*(?:حبيبي|حبيبتي|روحي|عمري|قلبي)\b|\bحبيبي\b|\bحبيبتي\b)")
 _HUMAN_CLAIM = re.compile(

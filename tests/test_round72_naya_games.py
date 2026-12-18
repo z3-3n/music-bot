@@ -11,7 +11,7 @@ import zina.db as zina_db
 from zina.social import initiative, service, settings
 from zina.social import db as sdb
 from zina.social import events
-from zina.social.events import core, forbidden, song, textquiz, truefalse
+from zina.social.events import core, forbidden, textquiz, truefalse
 from zina.social.events import router as ev_router
 
 CHAT = -100877
