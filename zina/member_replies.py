@@ -1,5 +1,6 @@
 import html
 import json
+import re
 import time
 
 from aiogram import F, Router
@@ -111,17 +112,12 @@ async def add_member_reply(message: Message):
     if not await _member_replies_enabled(message.chat.id):
         await message.reply("إضافة الردود للأعضاء معطلة. لتفعيلها اكتب: تفعيل ردود الاعضاء")
         return
-    source = message.reply_to_message
-    if source:
-        payload = _extract_reply_payload(source)
-        if not payload:
-            await message.reply("نوع هذه الرسالة غير مدعوم. أرسل نصاً أو صورة أو ملصقاً أو ملفاً مدعوماً.")
-            return
-    else:
-        payload = (
-            "profile", str(message.from_user.id),
-            json.dumps({"name": message.from_user.full_name, "username": message.from_user.username}),
-        )
+    # المرحلة 2 (R68): «اضف ردي» يتجاهل الرسالة اللي رديت عليها — ردك دايماً بطاقتك أنت
+    # (قبل كان ياخذ محتوى الرسالة المردود عليها ويحفظها ردك بالغلط).
+    payload = (
+        "profile", str(message.from_user.id),
+        json.dumps({"name": message.from_user.full_name, "username": message.from_user.username}),
+    )
     key = (message.chat.id, message.from_user.id)
     pending_replies[key] = (*payload, time.monotonic() + PENDING_SECONDS)
     (SPECIAL_PENDING.add if special else SPECIAL_PENDING.discard)(key)
@@ -129,18 +125,35 @@ async def add_member_reply(message: Message):
     await message.reply(f"{custom_emoji('💫', 1)} طيب، عطني كلمة الرد اللي تبغى ينادوك بها{hint}.")
 
 
-ADD_FOR_MEMBER_MIN_POWER = ROLE_POWER["اساسي"]
+ADD_FOR_MEMBER_DEFAULT_ROLE = "اساسي"
+ADD_FOR_MEMBER_MIN_POWER = ROLE_POWER[ADD_FOR_MEMBER_DEFAULT_ROLE]
+ADD_FOR_MEMBER_RE = r"^\.?اضف رده(?:\s+مميز)?(?:\s|$)"
 
 
-@router.message(F.text.regexp(r"^\.?اضف رده(?:\s|$)"))
+async def _add_for_member_role(chat_id: int) -> str:
+    """رتبة «اضف رده»: لو المالك قفل الأمر على رتبة («قفل امر اضف رده») تمشي هي — أي رتبة،
+    حتى أقل من الأساسي (مثلاً مالك+). بدون قفل: الأساسي وفوق (الافتراضي القديم)."""
+    from zina.command_locks import fold_taa, normalize_command
+
+    rows = await all_rows("SELECT command,min_role FROM command_locks WHERE chat_id=?", (chat_id,))
+    for command, role in rows:
+        if fold_taa(normalize_command(command)) == "اضف رده" and role in ROLE_POWER:
+            return role
+    return ADD_FOR_MEMBER_DEFAULT_ROLE
+
+
+@router.message(F.text.regexp(ADD_FOR_MEMBER_RE))
 async def add_reply_for_member(message: Message):
-    """«اضف رده» بالرد أو باليوزر — يسوي رد لعضو ثاني (للأساسي وفوق)."""
+    """«اضف رده» / «اضف رده مميز» بالرد أو باليوزر — يسوي رد لعضو ثاني.
+    الرتبة حسب قفل الأمر (الافتراضي الأساسي وفوق)."""
     if not message.from_user or message.chat.type == "private":
         await message.reply("هذا الأمر يعمل داخل المجموعة.")
         return
-    if await power(message.bot, message.chat.id, message.from_user.id) < ADD_FOR_MEMBER_MIN_POWER:
-        await message.reply("⛔ «اضف رده» للأساسي وفوق بس.")
+    role = await _add_for_member_role(message.chat.id)
+    if await power(message.bot, message.chat.id, message.from_user.id) < ROLE_POWER[role]:
+        await message.reply(f"⛔ «اضف رده» لرتبة {html.escape(role)} وفوق بس.")
         return
+    special = bool(re.match(r"^\.?اضف رده\s+مميز(?:\s|$)", (message.text or "").strip()))
     if not await _member_replies_enabled(message.chat.id):
         await message.reply("إضافة الردود للأعضاء معطلة. لتفعيلها اكتب: تفعيل ردود الاعضاء")
         return
@@ -159,8 +172,12 @@ async def add_reply_for_member(message: Message):
     pending_replies[(message.chat.id, message.from_user.id)] = (
         *payload, time.monotonic() + PENDING_SECONDS, target.id, target.full_name,
     )
-    SPECIAL_PENDING.discard((message.chat.id, message.from_user.id))
-    await message.reply(f"{custom_emoji('💫', 1)} طيب، عطني كلمة الرد اللي ينادون بها {member_link(target.id, target.full_name)}.")
+    key = (message.chat.id, message.from_user.id)
+    (SPECIAL_PENDING.add if special else SPECIAL_PENDING.discard)(key)
+    hint = " (تشتغل حتى لو انكتبت داخل كلام ✨)" if special else ""
+    await message.reply(
+        f"{custom_emoji('💫', 1)} طيب، عطني كلمة الرد اللي ينادون بها {member_link(target.id, target.full_name)}{hint}."
+    )
 
 
 class PendingMemberReplyFilter(BaseFilter):
@@ -189,7 +206,7 @@ async def save_member_reply_keyword(message: Message):
     owner_id = int(for_member[0]) if for_member else message.from_user.id
     keyword = message.text.strip()
     if not keyword or len(keyword) > 80:
-        again = "اضف رده" if for_member else ("اضف ردي مميز" if special else "اضف ردي")
+        again = ("اضف رده مميز" if special else "اضف رده") if for_member else ("اضف ردي مميز" if special else "اضف ردي")
         await message.reply(f"كلمة الرد يجب أن تكون بين حرف واحد و80 حرفاً. أعد أمر «{again}».")
         return
     await execute(
@@ -206,7 +223,8 @@ async def save_member_reply_keyword(message: Message):
         from zina.member_names import member_link
 
         await message.reply(
-            f"{custom_emoji('✅', 2)} تم حفظ رد {member_link(owner_id, for_member[1] if len(for_member) > 1 else None)}. "
+            f"{custom_emoji('✅', 2)} تم حفظ رد{' مميز ✨ لـ' if special else ''} "
+            f"{member_link(owner_id, for_member[1] if len(for_member) > 1 else None)}. "
             f"كلمة الاستدعاء: {html.escape(keyword)}"
         )
         return

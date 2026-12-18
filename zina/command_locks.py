@@ -308,6 +308,21 @@ BUILTIN_ALIASES = {
     "إلغاء كتم": "فك كتم",
     "الغاء الكتم": "فك كتم",
     "إلغاء الكتم": "فك كتم",
+    # المرحلة 2 (R68): صيغ «اضف ردي/رده» الملزوقة والمختصرة ← الأمر الأصلي (وقفل الأمر يمشي عليها)
+    "ضف ردي": "اضف ردي",
+    "اضفردي": "اضف ردي",
+    "ضفردي": "اضف ردي",
+    "اضفرديمميز": "اضف ردي مميز",
+    "اضف رديمميز": "اضف ردي مميز",
+    "ضفرديمميز": "اضف ردي مميز",
+    "ضف رديمميز": "اضف ردي مميز",
+    "ضف رده": "اضف رده",
+    "اضفرده": "اضف رده",
+    "ضفرده": "اضف رده",
+    "اضفردهمميز": "اضف رده مميز",
+    "اضف ردهمميز": "اضف رده مميز",
+    "ضفردهمميز": "اضف رده مميز",
+    "ضف ردهمميز": "اضف رده مميز",
     "الغاء حظر": "فك حظر",
     "إلغاء حظر": "فك حظر",
     "الغاء الحظر": "فك حظر",
@@ -324,6 +339,78 @@ def normalize_command(value: str) -> str:
     return " ".join(parts)
 
 
+# ── المرحلة 3 (R69): كل أمر يشتغل بالهاء والتاء المربوطة (حقيقه = حقيقة، اضف ردة = اضف رده) ──
+_TAA_FOLD = str.maketrans("ة", "ه")
+_TAA_INDEX: tuple[int, dict[str, list[str]], list[str]] | None = None
+
+
+def fold_taa(value: str) -> str:
+    """ة ← ه (الطول ما يتغير، فنقدر نقص من النص الأصلي بنفس المكان)."""
+    return (value or "").translate(_TAA_FOLD)
+
+
+# أوامر لها معالج خاص (regex/مجموعات) ومو بـ KNOWN_COMMANDS — نفس الشي تشتغل بالهاء والتاء
+TAA_EXTRA_COMMANDS = (
+    "ضع رسالة التنظيف",
+    "ضع قناة الانذارات", "حذف قناة الانذارات", "ضع قناة اشعارات المطور", "ضع قروب اشعارات المطور",
+    "حذف قناة اشعارات المطور", "حذف قروب اشعارات المطور",
+    "القروبات الممنوعة", "قائمة القروبات الممنوعة", "الممنوعة من زينا", "قائمة الممنوعين من البوت",
+    "قائمة الحظر العام", "قائمة الكتم العام", "منع كلمة",
+)
+
+
+def _extra_taa_commands() -> list[str]:
+    """أوامر المعالجات الخاصة (تنقرا وقت التشغيل عشان ما يصير استيراد دائري)."""
+    extra = list(TAA_EXTRA_COMMANDS)
+    try:
+        from zina import auto_clean, contests, member_lookup, updater
+        from zina.music import commands as music_commands
+
+        extra += [*auto_clean.SETTINGS_TEXTS, *auto_clean.MESSAGE_CLEAR]
+        extra += ["مسح " + word for word in auto_clean.TYPE_WORDS]
+        extra += [*contests.PURGE_DRAFTS_TEXTS, *member_lookup.COMMANDS, *updater.RESTART_COMMANDS]
+        extra += [*music_commands.FAV_WORDS, *music_commands.CONTROL_WORDS, *music_commands.QUEUE_WORDS]
+    except Exception:  # noqa: BLE001 — لو موديول ما انحمل نكمل بالباقي
+        logger.debug("taa extra commands partially loaded", exc_info=True)
+    return extra
+
+
+def _taa_index():
+    global _TAA_INDEX
+    base = len(KNOWN_COMMANDS) + len(BUILTIN_ALIASES)
+    if _TAA_INDEX is not None and _TAA_INDEX[0] == base:
+        return _TAA_INDEX
+    grouped: dict[str, list[str]] = {}
+    for command in [*KNOWN_COMMANDS, *BUILTIN_ALIASES, *_extra_taa_commands()]:
+        # الأوامر بحرف واحد («ه») ما ننحسب لها «ة» لحالها
+        if len(command) < 2 or ("ه" not in command and "ة" not in command):
+            continue
+        spellings = grouped.setdefault(fold_taa(command), [])
+        if command not in spellings:
+            spellings.append(command)
+    _TAA_INDEX = (base, grouped, sorted(grouped, key=len, reverse=True))
+    return _TAA_INDEX
+
+
+def taa_canonical(text: str, *, whole_only: bool = False) -> str | None:
+    """لو النص أمر معروف بس مكتوب بالهاء بدل التاء المربوطة (أو العكس) يرجّعه بالكتابة المسجلة
+    (مع الوسائط بعده كما هي). يرجّع None لو مكتوب صح أصلاً أو مو أمر."""
+    if not text or ("ه" not in text and "ة" not in text):
+        return None
+    dots = len(text) - len(text.lstrip("."))
+    body = text[dots:]
+    folded = fold_taa(body)
+    _count, grouped, ordered = _taa_index()
+    for key in ordered:
+        if folded == key or (not whole_only and folded.startswith((key + " ", key + "\n"))):
+            head = body[:len(key)]
+            spellings = grouped[key]
+            if head in spellings:
+                return None                      # مكتوب بإحدى الكتابات المسجلة
+            return text[:dots] + spellings[0] + body[len(key):]
+    return None
+
+
 def strip_zeena_command_prefix(text: str) -> str | None:
     """Strip an explicit Arabic/English bot-name prefix only before a known command."""
     match = re.match(r"^(?:يا\s+)?(?:زينا|zeena)[\s,:،؛.!؟]+(.+)$", text or "", re.IGNORECASE)
@@ -334,9 +421,10 @@ def strip_zeena_command_prefix(text: str) -> str | None:
     if not candidate:
         return None
     known = [*KNOWN_COMMANDS, *BUILTIN_ALIASES]
+    candidate = fold_taa(candidate)
     if any(
-        candidate == normalize_command(command)
-        or candidate.startswith(normalize_command(command) + " ")
+        candidate == fold_taa(normalize_command(command))
+        or candidate.startswith(fold_taa(normalize_command(command)) + " ")
         for command in known
     ):
         return command_text
@@ -478,6 +566,13 @@ class CommandTextMiddleware(BaseMiddleware):
                 text = prefixed_command
                 event = event.model_copy(update={"text": text})
 
+        if text and event.text:                      # R69: الهاء/التاء المربوطة (قروبات وخاص)
+            # بالخاص الرسالة كلها لازم تكون الأمر — عشان نص إذاعة/معالج يبدأ بكلمة أمر ما يتغير
+            fixed = taa_canonical(text, whole_only=event.chat.type == "private")
+            if fixed is not None:
+                text = fixed
+                event = event.model_copy(update={"text": text})
+
         if not event.text or event.chat.type == "private":
             return await handler(event, data)
         if not text or text.startswith((".", "/", "!")):
@@ -610,8 +705,8 @@ class CommandLockMiddleware(BaseMiddleware):
         matches = [
             (command, role) for command, role in rows
             if any(
-                candidate == normalize_command(command)
-                or candidate.startswith(normalize_command(command) + " ")
+                fold_taa(candidate) == fold_taa(normalize_command(command))
+                or fold_taa(candidate).startswith(fold_taa(normalize_command(command)) + " ")
                 for candidate in incoming_candidates
             )
         ]

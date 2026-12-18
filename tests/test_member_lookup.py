@@ -61,7 +61,7 @@ class MemberLookupFlowTests(DispatcherHarness):
     async def test_add_reply_for_member_is_basic_plus(self):
         owner = User(id=OWNER_ID, is_bot=False, first_name="Owner")
         await self.say(owner, "تفعيل ردود الاعضاء")
-        self.assertEqual(await self.ask("اضف رده @badr_x"), ["⛔ «اضف رده» للأساسي وفوق بس."])
+        self.assertEqual(await self.ask("اضف رده @badr_x"), ["⛔ «اضف رده» لرتبة اساسي وفوق بس."])
         self.assertEqual(await self.ask("رده", reply=True), [f"{LINK} ما عنده رد محفوظ."])
 
         await zina_db.execute("INSERT INTO roles(chat_id,user_id,role) VALUES(?,?,?)", (GROUP.id, 77, "اساسي"))
