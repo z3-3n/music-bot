@@ -657,7 +657,8 @@ class YouTubeApiSearchTests(unittest.IsolatedAsyncioTestCase):
         def boom(request):
             raise httpx.ConnectError("down")
         with patch.dict(os.environ, {"YOUTUBE_API_KEY": "k"}), self.fake_client(boom), \
-             patch.object(self.E, "ytdl_search", return_value=[]) as ytdl:
+             patch.object(self.E, "ytdl_search", return_value=[]) as ytdl, \
+             patch.object(self.E, "soundcloud_search", return_value=[]):    # R74: بعد yt-dlp يجرب ساوندكلاود
             self.assertEqual(await self.E.search_youtube("x", 3), [])
         ytdl.assert_called_once()
 

@@ -18,6 +18,8 @@ from aiogram.types import CallbackQuery, Message
 
 from zina.command_locks import COMMAND_SOURCE_TEXT_KEY, KNOWN_COMMANDS
 from zina.group_controls import is_feature_enabled
+from zina.config import OWNER_IDS
+from zina.music import doctor
 from zina.music import engine as E
 from zina.roles import ROLE_POWER, power
 
@@ -207,6 +209,91 @@ _BACKGROUND: set[asyncio.Task] = set()
 
 
 # ═══════════════════════════ الأوامر ═══════════════════════════
+# ═══════════════════════════ R74: «فحص التحميل» + ملف الكوكيز (مطور البوت الأساسي) ═══════════════════════════
+def _plain(text: str | None) -> str:
+    return " ".join((text or "").strip().lstrip("./!").split()).casefold()
+
+
+class _PlainCommand(BaseFilter):
+    def __init__(self, commands, *, caption: bool = False):
+        self.commands = {_plain(c) for c in commands}
+        self.caption = caption
+
+    async def __call__(self, message: Message) -> bool:
+        if message.from_user is None:
+            return False
+        if self.caption:
+            return message.document is not None and _plain(message.caption) in self.commands
+        return bool(message.text) and _plain(message.text) in self.commands
+
+
+class _ReplyCookies(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        reply = message.reply_to_message
+        return bool(message.text) and message.from_user is not None and reply is not None \
+            and reply.document is not None and _plain(message.text) in {_plain(c) for c in doctor.COOKIES_CAPTIONS}
+
+
+@router.message(_PlainCommand(doctor.DIAG_COMMANDS))
+async def download_diagnose(message: Message):
+    if message.from_user.id not in OWNER_IDS:
+        await message.reply("هذا الأمر لمطور البوت الأساسي بس.")
+        return
+    if missing := libs_missing_text():
+        await message.reply(missing)
+        return
+    wait = await message.reply("🔎 جاري فحص تحميل الأغاني (يوتيوب وساوندكلاود) ... ممكن ياخذ دقيقة أو دقيقتين")
+    try:
+        lines = await doctor.diagnose()
+    except Exception as exc:  # noqa: BLE001
+        log.exception("فحص التحميل")
+        lines = [f"❌ صار خطأ بالفحص: {exc.__class__.__name__}"]
+    text = "🎵 <b>فحص التحميل</b>\n" + "\n".join(E.esc(line) for line in lines)
+    text = text.replace(E.esc("«كوكيز»"), "<code>كوكيز</code>")
+    try:
+        await wait.edit_text(text[:4000])
+    except TelegramAPIError:
+        await message.reply(text[:4000])
+
+
+async def _take_cookies(message: Message, bot: Bot, document) -> None:
+    if message.from_user.id not in OWNER_IDS:
+        return                      # ملف عادي من عضو — ما نرد
+    if not is_private(message):
+        try:
+            await message.delete()  # الكوكيز سر — ما تنترك بالقروب
+        except TelegramAPIError:
+            pass
+        await bot.send_message(message.chat.id, "🍪 ملف الكوكيز سر — ارسله لي <b>بالخاص</b> مع كلمة <code>كوكيز</code>.")
+        return
+    try:
+        data = await doctor.read_document(bot, document)
+        ok, text = doctor.save_cookies(data)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("حفظ الكوكيز")
+        ok, text = False, f"صار خطأ وأنا أحفظ الملف ({exc.__class__.__name__})."
+    await message.reply(text if ok else f"❌ {text}")
+
+
+@router.message(_PlainCommand(doctor.COOKIES_CAPTIONS, caption=True))
+async def cookies_upload(message: Message, bot: Bot):
+    await _take_cookies(message, bot, message.document)
+
+
+@router.message(_ReplyCookies())
+async def cookies_upload_reply(message: Message, bot: Bot):
+    await _take_cookies(message, bot, message.reply_to_message.document)
+
+
+@router.message(_PlainCommand(doctor.DELETE_COOKIES_COMMANDS))
+async def cookies_delete(message: Message):
+    if message.from_user.id not in OWNER_IDS:
+        await message.reply("هذا الأمر لمطور البوت الأساسي بس.")
+        return
+    removed = doctor.delete_cookies()
+    await message.reply("🗑 انحذف ملف الكوكيز." if removed else "ما فيه ملف كوكيز أصلاً.")
+
+
 @router.message(MusicCommand(HELP_WORDS | {"موسيقى"}, allow_args=False))
 async def music_help(message: Message, music_cmd: str):
     await message.reply(HELP_TEXT, link_preview_options=E.NO_PREVIEW)

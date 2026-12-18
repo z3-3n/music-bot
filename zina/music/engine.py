@@ -381,9 +381,20 @@ def track_from_media(message: Message, requester) -> Track | None:
 
 # ═══════════════════════════ yt-dlp ═══════════════════════════
 YT_BLOCK_MARKERS = ("Sign in to confirm", "not a bot", "confirm your age", "HTTP Error 403",
-                    "Requested format is not available")
-YT_ALT_CLIENTS = (["android_vr", "tv_simply"], ["web_safari", "mweb"])
+                    "Requested format is not available", "HTTP Error 429", "Too Many Requests",
+                    "content isn't available", "content is not available", "Only images are available",
+                    "challenge solving failed", "PO Token", "po_token", "Precondition", "nsig",
+                    "Unable to extract", "Failed to extract any player response", "SABR")
+# R74: «Video unavailable/Private» = المقطع نفسه مو موجود (مو حظر) — ما نضيع وقت بعملاء يوتيوب الثانيين
+YT_GONE_MARKERS = ("Private video", "Video unavailable", "This video has been removed", "account associated",
+                   "copyright claim", "is not available in your country")
+# عملاء ما يحتاجون PO Token حسب ويكي yt-dlp: android_vr و web_embedded (المقاطع القابلة للتضمين)
+YT_ALT_CLIENTS = (["android_vr"], ["web_embedded", "tv_simply"], ["web_safari", "mweb"])
+YT_ALT_CLIENTS_COOKIES = (["tv", "web_safari"], ["mweb"], ["android_vr"])   # مع cookies.txt
 SC_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"  # بدون مقاطع الـ30 ثانية
+YT_BLOCK_COOLDOWN = 15 * 60       # يوتيوب حظر كل العملاء ← ربع ساعة نروح لساوندكلاود على طول (أسرع)
+YT_STATE = {"blocked_until": float("-inf"), "last_ok": 0.0, "last_error": "", "last_error_at": 0.0,
+            "last_source": ""}
 
 
 def _ydl_opts(**extra) -> dict:
@@ -397,12 +408,37 @@ def _ydl_opts(**extra) -> dict:
         "extractor_retries": 2,
         "noprogress": True,
     }
-    if CFG["cookies"] and os.path.isfile(CFG["cookies"]):
+    if has_cookies():
         opts["cookiefile"] = CFG["cookies"]
     if DENO_PATH:
         opts["js_runtimes"] = {"deno": {"path": DENO_PATH}}
+        # حل تحدي يوتيوب (n/sig): لو مكتبة yt-dlp-ejs ناقصة بالسيرفر ينزّل السكربت من GitHub مرة وينحفظ
+        opts["remote_components"] = {"ejs:github"}
     opts.update(extra)
     return opts
+
+
+def has_cookies() -> bool:
+    path = CFG.get("cookies") or ""
+    return bool(path) and os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def youtube_blocked() -> bool:
+    return time.monotonic() < YT_STATE["blocked_until"]
+
+
+def _remember_failure(exc: Exception | str) -> None:
+    YT_STATE["last_error"] = short_error(exc)
+    YT_STATE["last_error_at"] = time.time()
+
+
+def short_error(exc: Exception | str, limit: int = 160) -> str:
+    """سطر واحد مفهوم من خطأ yt-dlp (بدون ألوان ولا «ERROR:» ولا روابط طويلة)."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", str(exc))
+    text = re.sub(r"^(ERROR:\s*)+", "", text.strip())
+    text = re.sub(r"\s*(Use --cookies|See\s+https?://|please report this|\(caused by ).*$", "", text, flags=re.I | re.S)
+    text = " ".join(text.split())
+    return text[:limit] or (exc.__class__.__name__ if isinstance(exc, Exception) else "")
 
 
 def _is_youtube(url: str) -> bool:
@@ -411,6 +447,36 @@ def _is_youtube(url: str) -> bool:
 
 def _is_blocked(exc: Exception) -> bool:
     return any(marker in str(exc) for marker in YT_BLOCK_MARKERS)
+
+
+def _is_gone(exc: Exception) -> bool:
+    return any(marker in str(exc) for marker in YT_GONE_MARKERS)
+
+
+def _is_soundcloud(url: str) -> bool:
+    return "soundcloud.com/" in (url or "")
+
+
+def soundcloud_search(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
+    """R74: بديل بحث يوتيوب لو بحث yt-dlp فشل/انحظر — نفس شكل النتائج."""
+    query = " ".join((query or "").split())[:100]
+    if not query:
+        return []
+    with YoutubeDL(_ydl_opts(extract_flat="in_playlist", skip_download=True)) as ydl:
+        result = ydl.extract_info(f"scsearch{min(limit, 15)}:{query}", download=False) or {}
+    items = []
+    for entry in result.get("entries") or []:
+        url = (entry or {}).get("url") or (entry or {}).get("webpage_url")
+        if not url:
+            continue
+        items.append({
+            "id": str(entry.get("id") or url),
+            "title": entry.get("title") or "بدون عنوان",
+            "duration": int(entry.get("duration") or 0),
+            "channel": entry.get("uploader") or "SoundCloud",
+            "url": url,
+        })
+    return items
 
 
 def ytdl_search(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
@@ -548,7 +614,18 @@ async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
         return list(hit[1])
     results = await youtube_api_search(query, limit)
     if results is None:
-        results = await asyncio.to_thread(ytdl_search, query, limit)
+        try:
+            results = await asyncio.to_thread(ytdl_search, query, limit)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("بحث yt-dlp فشل (%s) — نجرب SoundCloud", short_error(exc))
+            _remember_failure(exc)
+            results = []
+        if not results:          # R74: يوتيوب ما رجّع شي (حظر/خطأ) ← بحث ساوندكلاود بدل «ما لقيت»
+            try:
+                results = await asyncio.to_thread(soundcloud_search, query, limit)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("بحث SoundCloud فشل: %s", short_error(exc))
+                results = []
     if results:
         _SEARCH_CACHE[cache_key] = (time.monotonic(), list(results))
         while len(_SEARCH_CACHE) > 400:
@@ -575,6 +652,8 @@ def video_quality():
 
 def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", tag: str = "",
                    max_seconds: int = 0, **extra) -> tuple[dict, str]:
+    if _is_soundcloud(url) and fmt.startswith("bestaudio[ext=m4a]"):
+        fmt = SC_FORMAT                            # روابط ساوندكلاود (من بديل البحث): بدون مقاطع الـ30 ثانية
     opts = _ydl_opts(
         format=fmt,
         outtmpl=str(DOWNLOADS_DIR / f"%(extractor_key)s_%(id)s{tag}.%(ext)s"),  # tag: ملف الفيديو غير ملف الصوت
@@ -646,39 +725,69 @@ def _error_text(exc: Exception) -> str:
 
 def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, height: int | None = None,
                   max_seconds: int = 0, tag: str = "_v") -> tuple[dict, str]:
-    """يحمّل الصوت (أو الفيديو لـ«بث»/«فيد»). لو يوتيوب حظر السيرفر: عملاء يوتيوب ثانيين ← بعدها ساوندكلاود (للصوت بس)."""
+    """يحمّل الصوت (أو الفيديو لـ«بث»/«فيد»).
+
+    R74: أي فشل من يوتيوب (مو بس رسائل الحظر المعروفة) ← عملاء يوتيوب ثانيين ← ساوندكلاود (للصوت).
+    ولو يوتيوب حاظر كل العملاء، ربع ساعة نروح لساوندكلاود على طول بدل ما ننتظر كل المحاولات.
+    """
     kind = {"fmt": video_format(height), "tag": tag, "merge_output_format": "mp4"} if video else {}
     if max_seconds:
         kind["max_seconds"] = max_seconds
+    youtube = _is_youtube(url)
+    query = fallback_query or ("" if URL_RE.match(url) else url)
+
+    if youtube and not video and query and youtube_blocked():
+        found = soundcloud_download(query)
+        if found:
+            YT_STATE["last_source"] = "SoundCloud"
+            return found
+
     try:
-        return _download_once(url, **kind)
+        result = _download_once(url, **kind)
+        if youtube:
+            YT_STATE["blocked_until"] = float("-inf")
+            YT_STATE["last_ok"] = time.time()
+            YT_STATE["last_source"] = "YouTube"
+        return result
     except MusicError:
         raise
     except Exception as exc:  # noqa: BLE001
         first_error = exc
-        log.warning("yt-dlp: %s", str(exc)[:300])
+        _remember_failure(exc)
+        log.warning("yt-dlp: %s", short_error(exc, 300))
 
-    if _is_youtube(url) and _is_blocked(first_error):
-        for clients in YT_ALT_CLIENTS:
-            try:
-                return _download_once(url, extractor_args={"youtube": {"player_client": clients}}, **kind)
-            except MusicError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                log.debug("YouTube clients %s failed: %s", clients, str(exc)[:200])
-        query = fallback_query or ("" if URL_RE.match(url) else url)
-        if video:
-            raise MusicError("يوتيوب حاظر السيرفر حالياً وما قدرت أجيب الفيديو. جرّب <code>شغل</code> للصوت بس.") from first_error
-        if query:
-            log.info("🔁 يوتيوب حاظر السيرفر — جاري البحث في SoundCloud عن: %s", query)
-            found = soundcloud_download(query)
+    if not youtube or _is_gone(first_error):
+        if youtube and not video and query:
+            found = soundcloud_download(query)        # مقطع يوتيوب مو متاح ← نفس الأغنية من ساوندكلاود
             if found:
                 return found
-        raise MusicError(
-            "يوتيوب حاظر السيرفر حالياً وما لقيت الأغنية في SoundCloud. "
-            "جرّب اسم ثاني، أو أضف ملف cookies.txt."
-        ) from first_error
-    raise MusicError(_error_text(first_error)) from first_error
+        raise MusicError(_error_text(first_error)) from first_error
+
+    for clients in (YT_ALT_CLIENTS_COOKIES if has_cookies() else YT_ALT_CLIENTS):
+        try:
+            result = _download_once(url, extractor_args={"youtube": {"player_client": clients}}, **kind)
+            YT_STATE["blocked_until"] = float("-inf")
+            YT_STATE["last_ok"] = time.time()
+            YT_STATE["last_source"] = "YouTube (" + ",".join(clients) + ")"
+            log.info("✅ يوتيوب اشتغل بعملاء %s", ",".join(clients))
+            return result
+        except MusicError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.debug("YouTube clients %s failed: %s", clients, short_error(exc, 200))
+    YT_STATE["blocked_until"] = time.monotonic() + YT_BLOCK_COOLDOWN
+    if video:
+        raise MusicError("يوتيوب حاظر السيرفر حالياً وما قدرت أجيب الفيديو. جرّب <code>شغل</code> للصوت بس.") from first_error
+    if query:
+        log.info("🔁 يوتيوب ما اشتغل — جاري البحث في SoundCloud عن: %s", query)
+        found = soundcloud_download(query)
+        if found:
+            YT_STATE["last_source"] = "SoundCloud"
+            return found
+    raise MusicError(
+        "يوتيوب حاظر السيرفر حالياً وما لقيت الأغنية في SoundCloud. "
+        "جرّب اسم ثاني، والمطور يقدر يكتب <code>فحص التحميل</code>."
+    ) from first_error
 
 
 async def prepare(track: Track) -> str:
