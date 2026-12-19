@@ -25,23 +25,36 @@ SOLO_IDLE = 600.0
 _CMD = re.compile(r"^\.?(" + "|".join(re.escape(c) for c in sorted(ALL_COMMANDS, key=len, reverse=True)) + r")$")
 MATCH_LOCK = asyncio.Lock()
 
-MENU_TEXT = (
-    "🎮 <b>الألعاب الأونلاين</b>\n"
-    "العب مع أحد من نفس القروب، أو اضغط «🔎 دور لي خصم» وزينا تجيب لك لاعب من أي قروب ثاني أو من الخاص.\n"
-    "الفايز ياخذ نقاط بالبنك وينحسب له فوز في «توب الألعاب».\n\n"
-    "👤 <b>فردية (ضد زينا):</b> خمن الرقم، كلمة السر، و«اكس او» ضد الذكاء.\n"
-    "⚔️ <b>زوجية:</b> حجرة ورقة مقص، اربعة بخط، تحدي اسئلة.\n"
-    "👥 <b>جماعية:</b> الجاسوس، روليت الاقصاء، سلسلة الكلمات.\n\n"
-    "اختار اللعبة 👇"
-)
+GROUP_TITLES = (("👤", "ضد زينا"), ("⚔️", "بين اثنين (أو ضد زينا 🤖)"), ("👥", "جماعية"))
+
+
+def challenge_lines() -> list[str]:
+    """R80: ألعاب التحدي واحدة تحت الثانية (تنعرض بـ«الالعاب» و«العاب التحدي»)."""
+    lines = []
+    for (icon, label), group in zip(GROUP_TITLES, (SOLO, DUEL, PARTY)):
+        lines.append(f"{icon} <b>{label}:</b>")
+        lines += [f"• <code>{COMMAND_OF[cls.kind]}</code>" for cls in group]
+    return lines
+
+
+MENU_TEXT = "\n".join([
+    "🕹 <b>ألعاب التحدي</b>",
+    "العب مع أحد من نفس القروب، أو اضغط «🔎 دور لي خصم» وزينا تجيب لك لاعب من أي قروب ثاني أو من الخاص.",
+    "الفايز ياخذ نقاط بالبنك وينحسب له فوز في «توب الألعاب».",
+    "",
+    *challenge_lines(),
+    "",
+    "اختار اللعبة 👇",
+])
+
+
+def challenge_buttons() -> list[list[InlineKeyboardButton]]:
+    """زر لكل لعبة، كل زر بسطر لحاله (R80: واحدة فوق الثانية)."""
+    return [[InlineKeyboardButton(text=cls.title, callback_data=f"ogm:{cls.kind}")] for cls in (*SOLO, *DUEL, *PARTY)]
 
 
 def menu_markup() -> InlineKeyboardMarkup:
-    rows = []
-    for group in (SOLO, DUEL, PARTY):
-        buttons = [InlineKeyboardButton(text=cls.title, callback_data=f"ogm:{cls.kind}") for cls in group]
-        rows += [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return InlineKeyboardMarkup(inline_keyboard=challenge_buttons())
 
 
 async def _allowed(chat) -> bool:
@@ -125,7 +138,7 @@ async def _find(game, q: CallbackQuery) -> str:
             await other.start()
         else:
             await other.refresh()
-        return "🎉 لقينا لك خصم!" if other.max_players == 2 else "🎉 دخلت لعبة أونلاين!"
+        return "🎉 لقينا لك خصم!" if other.max_players == 2 else "🎉 دخلت اللعبة!"
 
 
 async def _lobby_action(game, q: CallbackQuery, act: str) -> str | None:

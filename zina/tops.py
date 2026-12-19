@@ -46,7 +46,7 @@ SECTIONS = {
     "likes": "👍 توب إعجابات الأعضاء",
     "active": "💬 توب المتفاعلين",
     "bank": "💰 توب أصحاب النقاط بالبنك",
-    "games": "🎮 توب الألعاب الأونلاين",
+    "games": "🎮 توب الألعاب",
 }
 MEDALS = ("🥇", "🥈", "🥉")
 
@@ -59,9 +59,9 @@ def menu_markup() -> InlineKeyboardMarkup:
     return _kb([[InlineKeyboardButton(text=label, callback_data=f"top:{key}")] for key, label in SECTIONS.items()])
 
 
-MENU_TEXT = ("🏆 <b>التوب</b>\n🌍 الإحصائيات عامة لكل القروبات اللي فيها البوت.\n"
-             "كل توب له أمر لحاله: " + "، ".join(f"<code>{c}</code>" for c in MAIN_COMMANDS.values())
-             + "\nأو اختر القائمة:")
+MENU_TEXT = ("🏆 <b>التوب</b>\n🌍 الإحصائيات عامة لكل القروبات اللي فيها البوت.\n\n"
+             "كل توب له أمر لحاله:\n" + "\n".join(f"• <code>{c}</code>" for c in MAIN_COMMANDS.values())
+             + "\n\nأو اختر القائمة:")
 
 
 def _back() -> InlineKeyboardMarkup:
@@ -112,7 +112,7 @@ async def section_text(key: str) -> str:
             "ORDER BY w DESC,user_id LIMIT ?", (TOP_LIMIT,),
         )
         lines = await _members_lines(rows, "فوز")
-        empty = "ما أحد فاز بالألعاب الأونلاين للحين."
+        empty = "ما أحد فاز بالألعاب للحين."
     else:
         rows = await all_rows(
             "SELECT user_id,points FROM points WHERE chat_id=0 AND points>0 ORDER BY points DESC,user_id LIMIT ?",

@@ -153,13 +153,11 @@ class JokeEntry(BaseFilter):
 
 
 def menu_markup():
-    rows = [[core.button(debate.TITLE, "nev:go:debate"), core.button(teams.TITLE, "nev:go:teams")],
-            [core.button(guess.TITLE, "nev:go:guess"), core.button(whois.TITLE, "nev:go:whois")],
-            [core.button(jokes.TITLE, "nev:go:jokes"), core.button(song.TITLE, "nev:go:song")],
-            [core.button(proverb.TITLE, "nev:go:proverb"), core.button(quote.TITLE, "nev:go:quote")],
-            [core.button(movie.TITLE, "nev:go:movie"), core.button(lyric.TITLE, "nev:go:lyric")],
-            [core.button(forbidden.TITLE, "nev:go:forbid"), core.button(truefalse.TITLE, "nev:go:tf")],
-            [core.button("نبض القروب ❤️", "nev:pulse")]]
+    games = ((debate.TITLE, "debate"), (teams.TITLE, "teams"), (guess.TITLE, "guess"), (song.TITLE, "song"),
+             (proverb.TITLE, "proverb"), (quote.TITLE, "quote"), (movie.TITLE, "movie"), (lyric.TITLE, "lyric"),
+             (forbidden.TITLE, "forbid"), (truefalse.TITLE, "tf"), (whois.TITLE, "whois"), (jokes.TITLE, "jokes"))
+    rows = [[core.button(title, f"nev:go:{kind}")] for title, kind in games]      # R80: كل زر بسطر
+    rows.append([core.button("نبض القروب ❤️", "nev:pulse")])
     return core.markup(rows)
 
 
@@ -169,13 +167,19 @@ MENU_TEXT = (
     "⚔️ «فريق ضد فريق» — فريقين و5 أسئلة\n"
     "🎭 «اكتشف الشخصية المشهورة» — تلميحات وأسرع واحد يعرف\n"
     "🎵 «اكتشف الأغنية» — بداية أغنية وأسرع واحد يعرف اسمها\n"
-    "📜 «أكمل المثل» · 🖋️ «من القائل» · 🎬 «اكتشف المسلسل» · 🎤 «أكمل الأغنية»\n"
-    "⚡ اختصار: «اكمل» = أكمل المثل · «كمل» = أكمل الأغنية\n"
-    "🚫 «الكلمة الممنوعة» — اللي يقولها يطلع · ✅❌ «صح ولا خطأ» — 5 جولات بأزرار\n"
+    "📜 «أكمل المثل» — اختصارها «اكمل»\n"
+    "🖋️ «من القائل» — بيت شعر أو جملة مشهورة\n"
+    "🎬 «اكتشف المسلسل» — من الإيموجي\n"
+    "🎤 «أكمل الأغنية» — اختصارها «كمل»\n"
+    "🚫 «الكلمة الممنوعة» — اللي يقولها يطلع\n"
+    "✅❌ «صح ولا خطأ» — 5 جولات بأزرار\n"
     "👀 «من معنا» — مين موجود ونتعرف\n"
     "😂 «ملك الضحك» — نكت وتصويت\n"
-    "❤️ «نبض القروب» — حالة القروب (للكل)\n"
-    "🏆 «نجوم القروب» · «نجوم الشهر» · «نجومي» — نقاط الفعاليات تنحسب فيها\n\n"
+    "❤️ «نبض القروب» — حالة القروب (للكل)\n\n"
+    "🏆 النقاط تنحسب في:\n"
+    "• «نجوم القروب»\n"
+    "• «نجوم الشهر»\n"
+    "• «نجومي»\n\n"
     "<i>لإيقاف فعالية شغالة: «إنهاء الفعالية»</i>"
 )
 

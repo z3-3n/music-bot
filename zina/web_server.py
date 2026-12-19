@@ -3,7 +3,7 @@
 المنفذ: WEB_PORT من .env، وإذا ما فيه نستخدم SERVER_PORT (لوحات Pterodactyl مثل ElysianNodes تحطه لحالها
 = المنفذ اللي بتبويب Network). WEB_PORT=0 يوقفها. لو المنفذ مو متاح، زينا تكمل عادي وتكتب بالسجل.
 
-الحين: «/» صفحة «زينا شغالة ✅» و«/health» للفحص. الألعاب تنضاف هنا بعدين.
+«/» صفحة «زينا شغالة ✅»، «/health» للفحص، و R80: الألعاب الأونلاين (zina/web_games).
 """
 from __future__ import annotations
 
@@ -59,6 +59,12 @@ def build_app():
     app = web.Application()
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
+    try:
+        from zina.web_games import web as web_games
+
+        web_games.setup(app)                         # R80: الألعاب الأونلاين (/p/<توكن> و /ws/<توكن>)
+    except Exception:  # noqa: BLE001
+        log.exception("🌐 الألعاب الأونلاين ما انضافت للصفحة")
     return app
 
 

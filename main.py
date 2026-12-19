@@ -75,6 +75,7 @@ from zina.profile_commands import router as profile_router
 from zina.rank_commands import router as rank_router
 from zina.call_all import router as call_all_router
 from zina.online_games import router as online_games_router
+from zina.web_games.router import router as web_games_router
 from zina.whispers import router as whispers_router
 from zina.social import SocialObserverMiddleware, start_social, stop_social
 from zina.social.conversation import ConversationMiddleware as NayaConversationMiddleware, ZeenaReactionTracker
@@ -214,6 +215,8 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(call_all_router)
     # 🎮 R66 الألعاب الأونلاين: أوامرها مطابقة بالضبط، والنص بس من صاحب الدور بلعبة شغالة
     dp.include_router(online_games_router)
+    # 🌐 R80 الألعاب الأونلاين بالمتصفح («العاب اونلاين»، «ارسم وخمن») — أوامر مطابقة بالضبط
+    dp.include_router(web_games_router)
     dp.include_router(group_controls_router)
     dp.include_router(contests_router)
     dp.include_router(member_replies_router)
