@@ -77,6 +77,22 @@ def known(user_id: int) -> str:
     return _CACHE.get(user_id, "")
 
 
+def full(user, max_len: int = 64) -> str:
+    """R79: اسم الحساب كامل مثل ما هو (رموز، زخرفة، أي لغة مثل «ސމ︎») — للبطاقات والنتائج.
+
+    نشيل بس أحرف التحكم والأسطر الجديدة. لو الاسم فاضي ← اسم حسابه بحروف عادية/اللي قاله، وإلا "".
+    """
+    if user is None:
+        return ""
+    raw = getattr(user, "full_name", "") or " ".join(
+        part for part in (getattr(user, "first_name", ""), getattr(user, "last_name", "")) if part)
+    text = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in str(raw or ""))
+    text = " ".join(text.split())
+    if len(text) > max_len:
+        text = text[:max_len].rstrip() + "…"
+    return text or display(user)
+
+
 def display(user) -> str:
     """الاسم اللي تستخدمه نايا: اللي قاله العضو بنفسه، وإلا اسم حسابه بحروف عادية، وإلا ""."""
     if user is None:

@@ -724,13 +724,15 @@ def _error_text(exc: Exception) -> str:
 
 
 def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, height: int | None = None,
-                  max_seconds: int = 0, tag: str = "_v") -> tuple[dict, str]:
+                  max_seconds: int = 0, tag: str = "_v", audio_format: str = "") -> tuple[dict, str]:
     """يحمّل الصوت (أو الفيديو لـ«بث»/«فيد»).
 
     R74: أي فشل من يوتيوب (مو بس رسائل الحظر المعروفة) ← عملاء يوتيوب ثانيين ← ساوندكلاود (للصوت).
     ولو يوتيوب حاظر كل العملاء، ربع ساعة نروح لساوندكلاود على طول بدل ما ننتظر كل المحاولات.
     """
     kind = {"fmt": video_format(height), "tag": tag, "merge_output_format": "mp4"} if video else {}
+    if audio_format and not video:
+        kind = {"fmt": audio_format, "tag": "_clip"}  # R79: مقاطع الألعاب: صوت خفيف (أسرع) وملف مستقل
     if max_seconds:
         kind["max_seconds"] = max_seconds
     youtube = _is_youtube(url)

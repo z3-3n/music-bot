@@ -42,10 +42,13 @@ START_COMMANDS = {
     "من معنا": whois.KIND,
     "ملك الضحك": jokes.KIND,
 }
+# R79: اختصارات: «اكمل» ← أكمل المثل، «كمل» ← أكمل الأغنية. كلمات عادية بالسوالف، فما نرد إلا إذا بدأت فعلاً
+# (عضو عادي/فيه فعالية/الألعاب مطفية ← سكوت وتكمل الرسالة لزينا ونايا عادي). «/كمل» و«.كمل» = استئناف الموسيقى.
+SHORTCUTS = {"اكمل": proverb.KIND, "أكمل": proverb.KIND, "إكمل": proverb.KIND, "كمل": lyric.KIND}
 MENU_COMMANDS = ("فعاليات", "الفعاليات", "فعاليات نايا")
 STOP_COMMANDS = ("انهاء الفعالية", "إنهاء الفعالية", "الغاء الفعالية", "إلغاء الفعالية")
 PULSE_COMMANDS = ("نبض القروب",)
-EVENT_COMMANDS = (*START_COMMANDS, *MENU_COMMANDS, *STOP_COMMANDS, *PULSE_COMMANDS)
+EVENT_COMMANDS = (*START_COMMANDS, *SHORTCUTS, *MENU_COMMANDS, *STOP_COMMANDS, *PULSE_COMMANDS)
 DENIED = "🤏 الفعاليات يبدأها الأدمن وفوق"
 GAMES_OFF = "🎮 ألعاب نايا معطّلة بهالقروب — المدير يفعّلها بـ«تفعيل العاب نايا»"
 
@@ -75,6 +78,14 @@ class EventCommand(BaseFilter):
 
     async def __call__(self, message: Message) -> bool:
         return bool(message.text) and _group_on(message) and clean(message.text) in self.commands
+
+
+class Shortcut(BaseFilter):
+    """«اكمل»/«كمل» لحالها بالضبط (بدون / أو . عشان «/كمل» حق الموسيقى)."""
+
+    async def __call__(self, message: Message) -> bool:
+        text = (message.text or "").strip().rstrip("؟?!")
+        return bool(text) and text in SHORTCUTS and _group_on(message)
 
 
 class GuessAnswer(BaseFilter):
@@ -142,13 +153,11 @@ class JokeEntry(BaseFilter):
 
 
 def menu_markup():
-    rows = [[core.button(debate.TITLE, "nev:go:debate"), core.button(teams.TITLE, "nev:go:teams")],
-            [core.button(guess.TITLE, "nev:go:guess"), core.button(whois.TITLE, "nev:go:whois")],
-            [core.button(jokes.TITLE, "nev:go:jokes"), core.button(song.TITLE, "nev:go:song")],
-            [core.button(proverb.TITLE, "nev:go:proverb"), core.button(quote.TITLE, "nev:go:quote")],
-            [core.button(movie.TITLE, "nev:go:movie"), core.button(lyric.TITLE, "nev:go:lyric")],
-            [core.button(forbidden.TITLE, "nev:go:forbid"), core.button(truefalse.TITLE, "nev:go:tf")],
-            [core.button("نبض القروب ❤️", "nev:pulse")]]
+    games = ((debate.TITLE, "debate"), (teams.TITLE, "teams"), (guess.TITLE, "guess"), (song.TITLE, "song"),
+             (proverb.TITLE, "proverb"), (quote.TITLE, "quote"), (movie.TITLE, "movie"), (lyric.TITLE, "lyric"),
+             (forbidden.TITLE, "forbid"), (truefalse.TITLE, "tf"), (whois.TITLE, "whois"), (jokes.TITLE, "jokes"))
+    rows = [[core.button(title, f"nev:go:{kind}")] for title, kind in games]      # R80: كل زر بسطر
+    rows.append([core.button("نبض القروب ❤️", "nev:pulse")])
     return core.markup(rows)
 
 
@@ -158,12 +167,19 @@ MENU_TEXT = (
     "⚔️ «فريق ضد فريق» — فريقين و5 أسئلة\n"
     "🎭 «اكتشف الشخصية المشهورة» — تلميحات وأسرع واحد يعرف\n"
     "🎵 «اكتشف الأغنية» — بداية أغنية وأسرع واحد يعرف اسمها\n"
-    "📜 «أكمل المثل» · 🖋️ «من القائل» · 🎬 «اكتشف المسلسل» · 🎤 «أكمل الأغنية»\n"
-    "🚫 «الكلمة الممنوعة» — اللي يقولها يطلع · ✅❌ «صح ولا خطأ» — 5 جولات بأزرار\n"
+    "📜 «أكمل المثل» — اختصارها «اكمل»\n"
+    "🖋️ «من القائل» — بيت شعر أو جملة مشهورة\n"
+    "🎬 «اكتشف المسلسل» — من الإيموجي\n"
+    "🎤 «أكمل الأغنية» — اختصارها «كمل»\n"
+    "🚫 «الكلمة الممنوعة» — اللي يقولها يطلع\n"
+    "✅❌ «صح ولا خطأ» — 5 جولات بأزرار\n"
     "👀 «من معنا» — مين موجود ونتعرف\n"
     "😂 «ملك الضحك» — نكت وتصويت\n"
-    "❤️ «نبض القروب» — حالة القروب (للكل)\n"
-    "🏆 «نجوم القروب» · «نجوم الشهر» · «نجومي» — نقاط الفعاليات تنحسب فيها\n\n"
+    "❤️ «نبض القروب» — حالة القروب (للكل)\n\n"
+    "🏆 النقاط تنحسب في:\n"
+    "• «نجوم القروب»\n"
+    "• «نجوم الشهر»\n"
+    "• «نجومي»\n\n"
     "<i>لإيقاف فعالية شغالة: «إنهاء الفعالية»</i>"
 )
 
@@ -199,6 +215,18 @@ async def _start(bot, chat_id: int, user_id: int, kind: str) -> str:
 async def start_command(message: Message):
     kind = START_COMMANDS[clean(message.text)]
     problem = await _start(message.bot, message.chat.id, message.from_user.id if message.from_user else 0, kind)
+    if problem:
+        await message.reply(problem)
+
+
+@router.message(Shortcut())
+async def shortcut_command(message: Message):
+    chat_id = message.chat.id
+    user_id = message.from_user.id if message.from_user else 0
+    if not await games_on(chat_id) or core.running(chat_id) or not await core.can_start(message.bot, chat_id, user_id):
+        raise SkipHandler                                   # كلمة عادية ← لزينا/نايا
+    kind = SHORTCUTS[(message.text or "").strip().rstrip("؟?!")]
+    problem = await _start(message.bot, chat_id, user_id, kind)
     if problem:
         await message.reply(problem)
 

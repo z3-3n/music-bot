@@ -23,6 +23,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from zina.ai_pool import error_snippet
 from zina.ai_pool import (GROQ_BASE_URL, NVIDIA_BASE_URL, AIUnavailable, Pool, Provider, _split, _unique, groq_keys,
                           nvidia_keys, nvidia_models)
 
@@ -272,7 +273,9 @@ async def probe(families=("nvidia", "gemini", "groq", "openrouter"), timeout: fl
                 result = f"✅ {label} شغال — {model.split('/')[-1]} ({time.monotonic() - started:.1f} ثانية)"
                 break
             reason = PROBE_REASONS.get(resp.status_code, "خطأ بالخدمة")
-            result = f"❌ {label}: {reason} (HTTP {resp.status_code})"
+            detail = error_snippet(resp)                # R77: السبب نفسه من المزود (عشان نعرف وش نصلح)
+            result = f"❌ {label}: {reason} (HTTP {resp.status_code})" + (f"\n   ↳ {model.split('/')[-1]}: {detail}"
+                                                                          if detail else "")
             if resp.status_code in (401, 403):
                 break                               # المفتاح نفسه: ما له داعي نجرب نموذج ثاني
         lines.append(result)

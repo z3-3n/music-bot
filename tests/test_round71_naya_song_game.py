@@ -184,11 +184,12 @@ class SongFlowTests(Base):
         full = os.path.join(self.tmp, "full.m4a")
         Path(full).write_bytes(b"song")
         download = patch("zina.music.engine.ytdl_download", return_value=({}, full))
-        with download as dl, patch.object(song, "cut", AsyncMock(return_value=b"OggS")) as cut:
+        with download as dl, patch.object(song, "cut", AsyncMock(return_value=b"OggS")) as cut, \
+                patch.object(song, "find_music_start", AsyncMock(return_value=0)):
             self.assertEqual(await song.fetch_clip(SONG), b"OggS")
             self.assertEqual(await song.fetch_clip(SONG), b"OggS")         # من الكاش
         self.assertEqual(dl.call_count, 1)
-        dl.assert_called_with(SONG["query"], SONG["query"])                 # يوتيوب ← ساوندكلاود
+        dl.assert_called_with(SONG["query"], SONG["query"], audio_format=song.CLIP_FORMAT)   # يوتيوب ← ساوندكلاود
         self.assertEqual(cut.await_args.args, (full, 0))
         self.assertFalse(os.path.exists(full))
 

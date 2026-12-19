@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ZEENA PLAY — اختبار</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#14102a;--card:#221a44;--fg:#fff;--mut:#b9b3d9;--ok:#39d98a;--bad:#ff5c7a}
+body{margin:0;font-family:system-ui,Tahoma,sans-serif;background:var(--tg-theme-bg-color,var(--bg));
+color:var(--tg-theme-text-color,var(--fg));padding:16px}
+h1{font-size:1.3em;margin:4px 0 12px}
+.row{background:var(--tg-theme-secondary-bg-color,var(--card));border-radius:14px;padding:12px 14px;margin:8px 0;
+display:flex;justify-content:space-between;gap:10px;align-items:center}
+.row b{font-weight:600}.v{color:var(--tg-theme-hint-color,var(--mut));font-size:.92em;text-align:left;direction:ltr}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+button{width:100%;margin-top:14px;padding:14px;border:0;border-radius:14px;font-size:1em;
+background:var(--tg-theme-button-color,#7b5cff);color:var(--tg-theme-button-text-color,#fff)}
+</style></head><body>
+<h1>🎮 ZEENA PLAY — اختبار الجوال</h1>
+<div class="row"><b>داخل تلجرام (Mini App)</b><span class="v" id="tg">…</span></div>
+<div class="row"><b>التحقق من الهوية بالسيرفر</b><span class="v" id="auth">…</span></div>
+<div class="row"><b>WebSocket (20 رسالة)</b><span class="v" id="ws">…</span></div>
+<div class="row"><b>التحميل (512KB)</b><span class="v" id="dl">…</span></div>
+<div class="row"><b>الإرسال للبوت</b><span class="v" id="send">…</span></div>
+<button id="again">🔁 إعادة الاختبار</button>
+<script>
+(function(){
+  var W = window.Telegram && Telegram.WebApp, base = location.origin, results = {};
+  function set(id, text, ok){var e=document.getElementById(id);e.textContent=text;e.className="v "+(ok===true?"ok":ok===false?"bad":"");}
+  function initData(){
+    if (W && W.initData) return W.initData;
+    var m = location.hash.match(/tgWebAppData=([^&]+)/);
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+  function post(body){
+    return fetch(base + "/zp/auth", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)})
+      .then(function(r){return r.json().then(function(j){j._status=r.status;return j;});});
+  }
+  function wsTest(){
+    return new Promise(function(resolve){
+      var url = base.replace(/^http/, "ws") + "/zp/ws", ws, i = 0, t0 = 0, rtts = [], done = false;
+      var timer = setTimeout(function(){finish("timeout");}, 20000);
+      function finish(err){ if(done) return; done = true; clearTimeout(timer); try{ws.close();}catch(e){} resolve({err:err, rtts:rtts}); }
+      try { ws = new WebSocket(url); } catch(e) { return finish("open"); }
+      ws.onopen = function(){ t0 = performance.now(); ws.send("m" + i); };
+      ws.onmessage = function(ev){
+        if (ev.data !== "m" + i) return finish("bad");
+        rtts.push(performance.now() - t0); i++;
+        if (i >= 20) return finish(null);
+        t0 = performance.now(); ws.send("m" + i);
+      };
+      ws.onerror = function(){ finish("error"); };
+      ws.onclose = function(){ if (i < 20) finish("closed"); };
+    });
+  }
+  function run(){
+    results = {ua: navigator.userAgent.slice(0, 120), platform: W ? W.platform : "", version: W ? W.version : ""};
+    var data = initData();
+    set("tg", data ? "نعم ✅ " + (W ? W.platform : "") : "لا — افتح الصفحة من زر زينا", !!data);
+    results.in_telegram = !!data;
+    post({initData: data}).then(function(j){
+      results.auth = j.ok ? "ok" : (j.reason || "fail");
+      set("auth", j.ok ? "✅ " + (j.name || j.id) : "❌ " + (j.reason || j._status), !!j.ok);
+    }).catch(function(){ results.auth = "network"; set("auth", "❌ شبكة", false); })
+    .then(wsTest).then(function(r){
+      if (r.err) { results.ws = "fail:" + r.err; set("ws", "❌ " + r.err, false); }
+      else {
+        var s = r.rtts.slice().sort(function(a,b){return a-b;});
+        results.ws_median = Math.round(s[Math.floor(s.length/2)]); results.ws_max = Math.round(s[s.length-1]); results.ws = "ok";
+        set("ws", "✅ " + results.ws_median + "ms (أسوأ " + results.ws_max + "ms)", true);
+      }
+      var t0 = performance.now();
+      return fetch(base + "/zp/blob?kb=512&r=" + Math.random(), {cache:"no-store"}).then(function(r){return r.arrayBuffer();})
+        .then(function(b){ var s=(performance.now()-t0)/1000; results.dl_kb_s = Math.round(b.byteLength/1024/s);
+          set("dl", "✅ " + results.dl_kb_s + " KB/ث", true); })
+        .catch(function(){ results.dl = "fail"; set("dl", "❌", false); });
+    }).then(function(){
+      if (!data) { set("send", "— (بدون initData ما نرسل)", null); return; }
+      return post({initData: data, results: results}).then(function(j){ set("send", j.ok ? "✅ وصلت النتيجة لزينا" : "❌", !!j.ok); });
+    });
+  }
+  if (W) { W.ready(); W.expand(); }
+  document.getElementById("again").onclick = run;
+  run();
+})();
+</script>
+</body></html>

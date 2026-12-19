@@ -1639,6 +1639,15 @@ async def competition_private_start(message: Message):
         return
     from zina import judgment_game
 
+    from zina.web_games import rooms as web_rooms
+
+    if payload.startswith(web_rooms.JOIN_PREFIX):              # R80: رابط اللعبة الأونلاين الشخصي
+        from zina.web_games.router import handle_join_start as web_join
+
+        await web_join(message, payload)
+        if lines:
+            await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+        return
     if payload.startswith(judgment_game.JOIN_PREFIX):
         await judgment_game.handle_join_start(message, payload)
         if lines:

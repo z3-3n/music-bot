@@ -142,7 +142,7 @@ def observe(message, *, naya_id: int = 0, now: float | None = None) -> None:
     _row(chat.id, user.id, day)[0] += 1
     from zina.social import names
 
-    name = names.display(user)
+    name = names.full(user)                        # R79: الاسم كامل مثل ما هو (حتى الرموز)
     if name:
         _NAMES[(chat.id, user.id)] = name
     reply = getattr(message, "reply_to_message", None)
@@ -289,10 +289,10 @@ async def badges_of(chat_id: int, user_id: int) -> list[tuple[str, int]]:
 
 
 async def mine_text(chat_id: int, user, now: float | None = None) -> str:
-    from zina.social import context
+    from zina.social import names
 
     today = local_day(now)
-    lines = [f"⭐ <b>نجومك يا {_esc(context.clean_name(user))}</b>"]
+    lines = [f"⭐ <b>نجومك يا {_esc(names.full(user) or 'عضو')}</b>"]
     for kind, label in (("week", "الأسبوع"), ("month", "الشهر")):
         ranked = await totals(chat_id, *period_range(kind, today))
         place = next((i for i, item in enumerate(ranked) if item[0] == user.id), None)

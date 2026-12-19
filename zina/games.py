@@ -367,9 +367,44 @@ async def games_list_command(m: Message):
     if m.chat.type != "private" and not await is_feature_enabled(m.chat.id, "games_enabled"):
         await m.reply("الألعاب متوقفة في هذه المجموعة.")
         return
-    names = "، ".join(GAME_PACK.keys())
-    aliases = "، ".join(f"{alias} ← {target}" for alias, target in GAME_ALIASES.items())
-    await m.answer(f"🎮 <b>ألعاب زينا</b>\n{html.escape(names)}\n<b>اختصارات:</b> {html.escape(aliases)}\nالجائزة: {REWARD_POINTS} نقاط لكل فائز.\nلعبة <b>عامة/سؤال/س</b> تستخدم أربعة أزرار، والإجابة الخاطئة تكشف الصحيح — وكل واحد يقدر يطلب سؤاله بنفس الوقت. <b>احكام</b>: ادخلوا من الزر، واللي بدأ يكتب «نعم» والبوت يختار مين ينحكم عليه ومين يحكم. <b>اكس او</b>: لوحات 3×3 و5×6 و6×8. لعبة مستقلة: <b>سؤال ذكاء</b> — سؤال مولد بأزرار، وأول إجابة تحسمه.")
+    text, markup = games_list_view()
+    await m.answer(text, reply_markup=markup)
+
+
+def games_list_view():
+    """R80: قائمة الألعاب واحدة تحت الثانية (مو ورا بعض)، وألعاب التحدي ضمنها بأزرار (كل زر بسطر)."""
+    from aiogram.types import InlineKeyboardMarkup
+
+    from zina.online_games.router import challenge_buttons, challenge_lines
+
+    by_target: dict[str, list[str]] = {}
+    for alias, target in GAME_ALIASES.items():
+        by_target.setdefault(target, []).append(alias)
+    if "عامة" in by_target:
+        by_target["عامة"].insert(0, "س")
+    lines = [
+        "🎮 <b>ألعاب زينا</b>",
+        f"اكتب اسم اللعبة، وأول واحد يجاوب صح ياخذ {REWARD_POINTS} نقاط.",
+        "",
+        "❓ <b>ألعاب الأسئلة:</b>",
+        *(f"• <code>{html.escape(name)}</code>" for name in GAME_PACK),
+        "",
+        "⚡ <b>اختصارات:</b>",
+        *(f"• {' / '.join(f'<code>{html.escape(a)}</code>' for a in aliases[:3])} ← {html.escape(target)}"
+          for target, aliases in by_target.items()),
+        "",
+        "🎯 <b>ألعاب بأزرار:</b>",
+        "• <code>سؤال</code> / <code>س</code> — أربعة أزرار، وكل واحد يطلب سؤاله بنفس الوقت",
+        "• <code>سؤال ذكاء</code> — سؤال من الذكاء، وأول إجابة تحسمه",
+        "• <code>احكام</code> — ادخلوا من الزر، واللي بدأ يكتب «نعم»",
+        "• <code>اكس او</code> — لوحات 3×3 و5×6 و6×8",
+        "",
+        "🕹 <b>ألعاب التحدي</b> (اضغط زر اللعبة تحت):",
+        *challenge_lines(),
+        "",
+        "🌐 <b>الألعاب الأونلاين بالمتصفح:</b> <code>العاب اونلاين</code>",
+    ]
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=challenge_buttons())
 
 
 @router.message(F.text.regexp(

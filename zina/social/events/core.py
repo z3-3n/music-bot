@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -59,10 +60,10 @@ def esc(text: str) -> str:
 
 
 def name_of(user) -> str:
-    from zina.social import context
+    """R79: اسم العضو كامل مثل ما هو بحسابه (حتى الرموز واللغات الثانية)."""
+    from zina.social import names
 
-    name = context.clean_name(user)
-    return "عضو" if name == context.NO_NAME else name
+    return names.full(user) or "عضو"
 
 
 async def can_start(bot, chat_id: int, user_id: int) -> bool:
@@ -218,8 +219,21 @@ async def naya_says(chat_id: int, situation: str, *, reply_to: int | None = None
     return bool(await service.send(chat_id, text, reply_to=reply_to))
 
 
+def comments_on(env=None) -> bool:
+    """R78 (طلب المالك): نايا ما تحكي مع الفعاليات — تعليقاتها مطفية. SOCIAL_EVENT_COMMENTS=1 يرجّعها."""
+    env = os.environ if env is None else env
+    return str(env.get("SOCIAL_EVENT_COMMENTS", "0")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def quiet(chat_id: int) -> bool:
+    """فيه فعالية شغالة بالقروب ← نايا ساكتة (لا تعليق ولا سوالف) لين تخلص."""
+    return running(chat_id) is not None
+
+
 def comment(chat_id: int, situation: str, *, reply_to: int | None = None) -> None:
-    """تعليق نايا بالخلفية (ما يأخر الفعالية)."""
+    """تعليق نايا بالخلفية (ما يأخر الفعالية) — مطفي افتراضياً (R78)."""
+    if not comments_on():
+        return
     spawn(naya_says(chat_id, situation, reply_to=reply_to))
 
 

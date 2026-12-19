@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#2b1055">
+<title>🎨 ارسم وخمن — زينا</title>
+<style>
+:root{--bg1:#2b1055;--bg2:#6a5acd;--card:rgba(255,255,255,.13);--line:rgba(255,255,255,.18);--ok:#2ecc71;--warn:#ffb020;--txt:#fff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{font-family:system-ui,"Segoe UI",Tahoma,sans-serif;color:var(--txt);background:linear-gradient(160deg,var(--bg1),var(--bg2));min-height:100vh}
+.wrap{max-width:1100px;margin:0 auto;padding:10px;display:grid;gap:10px;grid-template-columns:1fr}
+@media(min-width:900px){.wrap{grid-template-columns:260px 1fr 300px;align-items:start}.side{position:sticky;top:10px}}
+.box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px;backdrop-filter:blur(6px)}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header h1{font-size:1.15em;margin:0}
+.timer{min-width:52px;height:52px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.15em;background:rgba(0,0,0,.25);border:3px solid var(--ok)}
+.timer.low{border-color:#e74c3c;animation:pulse 1s infinite}
+@keyframes pulse{50%{transform:scale(1.08)}}
+.sub{opacity:.8;font-size:.85em}
+.word{margin-top:8px;text-align:center;font-size:1.3em;font-weight:700;letter-spacing:2px;min-height:1.6em;direction:rtl}
+.word .slot{display:inline-block;min-width:1em;border-bottom:3px solid #fff;margin:0 3px;padding:0 2px}
+.word .gap{display:inline-block;width:.9em}
+.stage{position:relative;background:#fff;border-radius:14px;overflow:hidden;touch-action:none}
+canvas{display:block;width:100%;touch-action:none;cursor:crosshair}
+.overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;background:rgba(20,10,50,.82);color:#fff;text-align:center;padding:16px}
+.overlay.show{display:flex}
+.overlay h2{margin:0 0 4px}
+.btn{border:0;border-radius:12px;padding:11px 18px;font-size:1em;font-weight:700;cursor:pointer;background:#fff;color:#2b1055}
+.btn.main{background:var(--ok);color:#fff}
+.btn:disabled{opacity:.5}
+.choices{display:flex;flex-direction:column;gap:8px;width:min(320px,90%)}
+.tools{display:none;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;margin-top:8px}
+.tools.show{display:flex}
+.sw{width:30px;height:30px;border-radius:50%;border:3px solid transparent;cursor:pointer}
+.sw.on{border-color:#fff;box-shadow:0 0 0 2px #2b1055}
+.tool{background:rgba(0,0,0,.25);color:#fff;border:2px solid transparent;border-radius:10px;padding:6px 10px;cursor:pointer;font-size:.95em}
+.tool.on{border-color:#fff}
+.players{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.players li{display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.18);border-radius:10px;padding:7px 9px}
+.players li.me{outline:2px solid rgba(255,255,255,.6)}
+.players li.ok{background:rgba(46,204,113,.35)}
+.dot{width:9px;height:9px;border-radius:50%;background:#999;flex:none}
+.dot.on{background:var(--ok)}
+.pname{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pscore{font-weight:700}
+.chat{height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding:4px;font-size:.95em}
+@media(min-width:900px){.chat{height:420px}}
+.msg{background:rgba(0,0,0,.18);border-radius:8px;padding:5px 8px;word-wrap:break-word}
+.msg b{opacity:.85}
+.msg.sys{background:rgba(255,255,255,.2);font-weight:600}
+.msg.secret{background:rgba(46,204,113,.28)}
+form{display:flex;gap:6px;margin-top:6px}
+input{flex:1;border:0;border-radius:10px;padding:11px;font-size:1em;min-width:0}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:12px;opacity:0;transition:.3s;pointer-events:none;z-index:9}
+.toast.show{opacity:.95}
+.status{text-align:center;font-size:.85em;color:var(--warn);min-height:1em}
+.results{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:6px;font-size:1.05em}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="box side" id="playersBox">
+    <header><h1>🎨 ارسم وخمن</h1><div class="timer" id="timer">–</div></header>
+    <div class="sub" id="turn">غرفة الانتظار</div>
+    <h3 style="margin:10px 0 6px;font-size:1em">👥 اللاعبين</h3>
+    <ul class="players" id="players"></ul>
+  </section>
+  <main>
+    <div class="box">
+      <div class="word" id="word"></div>
+      <div class="status" id="status">جاري الاتصال…</div>
+      <div class="stage" id="stage">
+        <canvas id="cv"></canvas>
+        <div class="overlay show" id="overlay"><h2>جاري الاتصال…</h2></div>
+      </div>
+      <div class="tools" id="tools"></div>
+    </div>
+  </main>
+  <section class="box side">
+    <h3 style="margin:0 0 6px;font-size:1em">💬 التخمين</h3>
+    <div class="chat" id="chat"></div>
+    <form id="form" autocomplete="off"><input id="input" maxlength="60" placeholder="اكتب تخمينك…"><button class="btn main">إرسال</button></form>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+(() => {
+  const W = 1000, H = 750;
+  const token = location.pathname.split("/").filter(Boolean).pop();
+  const $ = id => document.getElementById(id);
+  const cv = $("cv"), ctx = cv.getContext("2d");
+  const COLORS = ["#111111","#ffffff","#e74c3c","#e67e22","#f1c40f","#2ecc71","#1abc9c","#3498db","#9b59b6","#ff6fb5","#8e5a2b","#7f8c8d"];
+  const SIZES = [[4,"✏️ رفيع"],[10,"🖍 وسط"],[24,"🖌 عريض"]];
+  let ws = null, gone = false, st = {}, strokes = [], color = "#111111", size = 10;
+  let drawing = false, buf = [], last = null, sid = Math.floor(Math.random() * 1e6) * 100, flushTimer = null;
+  let leftAt = 0, leftVal = 0;
+
+  // ───── الاتصال ─────
+  function connect() {
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/" + token);
+    ws.onopen = () => setStatus("");
+    ws.onmessage = e => { try { handle(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+    ws.onclose = () => { if (!gone) { setStatus("انقطع الاتصال… جاري الرجوع"); setTimeout(connect, 1500); } };
+  }
+  const send = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+  const setStatus = t => { $("status").textContent = t; };
+
+  function handle(m) {
+    switch (m.t) {
+      case "state": st = m; leftVal = m.left || 0; leftAt = Date.now(); render(); break;
+      case "strokes": strokes = m.list || []; redraw(); break;
+      case "stroke": strokes.push(m); paint(m); break;
+      case "clear": strokes = []; redraw(); break;
+      case "undo": undo(); break;
+      case "chat": chat(m); break;
+      case "toast": toast(m.text); break;
+      case "gone": gone = true; overlay("<h2>الرابط هذا انتهى ⌛</h2><p>ارجع للقروب وادخل لعبة جديدة.</p>"); break;
+    }
+  }
+
+  // ───── العرض ─────
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  const nameOf = id => (st.players || []).find(p => p.id === id)?.name || "";
+  const isDrawer = () => st.drawer === st.me && st.phase === "play";
+
+  function render() {
+    const ul = $("players"); ul.innerHTML = "";
+    (st.players || []).slice().sort((a, b) => b.score - a.score).forEach(p => {
+      const li = document.createElement("li");
+      if (p.id === st.me) li.classList.add("me");
+      if ((st.guessed || []).includes(p.id)) li.classList.add("ok");
+      li.innerHTML = `<span class="dot ${p.online ? "on" : ""}"></span><span class="pname"></span><span class="pscore">${p.score}</span>`;
+      li.querySelector(".pname").textContent = (p.id === st.drawer && st.phase === "play" ? "✏️ " : "") + p.name + (p.id === st.me ? " (أنت)" : "");
+      ul.appendChild(li);
+    });
+    $("turn").textContent = st.phase === "lobby" ? "غرفة الانتظار" : st.phase === "over" ? "انتهت اللعبة 🏁" : `الدور ${st.turn} من ${st.turns}`;
+    // الكلمة
+    const word = $("word");
+    if (st.phase === "play" && st.stage === "drawing" || st.stage === "reveal") {
+      if (st.word) word.textContent = (st.stage === "reveal" ? "الكلمة: " : isDrawer() ? "ارسم: " : "عرفتها ✅ ") + st.word;
+      else word.innerHTML = (st.mask || []).map(c => c === " " ? '<span class="gap"></span>' : `<span class="slot">${c ? esc(c) : "&nbsp;"}</span>`).join("");
+    } else word.textContent = "";
+    // الأدوات
+    $("tools").classList.toggle("show", isDrawer() && st.stage === "drawing");
+    // الشاشة فوق الرسمة
+    if (st.phase === "lobby") {
+      const online = (st.players || []).filter(p => p.online).length;
+      overlay(`<h2>🎨 ارسم وخمن</h2><p>واحد يرسم والباقي يخمنون — كل ما خمنت أسرع أخذت نقاط أكثر.</p>
+        <p>الفاتحين الصفحة: <b>${online}</b> (يحتاج ${st.minPlayers} وفوق)</p>` +
+        (st.canStart ? `<button class="btn main" id="startBtn" ${online < st.minPlayers ? "disabled" : ""}>▶️ ابدأ اللعبة</button>`
+                     : "<p>⏳ ننتظر اللي بدأ اللعبة يضغط «ابدأ»…</p>"));
+      const b = $("startBtn"); if (b) b.onclick = () => send({t: "start"});
+    } else if (st.phase === "over") {
+      overlay("<h2>🏁 انتهت اللعبة!</h2><ul class='results'>" + (st.result || []).map(l => `<li>${esc(l)}</li>`).join("") + "</ul><p>النقاط انضافت لحسابك بالبنك 💰</p>");
+    } else if (st.stage === "choosing") {
+      if (isDrawer()) {
+        overlay("<h2>اختار كلمة ترسمها 👇</h2><div class='choices'>" + (st.options || []).map((w, i) => `<button class="btn" data-i="${i}">${esc(w)}</button>`).join("") + "</div>");
+        document.querySelectorAll(".choices .btn").forEach(b => b.onclick = () => send({t: "choose", word: st.options[+b.dataset.i]}));
+      } else overlay(`<h2>✏️ ${esc(nameOf(st.drawer))} يختار كلمة…</h2>`);
+    } else if (st.stage === "reveal") {
+      overlay(`<h2>💡 الكلمة كانت</h2><h1 style="margin:0">${esc(st.word || "")}</h1>`);
+    } else hideOverlay();
+    $("input").placeholder = isDrawer() || (st.guessed || []).includes(st.me) ? "سولف مع اللي عرفوها… 🔒" : "اكتب تخمينك…";
+  }
+  function overlay(html) { const o = $("overlay"); o.innerHTML = html; o.classList.add("show"); }
+  function hideOverlay() { $("overlay").classList.remove("show"); }
+
+  setInterval(() => {
+    const left = Math.max(0, Math.round(leftVal - (Date.now() - leftAt) / 1000));
+    const t = $("timer"); const active = st.phase === "play" && (st.stage === "drawing" || st.stage === "choosing");
+    t.textContent = active ? left : "–"; t.classList.toggle("low", active && st.stage === "drawing" && left <= 10);
+  }, 250);
+
+  function chat(m) {
+    const box = $("chat"), d = document.createElement("div");
+    d.className = "msg" + (m.system ? " sys" : "") + (m.secret ? " secret" : "");
+    if (m.system) d.textContent = m.text;
+    else { const b = document.createElement("b"); b.textContent = (m.secret ? "🔒 " : "") + m.name + ": "; d.appendChild(b); d.appendChild(document.createTextNode(m.text)); }
+    box.appendChild(d); while (box.children.length > 120) box.firstChild.remove();
+    box.scrollTop = box.scrollHeight;
+  }
+  let toastTimer;
+  function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 2600); }
+
+  // ───── الرسم ─────
+  function resize() {
+    const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.width * H / W * dpr);
+    cv.style.height = (r.width * H / W) + "px"; redraw();
+  }
+  function paint(s) {
+    const k = cv.width / W, p = s.p; if (!p || p.length < 2) return;
+    ctx.strokeStyle = s.c; ctx.fillStyle = s.c; ctx.lineWidth = s.w * k; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    if (p.length === 2) { ctx.beginPath(); ctx.arc(p[0] * k, p[1] * k, s.w * k / 2, 0, Math.PI * 2); ctx.fill(); return; }
+    ctx.beginPath(); ctx.moveTo(p[0] * k, p[1] * k);
+    for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i] * k, p[i + 1] * k);
+    ctx.stroke();
+  }
+  function redraw() { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height); strokes.forEach(paint); }
+  function undo() { if (!strokes.length) return; const id = strokes[strokes.length - 1].id; strokes = strokes.filter(s => s.id !== id); redraw(); }
+  function pos(e) { const r = cv.getBoundingClientRect(); return [Math.round((e.clientX - r.left) * W / r.width), Math.round((e.clientY - r.top) * W / r.width)]; }
+  function flush() {
+    if (buf.length >= 2) { const s = {id: sid, p: buf, c: color, w: size}; send({t: "stroke", ...s}); strokes.push(s); }
+    buf = last ? [last[0], last[1]] : [];
+  }
+  cv.addEventListener("pointerdown", e => {
+    if (!(isDrawer() && st.stage === "drawing")) return;
+    e.preventDefault(); cv.setPointerCapture(e.pointerId); drawing = true; sid += 1;
+    last = pos(e); buf = [last[0], last[1]]; paint({p: buf.slice(), c: color, w: size});
+    flushTimer = setInterval(() => { if (buf.length > 2) flush(); }, 60);
+  });
+  cv.addEventListener("pointermove", e => {
+    if (!drawing) return; e.preventDefault();
+    const p = pos(e); if (last && Math.abs(p[0] - last[0]) + Math.abs(p[1] - last[1]) < 2) return;
+    paint({p: [last[0], last[1], p[0], p[1]], c: color, w: size}); last = p; buf.push(p[0], p[1]);
+    if (buf.length >= 300) flush();
+  });
+  const stop = () => { if (!drawing) return; drawing = false; clearInterval(flushTimer); flush(); buf = []; last = null; };
+  cv.addEventListener("pointerup", stop); cv.addEventListener("pointercancel", stop); cv.addEventListener("pointerleave", stop);
+
+  function tools() {
+    const t = $("tools");
+    COLORS.forEach(c => { const b = document.createElement("div"); b.className = "sw" + (c === color ? " on" : ""); b.style.background = c;
+      if (c === "#ffffff") b.style.border = "3px solid #ccc", b.title = "ممحاة";
+      b.onclick = () => { color = c; t.querySelectorAll(".sw").forEach(x => x.classList.remove("on")); b.classList.add("on"); }; t.appendChild(b); });
+    SIZES.forEach(([w, label]) => { const b = document.createElement("button"); b.className = "tool" + (w === size ? " on" : ""); b.textContent = label;
+      b.onclick = () => { size = w; t.querySelectorAll(".tool.sz").forEach(x => x.classList.remove("on")); b.classList.add("on"); }; b.classList.add("sz"); t.appendChild(b); });
+    const u = document.createElement("button"); u.className = "tool"; u.textContent = "↩️ تراجع"; u.onclick = () => { undo(); send({t: "undo"}); }; t.appendChild(u);
+    const c = document.createElement("button"); c.className = "tool"; c.textContent = "🗑 مسح"; c.onclick = () => { strokes = []; redraw(); send({t: "clear"}); }; t.appendChild(c);
+  }
+
+  $("form").addEventListener("submit", e => { e.preventDefault(); const i = $("input"), v = i.value.trim(); if (v) send({t: "guess", text: v}); i.value = ""; });
+  window.addEventListener("resize", resize);
+  tools(); resize(); connect();
+})();
+</script>
+</body>
+</html>

@@ -60,9 +60,9 @@ class OnlineGamesTests(DispatcherHarness):
 
     # ─────────── القائمة والإعدادات ───────────
     async def test_menu_lists_all_games(self):
-        await self.say(ALI, "العاب اونلاين")
+        await self.say(ALI, "العاب التحدي")                                 # R80: صارت «ألعاب التحدي»
         menu = self.sent()[-1]
-        self.assertIn("الألعاب الأونلاين", menu.text)
+        self.assertIn("ألعاب التحدي", menu.text)
         datas = [b.callback_data for row in menu.reply_markup.inline_keyboard for b in row]
         self.assertEqual(datas, ["ogm:guess", "ogm:word", "ogm:rps", "ogm:c4", "ogm:quiz",
                                  "ogm:spy", "ogm:rr", "ogm:chain"])
@@ -117,7 +117,7 @@ class OnlineGamesTests(DispatcherHarness):
         self.assertNotIn(game_b.gid, core.GAMES)
         self.assertEqual(game_a.phase, "play")
         self.assertEqual(game_a.views, [(GROUP.id, mid_a), (GROUP2.id, mid_b)])
-        self.assertIn("🌐 لعبة أونلاين بين أكثر من قروب", self.edits(GROUP2.id)[-1].text)
+        self.assertIn("🌐 لعبة بين أكثر من قروب", self.edits(GROUP2.id)[-1].text)
         for _round in range(2):
             await self.press(ALI, f"og:{game_a.gid}:c:r", mid_a)
             self.assertIn("اخترت ✊ حجرة", self.alerts()[-1])
@@ -278,7 +278,7 @@ class OnlineGamesTests(DispatcherHarness):
         from zina.tops import section_text
 
         text = await section_text("games")
-        self.assertIn("🎮 توب الألعاب الأونلاين", text)
+        self.assertIn("🎮 توب الألعاب", text)
         self.assertIn("1 فوز", text)
 
     def test_random_is_seedable(self):

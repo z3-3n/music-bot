@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import time
 from dataclasses import dataclass
 
@@ -197,18 +198,24 @@ NODES: dict[str, Node] = {
 
     # ═══════════════════════════ 6) التسلية والألعاب ═══════════════════════════
     "fun": Node("🎮 أوامر التسلية والألعاب", "🎮 <b>أوامر التسلية والألعاب</b> — لكل الأعضاء\nاختر القسم:",
-                ("g_online", "g_games", "g_question", "g_judge", "g_xo", "g_fun", "g_ranks", "g_music", "g_member",
+                ("g_games", "g_online", "g_question", "g_judge", "g_xo", "g_fun", "g_ranks", "g_music", "g_member",
                  "g_bank", "g_whisper", "g_football", "g_service"), pickable=False),
-    "g_online": Node("🌐 الألعاب الأونلاين", """🌐 <b>الألعاب الأونلاين</b>
-<code>العاب اونلاين</code> — قائمة الألعاب بأزرار. العب مع أحد من نفس القروب بزر «🎮 ادخل»، أو اضغط «🔎 دور لي خصم» وزينا تجيب لك لاعب من أي قروب ثاني أو من الخاص — وكل واحد يلعب من محادثته.
-👤 فردية (ضد زينا): <code>خمن الرقم</code>، <code>كلمة السر</code>.
-⚔️ زوجية (أو ضد زينا 🤖): <code>حجرة ورقة مقص</code>، <code>اربعة بخط</code>، <code>تحدي اسئلة</code>.
-👥 جماعية: <code>الجاسوس</code>، <code>روليت الاقصاء</code>، <code>سلسلة الكلمات</code>.
+    "g_online": Node("🌐 الألعاب الأونلاين", """🌐 <b>الألعاب الأونلاين</b> — تنلعب بالمتصفح (صفحة زينا)
+<code>العاب اونلاين</code> — قائمة الألعاب الأونلاين.
+تختار اللعبة بالقروب، وكل واحد يضغط «🎮 ادخل اللعبة» ← زينا ترسل له رابطه بالخاص ← يفتحه بالمتصفح ويلعب مع الباقين على الهواء.
+الألعاب:
+• <code>ارسم وخمن</code> — واحد يرسم والباقي يخمنون الكلمة، وكل ما خمنت أسرع أخذت نقاط أكثر.
 الفايز ياخذ نقاط بالبنك، والفوز ينحسب في <code>توب الالعاب</code>."""),
     "g_games": Node("🎲 الألعاب", """🎲 <b>الألعاب</b>
-<code>الألعاب</code> لعرضها. حزم الأسئلة: لغز، رياضيات، عواصم، أعلام، إنجليزي، إيموجي، دين، عامة، كلمات، حروف، المختلف، العكس، أمثلة، الأسرع، ترتيب، تفكيك، كتابة، اسألني، حزورة، خمن، معاني، بات.
+<code>الألعاب</code> — القائمة كاملة بأزرار.
+❓ ألعاب الأسئلة: لغز، رياضيات، عواصم، أعلام، إنجليزي، إيموجي، دين، عامة، كلمات، حروف، المختلف، العكس، أمثلة، الأسرع، ترتيب، تفكيك، كتابة، اسألني، حزورة، خمن، معاني، بات.
 🎶 <code>خمن الاغنية</code> (أو <code>اغاني ايموجي</code> / <code>اغنية ايموجي</code> / <code>اغاني</code> / <code>أغاني</code>) — إيموجيات عن أغنية معروفة واسم المغني، وأول واحد يكتب اسم الأغنية يفوز.
-أكثر من عضو يلعب بنفس الوقت، والنقاط تنضاف لحسابه بالبنك."""),
+أكثر من عضو يلعب بنفس الوقت، والنقاط تنضاف لحسابه بالبنك.
+🕹 <b>ألعاب التحدي</b> — <code>العاب التحدي</code>: العب مع أحد من نفس القروب بزر «🎮 ادخل»، أو اضغط «🔎 دور لي خصم» وزينا تجيب لك لاعب من أي قروب ثاني أو من الخاص.
+👤 ضد زينا: <code>خمن الرقم</code>، <code>كلمة السر</code>.
+⚔️ بين اثنين (أو ضد زينا 🤖): <code>حجرة ورقة مقص</code>، <code>اربعة بخط</code>، <code>تحدي اسئلة</code>.
+👥 جماعية: <code>الجاسوس</code>، <code>روليت الاقصاء</code>، <code>سلسلة الكلمات</code>.
+الفايز ياخذ نقاط بالبنك، والفوز ينحسب في <code>توب الالعاب</code>."""),
     "g_question": Node("❓ لعبة السؤال (س)", """❓ <b>لعبة السؤال</b>
 اكتب <code>س</code> أو <code>سؤال</code> ← زينا تعطيك سؤال بأزرار، وكل عضو يطلب سؤاله بنفس الوقت (ما فيه «لعبة شغالة»).
 <code>سؤال ذكاء</code> — أسئلة يولدها الذكاء الاصطناعي.
@@ -285,6 +292,7 @@ NODES: dict[str, Node] = {
 <code>تحديث البوت</code> — يسحب آخر تحديث ويرجع يكمل من حيث وقف. <code>اعادة تشغيل البوت</code>.
 <code>فحص الذكاء</code> / <code>فحص نفيديا</code> — يتأكد إن مفاتيح الذكاء (NVIDIA، Gemini، Groq، OpenRouter) شغالة.
 <code>فحص التحميل</code> — يجرب تحميل الأغاني من يوتيوب وساوندكلاود ويقول وش المشكلة. لو يوتيوب حاظر السيرفر: ارسل ملف <code>cookies.txt</code> لزينا بالخاص مع كلمة <code>كوكيز</code>، و<code>حذف الكوكيز</code>.
+🎮 <b>ZEENA PLAY (المرحلة 0)</b>: <code>فحص الاستضافة</code> — الرام والمعالج والاتصال. <code>اختبار النفق</code> — يختبر Cloudflare و Tailscale فعلياً (HTTPS و WebSocket والاستهلاك)، أو لحالهم: <code>اختبار كلاودفلير</code> / <code>اختبار تيلسكيل</code>. <code>تشغيل النفق</code> ثم ريستارت ثم <code>حالة النفق</code> — يختبر الاستمرار. <code>ايقاف النفق</code>.
 <code>ضع قروب المطور</code> أو <code>ضع قناة المطور</code> — قروب أو قناة يوصلها «نادي المطور» و«صيح» لك، إضافة زينا وحظرها والمشتركين الجدد (يوزر/آيدي/منشور محوّل)، و<code>حذف قروب المطور</code> / <code>حذف قناة المطور</code> (الاسم القديم: <code>ضع اشعارات المطورين</code>).
 <code>تغير يوزر المطور</code> — يغيّر اللي يطلع بأمر «المطور».
 <code>اختيار ميزات زينا</code> — تختار أي أوامر تطلع بزر «ميزات بوت زينا»، و<code>ازالة ميزات زينا</code> — تشيل أي ميزة منه (حتى الأساسية).
@@ -532,15 +540,56 @@ HOME_TEXT = ("📚 <b>دليل أوامر زينا</b>\n"
 async def home_markup(owner_id: int, bot=None) -> InlineKeyboardMarkup:
     labels = [f"{NODES[k].label.split(' ', 1)[0]} {i}. {NODES[k].label.split(' ', 1)[1]}"
               for i, k in enumerate(MAIN_SECTIONS, 1)]
-    rows = [[button(labels[i], _cb(owner_id, f"n:{MAIN_SECTIONS[i]}"), BLUE),
-             button(labels[i + 1], _cb(owner_id, f"n:{MAIN_SECTIONS[i + 1]}"), BLUE)]
-            for i in range(0, len(MAIN_SECTIONS), 2)]
+    rows = [[button(labels[i], _cb(owner_id, f"n:{key}"), BLUE)]       # R80: كل قسم بسطر لحاله
+            for i, key in enumerate(MAIN_SECTIONS)]
     rows.append([button(NODES["dev"].label, _cb(owner_id, "n:dev"), BLUE)])
     rows.append([button(NODES["feat"].label, _cb(owner_id, "n:feat"), GREEN)])
     url = await developer_url(bot) if bot is not None else None
     rows.append([button(REPORT_LABEL, url=url, style=RED) if url
                  else button(REPORT_LABEL, _cb(owner_id, "report"), RED)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+_SENTENCE_BEFORE_CODE = re.compile(r"\.\s+(?=<code>)")
+_LIST_SEP = "، "
+
+
+def _list_items(part: str) -> list[str] | None:
+    items = [item.strip().rstrip(".").strip() for item in part.split(_LIST_SEP)]
+    if len(items) < 2 or not all(item.startswith("<code>") for item in items):
+        return None
+    return items
+
+
+def vertical(text: str) -> str:
+    """R80: القوايم بالشرح «<code>أ</code>، <code>ب</code>، …» ← كل أمر بسطر لحاله (حتى لو تطول).
+
+    «عنوان: <code>أ</code>، <code>ب</code>» ← العنوان بسطر والأوامر تحته. الجمل العادية ما تتغير.
+    """
+    out: list[str] = []
+    for line in text.split("\n"):
+        for sentence in _SENTENCE_BEFORE_CODE.split(line):
+            head, items = "", None
+            start = sentence.find("<code>")
+            if start > 0 and sentence[:start].rstrip().endswith(":"):
+                head, items = sentence[:start].rstrip(), _list_items(sentence[start:])
+            elif start == 0:
+                items = _list_items(sentence)
+                if items is not None and len(items) < 3:
+                    items = None
+            if items is None and ": " in sentence:          # «عنوان: أ، ب، ج، د» (كلمات عادية قصيرة)
+                left, _, rest = sentence.rpartition(": ")
+                words = [w.strip().rstrip(".").strip() for w in rest.split(_LIST_SEP)]
+                if len(words) >= 4 and all(w and "<" not in w and len(w.split()) <= 3 for w in words):
+                    head, items = left + ":", words
+            if items is None:
+                out.append(sentence if sentence.endswith((".", ":", "»", ")", "!", "؟")) or sentence == line
+                           else sentence + ".")
+                continue
+            if head:
+                out.append(head)
+            out.extend(f"• {item}" for item in items)
+    return "\n".join(out)
 
 
 def _pages(text: str) -> list[str]:
@@ -601,7 +650,7 @@ async def node_view(key: str, owner_id: int, page: int, chat_id: int | None,
     elif key == "n_status":
         text = await naya_status_text(chat_id)
     else:
-        text = node.text
+        text = vertical(node.text)
     pages = _pages(text)
     page = max(0, min(page, len(pages) - 1))
     body = pages[page]
@@ -609,9 +658,8 @@ async def node_view(key: str, owner_id: int, page: int, chat_id: int | None,
         children = await current_features()
     else:
         children = list(node.children)
-    for index in range(0, len(children), 2):
-        rows.append([button(NODES[c].label, _cb(owner_id, f"n:{c}:0:{key}"), NODES[c].style if c != "naya" else GREEN)
-                     for c in children[index:index + 2]])
+    for c in children:                                                   # R80: كل زر بسطر لحاله
+        rows.append([button(NODES[c].label, _cb(owner_id, f"n:{c}:0:{key}"), NODES[c].style if c != "naya" else GREEN)])
     if key == "f_music_panel":
         rows.extend(_music_preview(owner_id))
     if node.action and not (key == "n_panel" and chat_id is None):

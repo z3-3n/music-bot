@@ -89,6 +89,48 @@ def groq_keys(env=None) -> list[str]:
     return _unique(key.strip() for key in keys)
 
 
+def groq_key_names(env=None) -> list[str]:
+    """R77: اسم متغير كل مفتاح Groq بنفس ترتيب groq_keys (للفحص — بدون ما نطبع المفتاح)."""
+    env = os.environ if env is None else env
+    pairs = [("GROQ_API_KEY", env.get("GROQ_API_KEY", ""))]
+    pairs += sorted(((name, value) for name, value in env.items() if re.fullmatch(r"GROQ_API_KEY_?(\d+)", name)),
+                    key=lambda item: int(re.sub(r"\D", "", item[0]) or 0))
+    pairs += [(f"GROQ_API_KEYS#{i + 1}", value) for i, value in enumerate(_split(env.get("GROQ_API_KEYS")))]
+    names, seen = [], set()
+    for name, value in pairs:
+        value = (value or "").strip()
+        if value and value not in seen:
+            seen.add(value)
+            names.append(name)
+    return names
+
+
+_SECRET_RE = re.compile(r"(nvapi-|gsk_|sk-|AIza)[A-Za-z0-9_\-]{6,}")
+
+
+def error_snippet(resp, limit: int = 110) -> str:
+    """R77: سبب الرفض من رد المزود (رسالة الخطأ) — سطر قصير بدون مفاتيح."""
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001
+        data = None
+    text = ""
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict):
+            text = str(err.get("message") or err.get("code") or "")
+        elif err:
+            text = str(err)
+        text = text or str(data.get("detail") or data.get("message") or data.get("title") or "")
+    if not text:
+        try:
+            text = resp.text or ""
+        except Exception:  # noqa: BLE001
+            text = ""
+    text = _SECRET_RE.sub("…", " ".join(str(text).split()))
+    return text[:limit]
+
+
 @dataclass
 class Provider:
     name: str           # للسجل فقط — ما نطبع المفتاح أبداً

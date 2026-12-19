@@ -71,8 +71,8 @@ class TextQuiz:
         item = item or self.pick(chat_id)
         ev = core.Event(self.KIND, chat_id, started_by, data={"item": item, "hint": 0})
         top = self.points_at(item, 0)
-        text = (f"{self.header}\n{self.ask} — كل ما بدري جاوبت أخذت نقاط أكثر ({top} ← 1)\n\n"
-                f"<b>{core.esc(item['prompt'])}</b>")
+        how = f"\n{self.ask} — كل ما بدري جاوبت أخذت نقاط أكثر ({top} ← 1)" if self.ask else ""
+        text = f"{self.header}{how}\n\n<b>{core.esc(item['prompt'])}</b>"     # R79: «أكمل المثل» بدون سطر الشرح
         ev.card_id = await core.send(chat_id, text)
         if not ev.card_id:
             return None
@@ -114,7 +114,7 @@ class TextQuiz:
         return True
 
 
-proverb = TextQuiz("proverb", "أكمل المثل 📜", "📜 <b>أكمل المثل</b>", "اكتبوا باقي المثل بالشات", 7,
+proverb = TextQuiz("proverb", "أكمل المثل 📜", "📜 <b>أكمل المثل</b>", "", 7,
                    "زينا كتب أول المثل وأول واحد يكمله يفوز.")
 quote = TextQuiz("quote", "من القائل؟ 🖋️", "🖋️ <b>من القائل؟</b>", "اكتبوا اسم اللي قالها", 6,
                  "زينا كتب بيت شعر أو جملة مشهورة وأول واحد يعرف قائلها يفوز.")

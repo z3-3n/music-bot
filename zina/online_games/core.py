@@ -178,7 +178,7 @@ class Game:
         if players:
             parts.append(players)
         if self.is_cross_chat():
-            parts.append("🌐 لعبة أونلاين بين أكثر من قروب")
+            parts.append("🌐 لعبة بين أكثر من قروب")
         parts.append("")
         parts.append(self.body())
         if self.notice:
