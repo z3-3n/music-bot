@@ -9,10 +9,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import socket
 import statistics
 import time
+from collections import deque
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -31,7 +33,126 @@ Progress = Callable[[str], Awaitable[None]]
 # للاختبارات: تحويل الرابط العام لرابط محلي (بالسيرفر الحقيقي فاضي)
 URL_REWRITE: dict[str, str] = {}
 
-SERVER: dict = {"runner": None, "port": 0, "ws": 0, "auth_ok": 0, "on_phone": None}
+SERVER: dict = {"runner": None, "port": 0, "ws": 0, "ws_open": 0, "auth_ok": 0, "auth_forbidden": 0,
+                "limited": 0, "on_phone": None}
+
+# ─── حدود الحماية (تكفي الاختبار الذاتي: 25 اتصال + اتصال ساكت + تحميلين لكل نفق، وتوقف أي إغراق) ───
+BLOB_IP_REQS, BLOB_IP_BYTES = 10, 8 * 1024 * 1024            # لكل IP بالدقيقة
+BLOB_ALL_REQS, BLOB_ALL_BYTES = 30, 24 * 1024 * 1024         # للكل بالدقيقة
+AUTH_IP_REQS = 20                                             # /zp/auth لكل IP بالدقيقة
+WS_MAX_OPEN, WS_MAX_OPEN_IP = 40, 30                          # اتصالات مفتوحة بنفس الوقت (الكل / لكل IP)
+WS_NEW_IP_PER_MIN = 60                                        # اتصالات جديدة لكل IP بالدقيقة
+WS_MAX_MSGS = 500                                             # رسائل لكل اتصال (الاختبار يحتاج 20 بالكثير)
+WS_MAX_MSG_SIZE = 4 * 1024                                    # حجم الرسالة
+WS_RATE_PER_SEC = 50                                          # رسائل بالثانية لكل اتصال
+WS_MAX_LIFETIME = max(180, HOLD_SECONDS + 60)                 # عمر الاتصال بالثواني
+PHONE_MAX_PENDING = 3                                         # مهام إرسال نتيجة الجوال اللي تنتظر بنفس الوقت
+WINDOW = 60.0
+
+# مهام الخلفية (إرسال نتيجة الجوال): نحتفظ بمرجع لين تخلص عشان ما يمسحها جامع القمامة بالنص (#9)
+_TASKS: set[asyncio.Task] = set()
+
+
+def _owner_id() -> int | None:
+    """المطور الأساسي — نفس الشخص اللي تنرسل له النتائج."""
+    from zina.config import OWNER_IDS
+
+    return sorted(OWNER_IDS)[0] if OWNER_IDS else None
+
+
+def _task_done(task: asyncio.Task) -> None:
+    _TASKS.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        log.warning("مهمة خلفية فشلت: %r", task.exception())
+
+
+def track(coro, name: str = "gamehub-bg") -> asyncio.Task:
+    task = asyncio.create_task(coro, name=name)
+    _TASKS.add(task)
+    task.add_done_callback(_task_done)
+    return task
+
+
+async def drain_tasks(timeout: float = 10) -> None:
+    """ننتظر مهام الخلفية تخلص (ونلغي اللي تتأخر) — قبل إيقاف السيرفر."""
+    pending = [t for t in _TASKS if not t.done()]
+    if not pending:
+        return
+    _done, late = await asyncio.wait(pending, timeout=timeout)
+    for task in late:
+        task.cancel()
+    if late:
+        await asyncio.gather(*late, return_exceptions=True)
+
+
+class SlidingLimit:
+    """نافذة منزلقة: عدد الطلبات + مجموع البايتات لكل مفتاح خلال WINDOW ثانية. الذاكرة محدودة (max_keys)."""
+
+    def __init__(self, max_reqs: int, max_bytes: int = 0, window: float = WINDOW, max_keys: int = 4096):
+        self.max_reqs, self.max_bytes, self.window, self.max_keys = max_reqs, max_bytes, window, max_keys
+        self.hits: dict[str, deque] = {}
+
+    def _prune(self, key: str, now: float) -> deque:
+        items = self.hits.get(key)
+        if items is None:
+            if len(self.hits) >= self.max_keys:          # نشيل الأقدم بدل ما الذاكرة تكبر بلا حد
+                self.hits.pop(next(iter(self.hits)))
+            items = self.hits[key] = deque()
+        while items and now - items[0][0] > self.window:
+            items.popleft()
+        return items
+
+    def allow(self, key: str, size: int = 0, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        items = self._prune(key, now)
+        if len(items) >= self.max_reqs:
+            return False
+        if self.max_bytes and sum(n for _, n in items) + size > self.max_bytes:
+            return False
+        items.append((now, size))
+        return True
+
+    def reset(self) -> None:
+        self.hits.clear()
+
+
+LIMITS = {
+    "blob_ip": SlidingLimit(BLOB_IP_REQS, BLOB_IP_BYTES),
+    "blob_all": SlidingLimit(BLOB_ALL_REQS, BLOB_ALL_BYTES),
+    "auth_ip": SlidingLimit(AUTH_IP_REQS),
+    "ws_ip": SlidingLimit(WS_NEW_IP_PER_MIN),
+}
+WS_OPEN_BY_IP: dict[str, int] = {}
+
+
+def reset_limits() -> None:
+    for limit in LIMITS.values():
+        limit.reset()
+    WS_OPEN_BY_IP.clear()
+    SERVER["ws_open"] = 0
+
+
+def client_ip(request) -> str:
+    """السيرفر يسمع على 127.0.0.1 بس، فكل الطلبات توصل من النفق — الـ IP الحقيقي بالهيدر اللي يضيفه النفق.
+    Cloudflare يكتب CF-Connecting-IP بنفسه؛ Funnel يضيف آخر قيمة بـ X-Forwarded-For (ناخذ الأخيرة، مو الأولى
+    اللي ممكن المستخدم يزورها). أي تزوير هنا ما يتعدى الحدود الكلية (all) اللي ما تعتمد على الـ IP."""
+    host = (request.headers.get("Host") or "").lower()
+    if host.endswith(".trycloudflare.com") and request.headers.get("CF-Connecting-IP"):
+        return request.headers["CF-Connecting-IP"].strip()[:64]
+    forwarded = request.headers.get("X-Forwarded-For") or ""
+    if forwarded.strip():
+        return forwarded.split(",")[-1].strip()[:64]
+    return (request.remote or "?")[:64]
+
+
+def _scalar(value):
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return value[:200]
+    return None
 
 
 # ═══════════════════════════ سيرفر الاختبار ═══════════════════════════
@@ -48,40 +169,83 @@ def build_app():
         return web.json_response({"ok": True, "probe": "zeena-play", "t": time.time()},
                                  headers={"Cache-Control": "no-store"})
 
+    def limited(reason: str):
+        SERVER["limited"] += 1
+        return web.json_response({"ok": False, "reason": reason}, status=429,
+                                 headers={"Retry-After": str(int(WINDOW)), "Cache-Control": "no-store"})
+
     async def blob(request):
         try:
             kb = max(1, min(2048, int(request.query.get("kb", "512"))))
         except ValueError:
             kb = 512
-        return web.Response(body=BLOB[: kb * 1024], content_type="application/octet-stream",
+        size = kb * 1024
+        ip = client_ip(request)
+        if not LIMITS["blob_ip"].allow(ip, size):
+            return limited("rate_ip")
+        if not LIMITS["blob_all"].allow("*", size):
+            return limited("rate_all")
+        return web.Response(body=BLOB[:size], content_type="application/octet-stream",
                             headers={"Cache-Control": "no-store"})
 
     async def ws(request):
-        sock = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024)
-        await sock.prepare(request)
-        SERVER["ws"] += 1
-        sent, window = 0, time.monotonic()
-        async for msg in sock:
-            if msg.type != WSMsgType.TEXT:
-                continue
-            now = time.monotonic()
-            if now - window > 1:
-                sent, window = 0, now
-            sent += 1
-            if sent > 200:                    # حد للرسائل بالثانية
-                await sock.close(code=4008, message=b"rate")
-                break
-            await sock.send_str(msg.data)
-        return sock
+        ip = client_ip(request)
+        if SERVER["ws_open"] >= WS_MAX_OPEN or WS_OPEN_BY_IP.get(ip, 0) >= WS_MAX_OPEN_IP:
+            return limited("ws_full")
+        if not LIMITS["ws_ip"].allow(ip):
+            return limited("ws_rate")
+        sock = web.WebSocketResponse(heartbeat=20, max_msg_size=WS_MAX_MSG_SIZE)
+        SERVER["ws_open"] += 1
+        WS_OPEN_BY_IP[ip] = WS_OPEN_BY_IP.get(ip, 0) + 1
+        try:
+            await sock.prepare(request)
+            SERVER["ws"] += 1
+            opened = time.monotonic()
+            total, sent, window = 0, 0, opened
+
+            async def receive_loop():
+                nonlocal total, sent, window
+                async for msg in sock:
+                    if msg.type != WSMsgType.TEXT:
+                        continue
+                    now = time.monotonic()
+                    if now - window > 1:
+                        sent, window = 0, now
+                    sent += 1
+                    total += 1
+                    if sent > WS_RATE_PER_SEC:          # حد للرسائل بالثانية
+                        await sock.close(code=4008, message=b"rate")
+                        return
+                    if total > WS_MAX_MSGS:             # حد لعدد الرسائل بالاتصال كامل
+                        await sock.close(code=4009, message=b"too many messages")
+                        return
+                    await sock.send_str(msg.data)
+
+            try:
+                await asyncio.wait_for(receive_loop(), WS_MAX_LIFETIME)
+            except asyncio.TimeoutError:                # عمر الاتصال خلص
+                await sock.close(code=4010, message=b"lifetime")
+            return sock
+        finally:
+            SERVER["ws_open"] = max(0, SERVER["ws_open"] - 1)
+            left = WS_OPEN_BY_IP.get(ip, 1) - 1
+            if left > 0:
+                WS_OPEN_BY_IP[ip] = left
+            else:
+                WS_OPEN_BY_IP.pop(ip, None)
 
     async def page(_request):
         return web.Response(text=(STATIC / "probe.html").read_text(encoding="utf-8"),
                             content_type="text/html", charset="utf-8", headers={"Cache-Control": "no-store"})
 
     async def check_auth(request):
+        if not LIMITS["auth_ip"].allow(client_ip(request)):
+            return limited("rate_ip")
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001
+            return web.json_response({"ok": False, "reason": "body"}, status=400)
+        if not isinstance(body, dict):
             return web.json_response({"ok": False, "reason": "body"}, status=400)
         from zina.config import BOT_TOKEN
 
@@ -90,13 +254,20 @@ def build_app():
         except auth.InitDataError as exc:
             reason = exc.reason if exc.reason in ("empty", "expired") else "invalid"
             return web.json_response({"ok": False, "reason": reason}, status=401)
-        SERVER["auth_ok"] += 1
         user = info["user"]
+        owner = _owner_id()
+        # initData الصحيح يثبت إن الشخص مستخدم تلجرام حقيقي بس — النتيجة نقبلها من المطور الأساسي وحده (#1)
+        if owner is None or user.get("id") != owner:
+            SERVER["auth_forbidden"] += 1
+            return web.json_response({"ok": False, "reason": "forbidden"}, status=403)
+        SERVER["auth_ok"] += 1
         results = body.get("results")
         callback = SERVER.get("on_phone")
         if isinstance(results, dict) and callback is not None:
-            safe = {k: results[k] for k in list(results)[:20] if isinstance(k, str)}
-            asyncio.create_task(callback(user, safe, request.headers.get("Host", "")))
+            if sum(1 for t in _TASKS if not t.done()) >= PHONE_MAX_PENDING:
+                return limited("busy")
+            safe = {k[:40]: _scalar(results[k]) for k in list(results)[:20] if isinstance(k, str)}
+            track(callback(user, safe, request.headers.get("Host", "")[:200]), name="gamehub-phone")
         return web.json_response({"ok": True, "id": user["id"], "name": user.get("first_name", "")})
 
     app = web.Application(client_max_size=64 * 1024)
@@ -133,6 +304,8 @@ async def stop_server() -> None:
     SERVER.update(runner=None, port=0)
     if runner is not None:
         await runner.cleanup()
+    await drain_tasks()
+    reset_limits()
 
 
 # ═══════════════════════════ الاختبارات من برا ═══════════════════════════
@@ -385,13 +558,13 @@ def system_lines(snap: dict, conn: list[dict] | None = None) -> list[str]:
         f"• المساحة الفاضية: {snap.get('disk_free_mb')}MB",
         f"• الصلاحيات: {'root ⚠️' if snap.get('root') else 'مستخدم عادي (بدون root) ✅'}"
         f" — /dev/net/tun {'موجود' if snap.get('tun_device') else 'مو موجود (عادي، نستخدم userspace)'}",
-        f"• تشغيل برامج من مجلد البوت: {_ok(snap.get('exec_ok'))}{(' ' + snap.get('exec_error', '')) if not snap.get('exec_ok') else ''}",
+        f"• تشغيل برامج من مجلد البوت: {_ok(snap.get('exec_ok'))}{(' ' + _esc(str(snap.get('exec_error') or '')[:300])) if not snap.get('exec_ok') else ''}",
     ]
     if conn:
         lines.append("\n🌐 <b>الاتصال من السيرفر</b>")
         for item in conn:
-            extra = f"{item['ms']}ms" if item.get("ok") else item.get("error", "")
-            lines.append(f"• {_ok(item.get('ok'))} {item['label']} — {extra}")
+            extra = f"{_esc(item.get('ms'))}ms" if item.get("ok") else _esc(str(item.get("error") or "")[:300])
+            lines.append(f"• {_ok(item.get('ok'))} {_esc(item.get('label', ''))} — {extra}")
     return lines
 
 
@@ -399,11 +572,11 @@ def tunnel_lines(res: dict) -> list[str]:
     title = {"cloudflare": "☁️ <b>Cloudflare Quick Tunnel</b>", "tailscale": "🛡 <b>Tailscale Funnel</b>"}[res["name"]]
     lines = [f"\n{title} — {'نجح ✅' if res.get('ok') else 'ما نجح ❌'}"]
     if res.get("error"):
-        lines.append(f"• السبب: <code>{_esc(res['error'][:600])}</code>")
+        lines.append(f"• السبب: <code>{_esc(str(res['error'])[:600])}</code>")
     if res.get("url"):
         lines.append(f"• الرابط: {_esc(res['url'])}")
     if res.get("protocol"):
-        lines.append(f"• نوع الاتصال: {res['protocol']} — انربط بـ {res.get('start_seconds')} ثانية")
+        lines.append(f"• نوع الاتصال: {_esc(res['protocol'])} — انربط بـ {_esc(res.get('start_seconds'))} ثانية")
     check = res.get("check") or {}
     ready = check.get("ready") or {}
     if ready:
@@ -432,11 +605,11 @@ def tunnel_lines(res: dict) -> list[str]:
         extra = " — بدون تسجيل دخول من جديد ✅" if res["name"] == "tailscale" and not rs.get("needed_login") else ""
         lines.append(f"• {_ok(rs.get('ok'))} بعد إعادة تشغيل النفق: رجع يشتغل — {same}{extra}")
     if res.get("key_expiry"):
-        lines.append(f"• ⚠️ مفتاح الجهاز ينتهي: {str(res['key_expiry'])[:10]} — عطّل «Key expiry» للجهاز من لوحة Tailscale")
+        lines.append(f"• ⚠️ مفتاح الجهاز ينتهي: {_esc(str(res['key_expiry'])[:10])} — عطّل «Key expiry» للجهاز من لوحة Tailscale")
     return lines
 
 
-def _esc(text: str) -> str:
+def _esc(text) -> str:
     import html
 
-    return html.escape(str(text), quote=False)
+    return html.escape(tunnel.redact(str(text)), quote=False)

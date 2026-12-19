@@ -13,6 +13,13 @@ from unittest.mock import AsyncMock, patch
 from zina.gamehub import auth, probe, sysinfo, tunnel
 
 TOKEN = "123456:TEST-token"
+VERSIONS = {"cloudflared": tunnel.CLOUDFLARED_VERSION, "tailscale": tunnel.TAILSCALE_VERSION,
+            "tailscaled": tunnel.TAILSCALE_VERSION}
+
+
+def trust(path: Path) -> None:
+    """البرامج الوهمية: نسجّل بصمتها كأنها نزلت وانتحقق منها (وإلا ensure بيحاول ينزل من النت)."""
+    tunnel.record_binary(path, VERSIONS[path.name])
 
 
 def signed(fields: dict, token: str = TOKEN) -> str:
@@ -119,6 +126,14 @@ if args[:2] == ["status", "--json"]:
         print(json.dumps({{"BackendState": "NeedsLogin", "AuthURL": "https://login.tailscale.com/a/fake123"}}))
     sys.exit(0)
 if args[:1] == ["up"]:
+    key_arg = [a for a in args if a.startswith("--auth-key")]
+    info = {{"argv": sys.argv, "env_has_key": "TS_AUTHKEY" in os.environ, "env_has_token": "BOT_TOKEN" in os.environ}}
+    if key_arg and key_arg[0].startswith("--auth-key=file:"):
+        path = key_arg[0].split("file:", 1)[1]
+        info["file_content"] = open(path).read()
+        info["file_mode"] = oct(os.stat(path).st_mode & 0o777)
+    open(os.path.join(data, "up_capture.json"), "w").write(json.dumps(info))
+    print("up started", " ".join(sys.argv)); sys.stdout.flush()
     time.sleep(300)
 if args[:2] == ["funnel", "reset"]:
     sys.exit(0)
@@ -148,6 +163,7 @@ class TunnelHarness(unittest.IsolatedAsyncioTestCase):
             path = data / "bin" / name
             path.write_text(body.format(py=sys.executable))
             path.chmod(0o755)
+            trust(path)
         self.data = data
         self.port = await probe.start_server()
         probe.URL_REWRITE["*"] = f"http://127.0.0.1:{self.port}"
@@ -159,6 +175,7 @@ class TunnelHarness(unittest.IsolatedAsyncioTestCase):
         await probe.stop_server()
         for p in reversed(self.patches):
             p.stop()
+        probe.reset_limits()
 
 
 class ProbeServerTests(TunnelHarness):
@@ -179,7 +196,8 @@ class ProbeServerTests(TunnelHarness):
             got.append((user["id"], results))
 
         raw = signed({"auth_date": str(int(time.time())), "user": json.dumps({"id": 7, "first_name": "S"})})
-        with patch("zina.config.BOT_TOKEN", TOKEN), patch.dict(probe.SERVER, {"on_phone": on_phone}):
+        with patch("zina.config.BOT_TOKEN", TOKEN), patch("zina.config.OWNER_IDS", {7}), \
+                patch.dict(probe.SERVER, {"on_phone": on_phone}):
             async with aiohttp.ClientSession() as s:
                 base = f"http://127.0.0.1:{self.port}"
                 async with s.post(base + "/zp/auth", json={"initData": raw, "results": {"ws": "ok"}}) as r:
@@ -221,6 +239,7 @@ class CloudflareTests(TunnelHarness):
         (self.data / "bin" / "cloudflared").write_text(f"#!{sys.executable}\nimport sys\n"
                                                        "if '--version' in sys.argv: print('v'); sys.exit(0)\n"
                                                        "print('ERR failed to request quick Tunnel'); sys.exit(1)\n")
+        trust(self.data / "bin" / "cloudflared")
         res = await probe.test_cloudflare(self.progress, hold=1)
         self.assertFalse(res["ok"])
         self.assertIn("failed to request quick Tunnel", res["error"])
@@ -250,6 +269,7 @@ class TailscaleTests(TunnelHarness):
         (self.data / "bin" / "tailscaled").write_text(
             f"#!{sys.executable}\nimport sys\nif '--version' in sys.argv: print('v'); sys.exit(0)\n"
             "print('wgengine.NewUserspaceEngine: permission denied'); sys.exit(1)\n")
+        trust(self.data / "bin" / "tailscaled")
         res = await probe.test_tailscale(self.progress, AsyncMock(), hold=1)
         self.assertFalse(res["ok"])
         self.assertIn("permission denied", res["error"])
@@ -304,6 +324,417 @@ class DispatcherTests(DispatcherHarness):
             await self.say_private(owner, "فحص الاستضافة")
         texts = [getattr(c, "text", "") or "" for c in self.calls if isinstance(c, (M.SendMessage, M.EditMessageText))]
         self.assertTrue(any("فحص الاستضافة (ZEENA PLAY)" in t for t in texts), texts)
+
+
+
+# ═══════════════════════════ التحصين الأمني (R81-sec) ═══════════════════════════
+def owner_msg(owner: int = 9):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(from_user=SimpleNamespace(id=owner), chat=SimpleNamespace(type="private", id=owner),
+                           reply=AsyncMock(), answer=AsyncMock(), bot=AsyncMock())
+
+
+class SecAuthOwnerTests(TunnelHarness):
+    """#1 نتيجة الجوال تنقبل من المطور الأساسي بس — initData الصحيح من أي حساب ثاني = 403 وما يوصل للبوت."""
+
+    async def test_only_owner_result_accepted(self):
+        import aiohttp
+
+        got = []
+
+        async def on_phone(user, results, host):
+            got.append(user["id"])
+
+        def raw_for(uid):
+            return signed({"auth_date": str(int(time.time())), "user": json.dumps({"id": uid, "first_name": "U"})})
+
+        base = f"http://127.0.0.1:{self.port}"
+        with patch("zina.config.BOT_TOKEN", TOKEN), patch.dict(probe.SERVER, {"on_phone": on_phone, "auth_forbidden": 0}):
+            async with aiohttp.ClientSession() as s:
+                with patch("zina.config.OWNER_IDS", {9, 3}):        # الأساسي = أصغر رقم (3)
+                    for uid, status in ((55, 403), (9, 403), (3, 200)):
+                        async with s.post(base + "/zp/auth", json={"initData": raw_for(uid), "results": {"ws": "ok"}}) as r:
+                            self.assertEqual(r.status, status, uid)
+                            if status == 403:
+                                self.assertEqual((await r.json())["reason"], "forbidden")
+                with patch("zina.config.OWNER_IDS", set()):           # بدون مطور = ما نقبل أحد
+                    async with s.post(base + "/zp/auth", json={"initData": raw_for(3), "results": {}}) as r:
+                        self.assertEqual(r.status, 403)
+                with patch("zina.config.OWNER_IDS", {3}):
+                    async with s.post(base + "/zp/auth", data="[1,2]") as r:      # جسم مو كائن
+                        self.assertEqual(r.status, 400)
+            await asyncio.sleep(0.05)
+            self.assertEqual(probe.SERVER["auth_forbidden"], 3)
+        self.assertEqual(got, [3])
+
+    async def test_on_phone_ignores_non_owner(self):
+        from zina.gamehub import router as gh
+
+        bot = AsyncMock()
+        with patch.dict(gh.RUN, {"bot": bot}), patch("zina.config.OWNER_IDS", {9}):
+            await gh._on_phone({"id": 10}, {"ws": "ok"}, "h")
+            bot.send_message.assert_not_awaited()
+            await gh._on_phone({"id": 9}, {"ws": "ok"}, "h")
+            bot.send_message.assert_awaited_once()
+
+
+class SecAuthKeyTests(TunnelHarness):
+    """#2 مفتاح Tailscale: ملف 600 مؤقت + ‎--auth-key=file:‎، ما يظهر بسطر الأوامر ولا البيئة ولا السجل، وينحذف."""
+
+    async def test_key_passed_as_file_and_removed(self):
+        key = "tskey-auth-kSECRET123-ABCDEFGHIJ"
+
+        async def notify(url):
+            (self.data / "fake_status.json").write_text(json.dumps({"BackendState": "Running", "Self": {}}))
+
+        ts = tunnel.Tailscale()
+        with patch.dict(os.environ, {"TS_AUTHKEY": key, "BOT_TOKEN": "123:secret"}):
+            await ts.start_daemon()
+            await ts.login(notify, timeout=30)
+        cap = json.loads((self.data / "up_capture.json").read_text())
+        argv = " ".join(cap["argv"])
+        self.assertNotIn(key, argv)
+        self.assertIn("--auth-key=file:", argv)
+        self.assertEqual(cap["file_content"], key)
+        self.assertEqual(cap["file_mode"], "0o600")
+        self.assertFalse(cap["env_has_key"])                   # العمليات الفرعية ما ترث TS_AUTHKEY
+        self.assertFalse(cap["env_has_token"])                 # ولا توكن البوت
+        self.assertFalse(ts.temp_key.exists())                 # الملف انحذف بعد الدخول
+        self.assertNotIn(key, ts.up_log.read_text() if ts.up_log.exists() else "")
+        self.assertNotIn(key, tunnel.tail(ts.up_log, 50))
+
+    async def test_redact_and_esc_hide_keys(self):
+        text = "failed: tskey-auth-kAAA-BBB invalid"
+        self.assertEqual(tunnel.redact(text), "failed: tskey-*** invalid")
+        self.assertNotIn("kAAA", probe._esc(text))
+        self.assertNotIn("kAAA", "\n".join(probe.tunnel_lines({"name": "tailscale", "ok": False, "error": text})))
+
+    async def test_missing_key_file_rejected(self):
+        with patch.dict(os.environ, {"TS_AUTHKEY_FILE": str(self.tmp / "nope")}):
+            with self.assertRaises(tunnel.TunnelError):
+                tunnel.Tailscale().auth_key_file()
+
+
+class SecDownloadTests(unittest.IsolatedAsyncioTestCase):
+    """#3 نسخ مثبّتة + التحقق من SHA256 قبل ما ينحفظ الملف، وإعادة فحص البرامج الموجودة."""
+
+    async def asyncSetUp(self):
+        from aiohttp import web
+
+        self.payload = os.urandom(300_000)
+        app = web.Application()
+        app.router.add_get("/f", lambda _r: web.Response(body=self.payload))
+        self.runner = web.AppRunner(app, access_log=None)
+        await self.runner.setup()
+        port = probe.free_port()
+        await web.TCPSite(self.runner, "127.0.0.1", port).start()
+        self.url = f"http://127.0.0.1:{port}/f"
+        self.tmp = Path(tempfile.mkdtemp())
+
+    async def asyncTearDown(self):
+        await self.runner.cleanup()
+
+    async def test_hash_match_and_mismatch(self):
+        import hashlib
+
+        good = hashlib.sha256(self.payload).hexdigest()
+        dest = self.tmp / "bin" / "x"
+        self.assertEqual(await tunnel.download(self.url, dest, sha256=good), len(self.payload))
+        self.assertEqual(dest.read_bytes(), self.payload)
+        bad = self.tmp / "bin" / "y"
+        with self.assertRaises(tunnel.TunnelError) as ctx:
+            await tunnel.download(self.url, bad, sha256="0" * 64)
+        self.assertIn("بصمة", str(ctx.exception))
+        self.assertFalse(bad.exists())
+        self.assertFalse(bad.with_suffix(".part").exists())    # الملف الغلط انحذف
+        with self.assertRaises(tunnel.TunnelError):
+            await tunnel.download(self.url, bad, sha256="")      # بدون بصمة = ما ننزل
+        self.assertFalse(bad.exists())
+
+    def test_pins(self):
+        self.assertNotIn("latest", tunnel.CLOUDFLARED_URL)
+        for table in (tunnel.CLOUDFLARED_SHA256, tunnel.TAILSCALE_SHA256):
+            self.assertEqual(set(table), {"amd64", "arm64", "arm", "386"})
+            for digest in table.values():
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+        self.assertEqual(tunnel.CLOUDFLARED_VERSION, "2026.12.2")
+        self.assertEqual(tunnel.TAILSCALE_VERSION, "1.106.6")
+
+    async def test_existing_binary_rechecked(self):
+        data = self.tmp / "gamehub_data"
+        with patch.object(tunnel, "DATA_DIR", data), patch.object(tunnel, "BIN_DIR", data / "bin"):
+            cf = tunnel.CloudflareQuick()
+            cf.bin.parent.mkdir(parents=True)
+            cf.bin.write_text(f"#!{sys.executable}\nprint('cloudflared version fake')\n")
+            cf.bin.chmod(0o755)
+            fake_dl = AsyncMock(side_effect=tunnel.TunnelError("blocked in test"))
+            with patch.object(tunnel, "download", fake_dl):
+                with self.assertRaises(tunnel.TunnelError):       # موجود بس ما انتحقق منه ← ينعاد تحميله
+                    await cf.ensure()
+                url = fake_dl.await_args.args[0]
+                self.assertIn("/download/2026.12.2/", url)
+                self.assertEqual(fake_dl.await_args.kwargs["sha256"], tunnel.CLOUDFLARED_SHA256[sysinfo.arch()])
+                self.assertFalse(cf.bin.exists())                  # الملف اللي ما نثق فيه انحذف قبل التحميل
+                cf.bin.write_text(f"#!{sys.executable}\nprint('cloudflared version fake')\n")
+                cf.bin.chmod(0o755)
+                tunnel.record_binary(cf.bin, tunnel.CLOUDFLARED_VERSION)
+                fake_dl.reset_mock()
+                self.assertIn("fake", await cf.ensure())          # موثوق ← بدون تحميل
+                fake_dl.assert_not_awaited()
+                with cf.bin.open("a") as fh:                       # أحد عدّل الملف بعدين
+                    fh.write("# tampered\n")
+                self.assertFalse(tunnel.binary_trusted(cf.bin, tunnel.CLOUDFLARED_VERSION))
+                with self.assertRaises(tunnel.TunnelError):
+                    await cf.ensure()
+                fake_dl.assert_awaited_once()
+                tunnel.record_binary(cf.bin.parent / "cloudflared", "2025.1.0") if cf.bin.exists() else None
+                self.assertFalse(tunnel.binary_trusted(cf.bin, tunnel.CLOUDFLARED_VERSION))
+
+
+class SecLimitTests(TunnelHarness):
+    """#4 حدود /zp/blob (لكل IP وللكل، بالعدد والحجم) و /zp/ws (اتصالات، رسائل، حجم، عمر)."""
+
+    def test_sliding_limit(self):
+        lim = probe.SlidingLimit(3, 1000, window=10)
+        self.assertTrue(all(lim.allow("a", 100, now=0) for _ in range(3)))
+        self.assertFalse(lim.allow("a", 1, now=1))               # العدد
+        self.assertTrue(lim.allow("b", 900, now=1))
+        self.assertFalse(lim.allow("b", 200, now=2))             # الحجم
+        self.assertTrue(lim.allow("a", 100, now=11))             # النافذة مشت
+        small = probe.SlidingLimit(5, max_keys=2)
+        for key in "xyz":
+            small.allow(key, now=0)
+        self.assertEqual(len(small.hits), 2)                      # الذاكرة محدودة
+
+    async def test_blob_limits(self):
+        import aiohttp
+
+        base = f"http://127.0.0.1:{self.port}/zp/blob?kb=512"
+        with patch.dict(probe.LIMITS, {"blob_ip": probe.SlidingLimit(2, 10 ** 9),
+                                       "blob_all": probe.SlidingLimit(3, 10 ** 9)}):
+            async with aiohttp.ClientSession() as s:
+                codes = []
+                for ip in ("1.1.1.1", "1.1.1.1", "1.1.1.1", "2.2.2.2", "3.3.3.3"):
+                    async with s.get(base, headers={"X-Forwarded-For": f"9.9.9.9, {ip}"}) as r:
+                        await r.read()
+                        codes.append(r.status)
+        self.assertEqual(codes, [200, 200, 429, 200, 429])       # الثالث: حد الـ IP — الخامس: الحد الكلي
+        with patch.dict(probe.LIMITS, {"blob_ip": probe.SlidingLimit(100, 700 * 1024),
+                                       "blob_all": probe.SlidingLimit(100, 10 ** 9)}):
+            async with aiohttp.ClientSession() as s:
+                codes = []
+                for _ in range(2):
+                    async with s.get(base) as r:
+                        await r.read()
+                        codes.append(r.status)
+        self.assertEqual(codes, [200, 429])                       # حد الحجم بالدقيقة
+
+    async def test_ws_caps(self):
+        import aiohttp
+
+        url = f"ws://127.0.0.1:{self.port}/zp/ws"
+        async with aiohttp.ClientSession() as s:
+            with patch.object(probe, "WS_MAX_OPEN_IP", 2):
+                a = await s.ws_connect(url)
+                b = await s.ws_connect(url)
+                with self.assertRaises(aiohttp.WSServerHandshakeError) as ctx:
+                    await s.ws_connect(url)
+                self.assertEqual(ctx.exception.status, 429)
+                await a.close()
+                await b.close()
+                await asyncio.sleep(0.05)
+                self.assertEqual(probe.SERVER["ws_open"], 0)
+                c = await s.ws_connect(url)                       # بعد ما قفلوا يرجع يسمح
+                await c.close()
+            with patch.object(probe, "WS_MAX_MSGS", 3):
+                ws = await s.ws_connect(url)
+                for i in range(3):
+                    await ws.send_str(f"m{i}")
+                    self.assertEqual((await ws.receive()).data, f"m{i}")
+                await ws.send_str("m3")
+                msg = await ws.receive()
+                self.assertEqual(msg.type, aiohttp.WSMsgType.CLOSE)
+                self.assertEqual(ws.close_code, 4009)
+            ws = await s.ws_connect(url)
+            await ws.send_str("x" * (probe.WS_MAX_MSG_SIZE + 10))
+            msg = await ws.receive()
+            self.assertIn(msg.type, (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED))
+            self.assertEqual(ws.close_code, 1009)                 # الرسالة أكبر من المسموح
+            with patch.object(probe, "WS_MAX_LIFETIME", 1):
+                ws = await s.ws_connect(url)
+                msg = await asyncio.wait_for(ws.receive(), 5)
+                self.assertEqual(msg.type, aiohttp.WSMsgType.CLOSE)
+                self.assertEqual(ws.close_code, 4010)             # عمر الاتصال خلص
+            with patch.dict(probe.LIMITS, {"ws_ip": probe.SlidingLimit(1)}):
+                ws = await s.ws_connect(url)
+                await ws.close()
+                with self.assertRaises(aiohttp.WSServerHandshakeError):
+                    await s.ws_connect(url)
+
+    async def test_self_test_fits_default_limits(self):
+        # الاختبار الكامل (مرتين = نفقين) لازم يمر تحت الحدود الافتراضية بدون ما ينحظر
+        base = f"http://127.0.0.1:{self.port}"
+        before = probe.SERVER["limited"]
+        for _ in range(2):
+            check = await probe.full_check(base, ready_timeout=10, hold=1)
+            self.assertTrue(probe.passed(check), check)
+        self.assertEqual(probe.SERVER["limited"], before)
+
+
+class SecSanitizeTests(unittest.IsolatedAsyncioTestCase):
+    """#6 أرقام الجوال تتحول لأرقام محدودة وكل النصوص تتهرّب — #7 الأخطاء بالتقارير تتهرّب."""
+
+    async def test_phone_values_sanitized(self):
+        from zina.gamehub import router as gh
+
+        bot = AsyncMock()
+        evil = {"ws": "ok", "auth": "ok", "in_telegram": True, "platform": "<a href='x'>p</a>",
+                "ws_median": "<b>1</b>", "ws_max": float("inf"), "dl_kb_s": -5}
+        with patch.dict(gh.RUN, {"bot": bot}), patch("zina.config.OWNER_IDS", {9}):
+            await gh._on_phone({"id": 9, "first_name": "<i>me</i>"}, evil, "<host>")
+            text = bot.send_message.await_args.args[1]
+            for raw in ("<a ", "<b>1", "<i>", "<host>", "inf"):
+                self.assertNotIn(raw, text)
+            self.assertIn("&lt;host&gt;", text)
+            self.assertIn("الرد ?ms (أسوأ ?ms)", text)
+            self.assertIn("التحميل لجوالك: ? KB/ث", text)
+            bot.send_message.reset_mock()
+            await gh._on_phone({"id": 9}, {"ws_median": 41.6, "ws_max": 120, "dl_kb_s": 99999999, "x": True}, "h")
+            text = bot.send_message.await_args.args[1]
+            self.assertIn("الرد 42ms (أسوأ 120ms)", text)
+            self.assertIn("? KB/ث", text)                          # فوق الحد المعقول
+        self.assertEqual(gh._num(True, 10), "?")
+        self.assertEqual(gh._num(float("nan"), 10), "?")
+
+    def test_report_errors_escaped(self):
+        snap = {"exec_ok": False, "exec_error": "<script>alert(1)</script>" + "&" * 400}
+        text = "\n".join(probe.system_lines(snap, [{"label": "<L>", "ok": False, "error": "<e>&"}]))
+        self.assertNotIn("<script>", text)
+        self.assertIn("&lt;script&gt;", text)
+        self.assertNotIn("<L>", text)
+        self.assertIn("&lt;e&gt;&amp;", text)
+        self.assertNotRegex(text, r"&(?!amp;|lt;|gt;)")          # ما انقص كيان HTML بالنص
+        res = {"name": "cloudflare", "ok": False, "error": "<b>x</b>", "protocol": "<q>", "key_expiry": "<k>",
+               "check": {"ready": {"ok": False, "seconds": 1, "error": "<r>"}}}
+        text = "\n".join(probe.tunnel_lines(res))
+        for raw in ("<b>x", "<q>", "<k>", "<r>"):
+            self.assertNotIn(raw, text)
+
+
+class SecLockTests(TunnelHarness):
+    """#8 قفل واحد: أي أمر نفق وقت الاختبار يرد «مشغول» وما يلمس شي."""
+
+    async def test_commands_refused_while_busy(self):
+        from zina.gamehub import router as gh
+
+        self.assertTrue(await gh._try_lock("اختبار النفق"))
+        try:
+            with patch("zina.config.OWNER_IDS", {9}), patch.object(gh, "stop_all", AsyncMock()) as stop, \
+                    patch.object(gh, "bring_up", AsyncMock()) as up, patch.object(gh, "_run_tests", AsyncMock()) as run:
+                for handler in (gh.stop_cmd, gh.keep_on, gh.status_cmd, gh.full_test, gh.cf_test, gh.ts_test):
+                    msg = owner_msg()
+                    await handler(msg)
+                    self.assertIn("فيه أمر نفق شغال", msg.reply.await_args.args[0], handler.__name__)
+                    self.assertIn("اختبار النفق", msg.reply.await_args.args[0])
+                stop.assert_not_awaited()
+                up.assert_not_awaited()
+                run.assert_not_awaited()
+        finally:
+            gh._unlock()
+        self.assertFalse(gh.TUNNEL_LOCK.locked())
+
+    async def test_test_task_holds_and_releases_lock(self):
+        from zina.gamehub import router as gh
+
+        gate = asyncio.Event()
+
+        async def slow(*_a):
+            await gate.wait()
+            raise RuntimeError("boom")                            # حتى لو فشل، القفل يتفك
+
+        with patch("zina.config.OWNER_IDS", {9}), patch.object(gh, "_run_tests", slow), \
+                patch.object(gh, "stop_all", AsyncMock()) as stop, patch.dict(gh.RUN, {"task": None}):
+            msg = owner_msg()
+            await gh.cf_test(msg)
+            self.assertIn("بدأ", msg.reply.await_args.args[0])
+            self.assertTrue(gh.TUNNEL_LOCK.locked())
+            busy = owner_msg()
+            await gh.stop_cmd(busy)
+            stop.assert_not_awaited()
+            self.assertIn("اختبار Cloudflare", busy.reply.await_args.args[0])
+            gate.set()
+            await gh.RUN["task"]
+            self.assertFalse(gh.TUNNEL_LOCK.locked())
+            await gh.stop_cmd(owner_msg())
+            stop.assert_awaited_once()
+        self.assertFalse(gh.TUNNEL_LOCK.locked())
+
+    async def test_auto_stop_waits_for_lock(self):
+        from zina.gamehub import router as gh
+
+        self.assertTrue(await gh._try_lock("اختبار"))
+        sleeps = []
+
+        async def fake_sleep(sec):
+            sleeps.append(sec)
+            if len(sleeps) == 2:                                  # بعد أول محاولة فاشلة نفك القفل
+                gh._unlock()
+
+        with patch.object(gh.asyncio, "sleep", fake_sleep), patch.object(gh, "stop_all", AsyncMock()) as stop:
+            await gh._keep_then_stop(15)
+        self.assertEqual(sleeps, [900, 60])
+        stop.assert_awaited_once()
+        self.assertFalse(gh.TUNNEL_LOCK.locked())
+
+
+class SecTaskTests(TunnelHarness):
+    """#9 مهام إرسال نتيجة الجوال محفوظة بمجموعة لين تخلص، وتنتظر/تنلغى عند إيقاف السيرفر."""
+
+    async def test_tasks_tracked_and_drained(self):
+        import aiohttp
+
+        gate, done = asyncio.Event(), []
+
+        async def on_phone(user, results, host):
+            await gate.wait()
+            done.append(user["id"])
+
+        raw = signed({"auth_date": str(int(time.time())), "user": json.dumps({"id": 9, "first_name": "O"})})
+        with patch("zina.config.BOT_TOKEN", TOKEN), patch("zina.config.OWNER_IDS", {9}), \
+                patch.dict(probe.SERVER, {"on_phone": on_phone}):
+            async with aiohttp.ClientSession() as s:
+                base = f"http://127.0.0.1:{self.port}/zp/auth"
+                codes = []
+                for _ in range(probe.PHONE_MAX_PENDING + 1):
+                    async with s.post(base, json={"initData": raw, "results": {"ws": "ok"}}) as r:
+                        codes.append(r.status)
+            self.assertEqual(codes, [200] * probe.PHONE_MAX_PENDING + [429])     # ما تتكدس بلا حد
+            self.assertEqual(len(probe._TASKS), probe.PHONE_MAX_PENDING)
+            gate.set()
+            await probe.drain_tasks(5)
+        self.assertEqual(done, [9] * probe.PHONE_MAX_PENDING)
+        self.assertEqual(probe._TASKS, set())                     # done callback شالها
+
+    async def test_drain_cancels_late_tasks(self):
+        async def forever():
+            await asyncio.sleep(3600)
+
+        task = probe.track(forever())
+        self.assertIn(task, probe._TASKS)
+        await probe.drain_tasks(timeout=0.1)
+        self.assertTrue(task.cancelled())
+        self.assertEqual(probe._TASKS, set())
+
+    async def test_failed_task_logged_and_removed(self):
+        async def bad():
+            raise ValueError("x")
+
+        with self.assertLogs("zina.gamehub.probe", "WARNING"):
+            task = probe.track(bad())
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.sleep(0)
+        self.assertEqual(probe._TASKS, set())
 
 
 if __name__ == "__main__":
