@@ -312,6 +312,9 @@ async def main():
     autosave_task = asyncio.create_task(runtime_state.autosave_worker(), name="runtime-state")
     asyncio.create_task(resume_jobs(bot), name="broadcast-resume")
     asyncio.create_task(updater.after_restart(bot), name="update-notice")
+    from zina import web_server
+
+    await web_server.start()                       # R76: صفحة زينا على منفذ الاستضافة (لو فشل تكمل عادي)
     logger.info("ZEENA is starting")
     from zina import ai_pool
 
@@ -335,6 +338,10 @@ async def main():
             await stop_social()
         except Exception:  # noqa: BLE001
             logger.exception("social shutdown failed")
+        try:
+            await web_server.stop()
+        except Exception:  # noqa: BLE001
+            logger.exception("web shutdown failed")
         await bot.session.close()
 
 
