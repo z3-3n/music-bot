@@ -60,10 +60,10 @@ def esc(text: str) -> str:
 
 
 def name_of(user) -> str:
-    from zina.social import context
+    """R79: اسم العضو كامل مثل ما هو بحسابه (حتى الرموز واللغات الثانية)."""
+    from zina.social import names
 
-    name = context.clean_name(user)
-    return "عضو" if name == context.NO_NAME else name
+    return names.full(user) or "عضو"
 
 
 async def can_start(bot, chat_id: int, user_id: int) -> bool:

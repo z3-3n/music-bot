@@ -61,6 +61,12 @@ async def start_social(bot) -> bool:
             voice_call.start()                           # مراقبة سب المكالمات (صارت على حسابها)
         except Exception:  # noqa: BLE001
             log.exception("🎙 مراقبة مكالمات نايا ما اشتغلت")
+        try:
+            from zina.social.events import song
+
+            song.schedule_warmup()                       # R79: مقاطع «اكتشف الأغنية» تتجهز بالخلفية
+        except Exception:  # noqa: BLE001
+            log.exception("🎵 تجهيز مقاطع الأغاني ما اشتغل")
     return ok
 
 
