@@ -25,7 +25,7 @@ import wave
 
 import httpx
 
-from zina.ai_pool import _split, _unique, groq_keys
+from zina.ai_pool import _split, _unique, error_snippet, groq_key_names, groq_keys
 
 log = logging.getLogger("zina.social.tts")
 
@@ -686,30 +686,47 @@ async def _race(client: httpx.AsyncClient, makers: list, text: str, env) -> byte
 
 # ═══════════════════════════ «فحص الذكاء»: صوت كل مفتاح ═══════════════════════════
 async def _probe_groq_voice(env, client) -> list[str]:
-    """صوت المكالمة (Groq Orpheus): طلب صغير — شغال، أو السبب (الشروط مو موافق عليها، خلص الرصيد…)."""
+    """صوت المكالمة (Groq Orpheus): طلب صغير لكل مفتاح — شغال، أو السبب (الشروط مو موافق عليها، خلص الرصيد…).
+
+    R77: كل مفتاح لحاله باسمه (GROQ_API_KEY / GROQ_API_KEY_2 …): الشروط تنقبل لكل حساب Groq لحاله.
+    """
     keys = list(groq_keys(env))
     if not keys or "groq" not in call_order(env):
         return []
+    names = groq_key_names(env)
     voice = (env.get("SOCIAL_GROQ_VOICE") or DEFAULT_GROQ_VOICE).strip().lower()
-    started = time.monotonic()
-    try:
-        resp = await client.post(GROQ_URL, headers={"Authorization": f"Bearer {keys[0]}"}, json={
-            "model": GROQ_MODEL, "input": "هلا", "voice": voice, "response_format": "wav"})
-    except httpx.HTTPError as exc:
-        return [f"❌ صوت المكالمة (Groq): ما رد ({exc.__class__.__name__})"]
-    if resp.status_code == 200 and resp.content:
-        return [f"✅ صوت المكالمة (Groq) شغال — {time.monotonic() - started:.1f} ثانية"]
-    try:
-        body = (resp.text or "").lower()
-    except Exception:  # noqa: BLE001
-        body = ""
-    if "terms" in body:
-        reason = "لازم توافق على شروط نموذج الصوت بموقع Groq مرة وحدة"
-    elif resp.status_code == 429:
-        reason = "خلص رصيد صوت Groq الحين"
-    else:
-        reason = VOICE_PROBE_REASONS.get(resp.status_code, "خطأ بالخدمة")
-    return [f"❌ صوت المكالمة (Groq): {reason} (HTTP {resp.status_code})"]
+    lines, any_ok = [], False
+    for index, key in enumerate(keys[:6]):
+        name = names[index] if index < len(names) else f"مفتاح {index + 1}"
+        label = "صوت المكالمة (Groq)" if len(keys) == 1 else f"صوت المكالمة (Groq · {name})"
+        started = time.monotonic()
+        try:
+            resp = await client.post(GROQ_URL, headers={"Authorization": f"Bearer {key}"}, json={
+                "model": GROQ_MODEL, "input": "هلا", "voice": voice, "response_format": "wav"})
+        except httpx.HTTPError as exc:
+            lines.append(f"❌ {label}: ما رد ({exc.__class__.__name__})")
+            continue
+        if resp.status_code == 200 and resp.content:
+            any_ok = True
+            lines.append(f"✅ {label} شغال — {time.monotonic() - started:.1f} ثانية")
+            continue
+        try:
+            body = (resp.text or "").lower()
+        except Exception:  # noqa: BLE001
+            body = ""
+        if "terms" in body:
+            reason = ("لازم توافق على شروط نموذج الصوت بحساب Groq اللي طلع منه هذا المفتاح "
+                      "(لو وافقت: المفتاح من حساب/منظمة ثانية)")
+        elif resp.status_code == 429:
+            reason = "خلص رصيد صوت Groq الحين"
+        else:
+            reason = VOICE_PROBE_REASONS.get(resp.status_code, "خطأ بالخدمة")
+            detail = error_snippet(resp, 90)
+            reason += f" — {detail}" if detail else ""
+        lines.append(f"❌ {label}: {reason} (HTTP {resp.status_code})")
+    if any_ok and len(lines) > 1:
+        lines.append("ℹ️ المكالمة تستخدم المفاتيح الشغالة بس (المرفوض يتبرد ساعة)")
+    return lines
 
 
 VOICE_PROBE_REASONS = {400: "الطلب مرفوض (النموذج أو الصوت)", 401: "المفتاح غلط", 403: "المفتاح مرفوض",
