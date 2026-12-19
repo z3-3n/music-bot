@@ -363,6 +363,11 @@ async def bring_up(prefer_ts: bool = True) -> dict:
     if prefer_ts and ts.state_dir.exists() and ts.tailscaled.exists():
         adopted = ts.adopt()
         try:
+            if not await ts.trusted():          # #3: أي برنامج ما انتحقق من بصمته ما يشتغل (ولا نكمل عليه لو حي)
+                if adopted:
+                    await ts.stop_daemon()
+                    adopted = False
+                await ts.ensure()
             await ts.start_daemon()
             st = await ts.status()
             if st.get("BackendState") == "Running":
@@ -376,6 +381,9 @@ async def bring_up(prefer_ts: bool = True) -> dict:
             out["tailscale_error"] = str(exc)[:300]
     cf = tunnel.CloudflareQuick()
     adopted = cf.adopt()
+    if adopted and not await tunnel.binary_trusted_async(cf.bin, tunnel.CLOUDFLARED_VERSION):
+        await cf.stop()                         # #3: نسخة قديمة/غير موثقة — نوقفها وننزل الموثقة
+        adopted = False
     entry = tunnel.load_state().get("cloudflare") or {}
     if adopted and entry.get("port") == port:
         out["cloudflare"] = {"url": cf.url, "adopted": True, "pid": cf.pid}
@@ -492,6 +500,7 @@ async def stop_cmd(message: Message):
 
 # ═══════════════════════════ بعد ريستارت البوت ═══════════════════════════
 async def _after_start(bot: Bot) -> None:
+    tunnel.Tailscale().drop_temp_key()          # #2: ملف مفتاح بقى من تسجيل دخول انقطع بريستارت/انهيار
     state = tunnel.load_state()
     if not state:
         return
@@ -521,6 +530,16 @@ async def _after_start(bot: Bot) -> None:
                                    + "\nاكتب <code>حالة النفق</code> للتفاصيل.")
         except TelegramAPIError:
             pass
+
+
+@router.shutdown()
+async def _on_shutdown(**_kwargs) -> None:
+    """aiogram يرسل shutdown كل ما وقف الـ polling (حتى لو بيعيد المحاولة) — فهنا ما نوقف شي،
+    بس نخلي رسائل نتيجة الجوال اللي بالطريق تكمل (#9). النفق والسيرفر يبقون لوضع الاستمرار."""
+    try:
+        await probe.drain_tasks(5)
+    except Exception:  # noqa: BLE001
+        log.exception("ZEENA PLAY: تصريف المهام")
 
 
 @router.startup()

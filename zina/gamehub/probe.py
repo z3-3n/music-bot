@@ -133,14 +133,16 @@ def reset_limits() -> None:
 
 
 def client_ip(request) -> str:
-    """السيرفر يسمع على 127.0.0.1 بس، فكل الطلبات توصل من النفق — الـ IP الحقيقي بالهيدر اللي يضيفه النفق.
-    Cloudflare يكتب CF-Connecting-IP بنفسه؛ Funnel يضيف آخر قيمة بـ X-Forwarded-For (ناخذ الأخيرة، مو الأولى
-    اللي ممكن المستخدم يزورها). أي تزوير هنا ما يتعدى الحدود الكلية (all) اللي ما تعتمد على الـ IP."""
-    host = (request.headers.get("Host") or "").lower()
-    if host.endswith(".trycloudflare.com") and request.headers.get("CF-Connecting-IP"):
-        return request.headers["CF-Connecting-IP"].strip()[:64]
+    """السيرفر يسمع على 127.0.0.1 بس، فكل الطلبات توصل من النفق — الـ IP الحقيقي بالهيدر اللي يكتبه النفق نفسه:
+    • Cloudflare (رابط ‎*.trycloudflare.com‎): يكتب CF-Connecting-IP بنفسه فوق أي قيمة من الزائر.
+    • Funnel: يضيف Tailscale-Funnel-Request ويكتب X-Forwarded-For بقيمة وحدة فوق أي قيمة من الزائر
+      (Header.Set بـ ipn/ipnlocal/serve.go بنسخة 1.106.6) — فما نثق بـ X-Forwarded-For إلا مع هالهيدر.
+    غير كذا = عنوان الاتصال (محلي). أي تزوير ما يتعدى الحدود الكلية اللي ما تعتمد على الـ IP."""
+    host = (request.headers.get("Host") or "").lower().split(":")[0]
+    if host.endswith(".trycloudflare.com"):
+        return (request.headers.get("CF-Connecting-IP") or request.remote or "?").strip()[:64]
     forwarded = request.headers.get("X-Forwarded-For") or ""
-    if forwarded.strip():
+    if request.headers.get("Tailscale-Funnel-Request") and forwarded.strip():
         return forwarded.split(",")[-1].strip()[:64]
     return (request.remote or "?")[:64]
 

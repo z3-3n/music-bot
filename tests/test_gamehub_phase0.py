@@ -516,7 +516,7 @@ class SecLimitTests(TunnelHarness):
             async with aiohttp.ClientSession() as s:
                 codes = []
                 for ip in ("1.1.1.1", "1.1.1.1", "1.1.1.1", "2.2.2.2", "3.3.3.3"):
-                    async with s.get(base, headers={"X-Forwarded-For": f"9.9.9.9, {ip}"}) as r:
+                    async with s.get(base, headers={"X-Forwarded-For": ip, "Tailscale-Funnel-Request": "?1"}) as r:
                         await r.read()
                         codes.append(r.status)
         self.assertEqual(codes, [200, 200, 429, 200, 429])       # الثالث: حد الـ IP — الخامس: الحد الكلي
@@ -529,6 +529,20 @@ class SecLimitTests(TunnelHarness):
                         await r.read()
                         codes.append(r.status)
         self.assertEqual(codes, [200, 429])                       # حد الحجم بالدقيقة
+
+    def test_client_ip_trusts_only_tunnel_headers(self):
+        from types import SimpleNamespace
+
+        def req(headers, remote="127.0.0.1"):
+            return SimpleNamespace(headers=headers, remote=remote)
+
+        self.assertEqual(probe.client_ip(req({"Host": "a-b.trycloudflare.com", "CF-Connecting-IP": "5.5.5.5",
+                                              "X-Forwarded-For": "6.6.6.6"})), "5.5.5.5")
+        self.assertEqual(probe.client_ip(req({"Host": "zeena.tail1.ts.net", "Tailscale-Funnel-Request": "?1",
+                                              "X-Forwarded-For": "7.7.7.7"})), "7.7.7.7")
+        # بدون هيدر Funnel: X-Forwarded-For و CF-Connecting-IP من الزائر ما ينصدقون
+        self.assertEqual(probe.client_ip(req({"Host": "zeena.tail1.ts.net", "X-Forwarded-For": "8.8.8.8",
+                                              "CF-Connecting-IP": "9.9.9.9"})), "127.0.0.1")
 
     async def test_ws_caps(self):
         import aiohttp
@@ -735,6 +749,153 @@ class SecTaskTests(TunnelHarness):
             await asyncio.gather(task, return_exceptions=True)
             await asyncio.sleep(0)
         self.assertEqual(probe._TASKS, set())
+
+
+
+class SecLifecycleTests(TunnelHarness):
+    """التشغيل التلقائي بعد الريستارت + الإيقاف التلقائي بعد 15 دقيقة + مراجعة التوافق."""
+
+    async def _restart(self, persistent: bool):
+        from zina.gamehub import router as gh
+
+        out = await gh.bring_up(prefer_ts=False)
+        state = tunnel.load_state()
+        state["persistent"] = persistent
+        tunnel.save_state(state)
+        await probe.stop_server()                       # = البوت رستر (سيرفر الاختبار مات، cloudflared عاش)
+        return out
+
+    async def _boot(self, bot):
+        from zina.gamehub import router as gh
+
+        with patch.dict(gh.RUN, {"started": False}), patch("zina.config.OWNER_IDS", {9}):
+            await gh._on_startup(bot)
+            await gh.RUN["startup_task"]
+        self.assertFalse(gh.TUNNEL_LOCK.locked())
+
+    async def test_boot_persistent_adopts_and_notifies(self):
+        out = await self._restart(persistent=True)
+        bot = AsyncMock()
+        await self._boot(bot)
+        text = bot.send_message.await_args.args[1]
+        self.assertIn("بعد الريستارت", text)
+        self.assertIn("cloudflare: العملية عاشت (نفس الرابط)", text)
+        self.assertIsNotNone(probe.SERVER["runner"])                  # سيرفر الاختبار رجع
+        self.assertEqual(tunnel.load_state()["cloudflare"]["pid"], out["cloudflare"]["pid"])
+        self.assertTrue(tunnel.pid_alive(out["cloudflare"]["pid"], "cloudflared"))
+
+    async def test_boot_not_persistent_stops_leftovers(self):
+        out = await self._restart(persistent=False)
+        pid = out["cloudflare"]["pid"]
+        self.assertTrue(tunnel.pid_alive(pid, "cloudflared"))
+        bot = AsyncMock()
+        await self._boot(bot)
+        self.assertFalse(tunnel.pid_alive(pid, "cloudflared"))        # ما نترك شي شغال بدون علم المطور
+        bot.send_message.assert_not_awaited()
+
+    async def test_boot_removes_stale_key_file(self):
+        key = tunnel.Tailscale().temp_key
+        key.write_text("tskey-auth-old")
+        await self._boot(AsyncMock())
+        self.assertFalse(key.exists())
+
+    async def test_boot_replaces_untrusted_cloudflared(self):
+        out = await self._restart(persistent=True)
+        old_pid = out["cloudflare"]["pid"]
+        body = (self.data / "bin" / "cloudflared").read_text()
+        tunnel.record_binary(self.data / "bin" / "cloudflared", "2025.1.0")   # = نسخة قديمة من قبل التثبيت
+
+        async def fake_download(url, dest, *, sha256, timeout=600):
+            self.assertIn("/download/2026.12.2/", url)
+            dest.write_text(body)
+            return len(body)
+
+        bot = AsyncMock()
+        with patch.object(tunnel, "download", fake_download):
+            await self._boot(bot)
+        self.assertFalse(tunnel.pid_alive(old_pid, "cloudflared"))
+        self.assertIn("cloudflare: انعاد تشغيلها", bot.send_message.await_args.args[1])
+        self.assertTrue(tunnel.binary_trusted(self.data / "bin" / "cloudflared", tunnel.CLOUDFLARED_VERSION))
+
+    async def test_auto_stop_after_keep_minutes(self):
+        from zina.gamehub import router as gh
+
+        out = await gh.bring_up(prefer_ts=False)
+        pid = out["cloudflare"]["pid"]
+        with patch.object(gh, "KEEP_MINUTES", 0.01), patch.dict(gh.RUN, {"keep": None}):
+            gh._schedule_keep()
+            await gh.RUN["keep"]
+        self.assertFalse(tunnel.pid_alive(pid, "cloudflared"))
+        self.assertIsNone(probe.SERVER["runner"])
+        self.assertFalse(tunnel.load_state().get("persistent"))
+        self.assertFalse(gh.TUNNEL_LOCK.locked())
+
+    async def test_auto_stop_skips_persistent(self):
+        from zina.gamehub import router as gh
+
+        out = await gh.bring_up(prefer_ts=False)
+        state = tunnel.load_state()
+        state["persistent"] = True
+        tunnel.save_state(state)
+        with patch.object(gh, "KEEP_MINUTES", 0.01), patch.dict(gh.RUN, {"keep": None}):
+            gh._schedule_keep()
+            await gh.RUN["keep"]
+        self.assertTrue(tunnel.pid_alive(out["cloudflare"]["pid"], "cloudflared"))
+        self.assertFalse(gh.TUNNEL_LOCK.locked())
+
+    async def test_shutdown_hook_drains_but_keeps_tunnel(self):
+        from zina.gamehub import router as gh
+
+        out = await gh.bring_up(prefer_ts=False)
+        done = []
+
+        async def slow():
+            await asyncio.sleep(0.2)
+            done.append(1)
+
+        probe.track(slow())
+        await gh._on_shutdown()
+        self.assertEqual(done, [1])
+        self.assertIsNotNone(probe.SERVER["runner"])                  # shutdown ينرسل حتى مع إعادة محاولة الـ polling
+        self.assertTrue(tunnel.pid_alive(out["cloudflare"]["pid"], "cloudflared"))
+
+
+class SecCompatTests(unittest.TestCase):
+    def test_foreign_zombie_not_reaped(self):
+        import subprocess
+
+        proc = subprocess.Popen(["sleep", "0"])                       # = عملية ثانية للبوت (مثل ffmpeg)
+        for _ in range(100):
+            if Path(f"/proc/{proc.pid}/stat").read_text().split(") ")[1].startswith("Z"):
+                break
+            time.sleep(0.02)
+        self.assertFalse(tunnel.pid_alive(proc.pid, "cloudflared"))
+        self.assertTrue(Path(f"/proc/{proc.pid}").exists())          # ما سرقنا حالة خروجها
+        self.assertEqual(proc.wait(timeout=5), 0)                     # صاحبها يحصدها عادي
+
+    def test_exec_check_env_has_no_secrets(self):
+        import subprocess
+
+        real = subprocess.run
+        seen = {}
+
+        def spy(*args, **kwargs):
+            seen.update(kwargs.get("env") or {"__inherited__": "1"})
+            return real(*args, **kwargs)
+
+        with patch.dict(os.environ, {"BOT_TOKEN": "1:x", "GROQ_API_KEY": "g"}), patch("subprocess.run", spy):
+            ok, _err = sysinfo.can_exec(Path(tempfile.mkdtemp()))
+        self.assertTrue(ok)
+        self.assertEqual(set(seen), {"PATH"})
+
+    def test_child_env_and_redact(self):
+        with patch.dict(os.environ, {"BOT_TOKEN": "1:x", "TS_AUTHKEY": "tskey-a", "SESSION_STRING": "s",
+                                     "GROQ_API_KEY": "g", "GEMINI_API_KEY": "m", "PATH": "/usr/bin"}):
+            env = tunnel.child_env()
+        self.assertTrue(set(env) <= {"PATH", "LANG", "LC_ALL", "TZ", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "HOME"})
+        token = "1234567890:AAH" + "x" * 32
+        self.assertNotIn(token, tunnel.redact(f"url https://api.telegram.org/bot{token}/getMe"))
+        self.assertNotIn(token, probe._esc(token))
 
 
 if __name__ == "__main__":

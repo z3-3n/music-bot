@@ -52,6 +52,7 @@ TAILSCALE_SHA256 = {
 MANIFEST_FILE = "manifest.json"          # بصمة كل برنامج بعد التحقق — أي تغيير بالملف بعدين يخليه ينعاد تحميله
 MAX_DOWNLOAD = 250 * 1024 * 1024
 TS_KEY_RE = re.compile(r"tskey-[A-Za-z0-9_-]+")
+BOT_TOKEN_RE = re.compile(r"(?<![0-9])\d{6,12}:[A-Za-z0-9_-]{30,}")     # شكل توكن بوت تلجرام (احتياط)
 
 QUICK_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 TS_LOGIN_RE = re.compile(r"https://login\.tailscale\.com/\S+")
@@ -90,8 +91,8 @@ def update_state(key: str, **values) -> dict:
 
 # ─────────────── أدوات ───────────────
 def redact(text: str) -> str:
-    """نشيل أي مفتاح Tailscale (tskey-…) من أي نص قبل ما يطلع لسجل أو رسالة."""
-    return TS_KEY_RE.sub("tskey-***", text or "")
+    """نشيل أي مفتاح Tailscale (tskey-…) أو توكن بوت من أي نص قبل ما يطلع لسجل أو رسالة."""
+    return BOT_TOKEN_RE.sub("***:***", TS_KEY_RE.sub("tskey-***", text or ""))
 
 
 def tail(path: Path, lines: int = 8) -> str:
@@ -133,6 +134,15 @@ def record_binary(path: Path, version: str) -> None:
     data[path.name] = {"sha256": sha256_file(path), "version": version}
     BIN_DIR.mkdir(parents=True, exist_ok=True)
     (BIN_DIR / MANIFEST_FILE).write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+async def binary_trusted_async(path: Path, version: str) -> bool:
+    """نفس binary_trusted بس الحساب بخيط ثاني — 40MB SHA256 ما يوقف حلقة البوت (الموسيقى والأوامر)."""
+    return await asyncio.to_thread(binary_trusted, path, version)
+
+
+async def record_binary_async(path: Path, version: str) -> None:
+    await asyncio.to_thread(record_binary, path, version)
 
 
 def binary_trusted(path: Path, version: str) -> bool:
@@ -203,6 +213,14 @@ def _reap_finished() -> None:
             CHILDREN.pop(pid, None)
 
 
+def _proc_name(pid: int) -> str:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+    except OSError:
+        return ""
+    return stat[stat.find("(") + 1: stat.rfind(")")] if "(" in stat else ""
+
+
 def pid_alive(pid: int | None, needle: str) -> bool:
     """العملية حية وفعلاً هي برنامجنا (مو رقم انعاد استخدامه)."""
     if not pid:
@@ -220,10 +238,13 @@ def pid_alive(pid: int | None, needle: str) -> bool:
     except OSError:
         return False
     if not cmd.strip():
-        try:                                            # zombie (بعد os.execv ما عندنا Popen لها)
-            os.waitpid(pid, os.WNOHANG)
-        except (ChildProcessError, OSError):
-            pass
+        # zombie (بعد os.execv ما عندنا Popen لها) — نحصده بس لو اسمه اسم برنامجنا، عشان ما نسرق حالة
+        # خروج عملية ثانية للبوت (مثلاً ffmpeg حق الموسيقى) لو رقمها انعاد استخدامه
+        if _proc_name(pid) == needle[:15]:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except (ChildProcessError, OSError):
+                pass
         return False
     return needle in cmd
 
@@ -276,6 +297,23 @@ async def binary_works(path: Path, args: tuple[str, ...] = ("--version",)) -> tu
     return rc == 0, out.strip().splitlines()[0][:120] if out.strip() else f"rc={rc}"
 
 
+def _extract_tailscale(archive: Path) -> set[str]:
+    found: set[str] = set()
+    with tarfile.open(archive) as tar:
+        for member in tar.getmembers():
+            base = member.name.rsplit("/", 1)[-1]
+            if member.isfile() and base in ("tailscale", "tailscaled"):
+                src = tar.extractfile(member)
+                if src is None:
+                    continue
+                target = BIN_DIR / base                  # بالاسم بس — ما نستخدم أي مسار من داخل الأرشيف
+                target.unlink(missing_ok=True)
+                target.write_bytes(src.read())
+                target.chmod(0o755)
+                found.add(base)
+    return found
+
+
 # ═══════════════════════════ Cloudflare Quick Tunnel ═══════════════════════════
 class CloudflareQuick:
     key = "cloudflare"
@@ -288,7 +326,7 @@ class CloudflareQuick:
         self.url = ""
 
     async def ensure(self, notify: Notify | None = None) -> str:
-        if binary_trusted(self.bin, CLOUDFLARED_VERSION):
+        if await binary_trusted_async(self.bin, CLOUDFLARED_VERSION):
             ok, version = await binary_works(self.bin)
             if ok:
                 return version
@@ -304,7 +342,7 @@ class CloudflareQuick:
         ok, version = await binary_works(self.bin)
         if not ok:
             raise TunnelError(f"cloudflared نزل ({size // 1024 // 1024}MB) بس ما اشتغل: {version}")
-        record_binary(self.bin, CLOUDFLARED_VERSION)
+        await record_binary_async(self.bin, CLOUDFLARED_VERSION)
         return version
 
     def protocol(self) -> str:
@@ -402,7 +440,7 @@ class Tailscale:
         self.temp_key.unlink(missing_ok=True)
 
     async def ensure(self, notify: Notify | None = None) -> str:
-        if binary_trusted(self.tailscale, TAILSCALE_VERSION) and binary_trusted(self.tailscaled, TAILSCALE_VERSION):
+        if await self.trusted():
             ok, version = await binary_works(self.tailscale, ("version",))
             ok2, _ = await binary_works(self.tailscaled, ("--version",))
             if ok and ok2:
@@ -416,19 +454,7 @@ class Tailscale:
         await download(TAILSCALE_PKG.format(version=TAILSCALE_VERSION, arch=arch), archive,
                        sha256=TAILSCALE_SHA256[arch])
         try:
-            with tarfile.open(archive) as tar:
-                found = set()
-                for member in tar.getmembers():
-                    base = member.name.rsplit("/", 1)[-1]
-                    if member.isfile() and base in ("tailscale", "tailscaled"):
-                        src = tar.extractfile(member)
-                        if src is None:
-                            continue
-                        target = BIN_DIR / base          # بالاسم بس — ما نستخدم أي مسار من داخل الأرشيف
-                        target.unlink(missing_ok=True)
-                        target.write_bytes(src.read())
-                        target.chmod(0o755)
-                        found.add(base)
+            found = await asyncio.to_thread(_extract_tailscale, archive)     # فك 30MB بخيط ثاني
             if found != {"tailscale", "tailscaled"}:
                 raise TunnelError("الأرشيف ما فيه tailscale و tailscaled")
         finally:
@@ -437,9 +463,13 @@ class Tailscale:
         ok2, version2 = await binary_works(self.tailscaled, ("--version",))
         if not (ok and ok2):
             raise TunnelError(f"Tailscale نزل بس ما اشتغل: {version} / {version2}")
-        record_binary(self.tailscale, TAILSCALE_VERSION)
-        record_binary(self.tailscaled, TAILSCALE_VERSION)
+        await record_binary_async(self.tailscale, TAILSCALE_VERSION)
+        await record_binary_async(self.tailscaled, TAILSCALE_VERSION)
         return version
+
+    async def trusted(self) -> bool:
+        return (await binary_trusted_async(self.tailscale, TAILSCALE_VERSION)
+                and await binary_trusted_async(self.tailscaled, TAILSCALE_VERSION))
 
     async def status(self) -> dict:
         rc, out = await run_cmd(self.cli("status", "--json"), timeout=15, env=child_env())
