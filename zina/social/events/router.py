@@ -47,6 +47,18 @@ STOP_COMMANDS = ("انهاء الفعالية", "إنهاء الفعالية", "
 PULSE_COMMANDS = ("نبض القروب",)
 EVENT_COMMANDS = (*START_COMMANDS, *MENU_COMMANDS, *STOP_COMMANDS, *PULSE_COMMANDS)
 DENIED = "🤏 الفعاليات يبدأها الأدمن وفوق"
+GAMES_OFF = "🎮 ألعاب نايا معطّلة بهالقروب — المدير يفعّلها بـ«تفعيل العاب نايا»"
+
+
+async def games_on(chat_id: int) -> bool:
+    """R75: مفتاح «ألعاب نايا» بميزات المجموعة (مفعّل افتراضياً)."""
+    from zina.group_controls import is_feature_enabled
+
+    try:
+        return await is_feature_enabled(chat_id, "naya_games")
+    except Exception:  # noqa: BLE001
+        log.exception("naya_games flag")
+        return True
 
 
 def clean(text: str | None) -> str:
@@ -168,6 +180,8 @@ async def _start(bot, chat_id: int, user_id: int, kind: str) -> str:
     """يرجّع رسالة للي طلب (فاضي = بدأت)."""
     from zina.social import events
 
+    if not await games_on(chat_id):
+        return GAMES_OFF
     if not await core.can_start(bot, chat_id, user_id):
         return DENIED
     if core.running(chat_id):
@@ -191,6 +205,9 @@ async def start_command(message: Message):
 
 @router.message(EventCommand(MENU_COMMANDS))
 async def menu_command(message: Message):
+    if not await games_on(message.chat.id):
+        await message.reply(GAMES_OFF)
+        return
     await message.reply(MENU_TEXT, reply_markup=menu_markup())
 
 

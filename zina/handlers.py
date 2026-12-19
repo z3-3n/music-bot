@@ -114,6 +114,7 @@ FEATURE_PANEL_SETTINGS = (
     ("auto_blur", "التشويش التلقائي", False),
     ("fun_ranks", "رتب التسلية", True),
     ("id_with_photo", "صورة بطاقة الآيدي", False),
+    ("naya_games", "ألعاب نايا", True),
 )
 
 def get_text(m: Message):
