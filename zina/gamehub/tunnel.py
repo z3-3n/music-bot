@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -29,10 +30,29 @@ DATA_DIR = BASE_DIR / "gamehub_data"
 BIN_DIR = DATA_DIR / "bin"
 STATE_FILE = DATA_DIR / "tunnel_state.json"
 
-CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{arch}"
-TAILSCALE_INDEX = "https://pkgs.tailscale.com/stable/?mode=json"
-TAILSCALE_PKG = "https://pkgs.tailscale.com/stable/{name}"
+# ─── نسخ مثبّتة + بصمات SHA256 (ما ننزل «آخر نسخة» أبداً — أي ملف بصمته غلط ينرفض وينحذف قبل التشغيل) ───
+# cloudflared 2026.12.2: البصمات من GitHub (حقل digest للملف) وتطابق قائمة SHA256 بملاحظات الإصدار الرسمية.
+CLOUDFLARED_VERSION = "2026.12.2"
+CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/download/{version}/cloudflared-linux-{arch}"
+CLOUDFLARED_SHA256 = {
+    "amd64": "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2",
+    "arm64": "4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947",
+    "arm": "e175a36a85d351d0eb2078bd1f7b7b1ce65330644ab85ce30849244f4eb60010",
+    "386": "ebd67ce26bd6853563b4c1d54ab08f9a48dae125a5de07fd3274c9e1dccc85a2",
+}
+# Tailscale 1.106.6 (النسخة الثابتة stable للـ tgz): البصمات من ملفات ‎.sha256‎ الرسمية بـ pkgs.tailscale.com.
+TAILSCALE_VERSION = "1.106.6"
+TAILSCALE_PKG = "https://pkgs.tailscale.com/stable/tailscale_{version}_{arch}.tgz"
+TAILSCALE_SHA256 = {
+    "amd64": "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7",
+    "arm64": "76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28",
+    "arm": "ea9d0c86cc5018233ad4a0669e0ddda5de9b38c97d86782ff59cbfee04d620fc",
+    "386": "5d720941e1c418a5514bb1a135171de4abb7816c56ef4b36daa6cc74853e3b54",
+}
+MANIFEST_FILE = "manifest.json"          # بصمة كل برنامج بعد التحقق — أي تغيير بالملف بعدين يخليه ينعاد تحميله
 MAX_DOWNLOAD = 250 * 1024 * 1024
+TS_KEY_RE = re.compile(r"tskey-[A-Za-z0-9_-]+")
+BOT_TOKEN_RE = re.compile(r"(?<![0-9])\d{6,12}:[A-Za-z0-9_-]{30,}")     # شكل توكن بوت تلجرام (احتياط)
 
 QUICK_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 TS_LOGIN_RE = re.compile(r"https://login\.tailscale\.com/\S+")
@@ -70,15 +90,74 @@ def update_state(key: str, **values) -> dict:
 
 
 # ─────────────── أدوات ───────────────
+def redact(text: str) -> str:
+    """نشيل أي مفتاح Tailscale (tskey-…) أو توكن بوت من أي نص قبل ما يطلع لسجل أو رسالة."""
+    return BOT_TOKEN_RE.sub("***:***", TS_KEY_RE.sub("tskey-***", text or ""))
+
+
 def tail(path: Path, lines: int = 8) -> str:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-    return "\n".join(text.strip().splitlines()[-lines:])[-900:]
+    return redact("\n".join(text.strip().splitlines()[-lines:])[-900:])
+
+
+def child_env(**extra: str) -> dict[str, str]:
+    """بيئة نظيفة للعمليات الفرعية: بدون BOT_TOKEN ولا TS_AUTHKEY ولا مفاتيح الذكاء ولا أي سر من ‎.env‎."""
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TZ", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR")
+           if os.environ.get(k)}
+    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    env["HOME"] = str(DATA_DIR)
+    env.update(extra)
+    return env
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _manifest() -> dict:
+    try:
+        data = json.loads((BIN_DIR / MANIFEST_FILE).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def record_binary(path: Path, version: str) -> None:
+    data = _manifest()
+    data[path.name] = {"sha256": sha256_file(path), "version": version}
+    BIN_DIR.mkdir(parents=True, exist_ok=True)
+    (BIN_DIR / MANIFEST_FILE).write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+async def binary_trusted_async(path: Path, version: str) -> bool:
+    """نفس binary_trusted بس الحساب بخيط ثاني — 40MB SHA256 ما يوقف حلقة البوت (الموسيقى والأوامر)."""
+    return await asyncio.to_thread(binary_trusted, path, version)
+
+
+async def record_binary_async(path: Path, version: str) -> None:
+    await asyncio.to_thread(record_binary, path, version)
+
+
+def binary_trusted(path: Path, version: str) -> bool:
+    """البرنامج موجود، ونسخته هي المثبّتة، وبصمته نفس اللي سجلناها بعد التحقق (ما تغيّر)."""
+    entry = _manifest().get(path.name) or {}
+    if not path.exists() or entry.get("version") != version:
+        return False
+    try:
+        return entry.get("sha256") == sha256_file(path)
+    except OSError:
+        return False
 
 
 async def run_cmd(args: list[str], timeout: float = 30, env: dict | None = None) -> tuple[int, str]:
+    env = child_env() if env is None else env
     try:
         proc = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
@@ -91,27 +170,38 @@ async def run_cmd(args: list[str], timeout: float = 30, env: dict | None = None)
         proc.kill()
         await proc.wait()
         return 124, "timeout"
-    return proc.returncode or 0, (out or b"").decode("utf-8", errors="replace")
+    return proc.returncode or 0, redact((out or b"").decode("utf-8", errors="replace"))
 
 
-async def download(url: str, dest: Path, *, timeout: float = 600) -> int:
+async def download(url: str, dest: Path, *, sha256: str, timeout: float = 600) -> int:
+    """ينزل لملف مؤقت، ويحسب SHA256 أثناء التحميل، وما ينقل الملف لمكانه إلا إذا البصمة مطابقة."""
     import aiohttp
 
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
+        raise TunnelError("ما فيه بصمة SHA256 معروفة لهذا الملف — رفضنا التحميل")
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     size = 0
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
-        async with session.get(url, allow_redirects=True) as resp:
-            if resp.status != 200:
-                raise TunnelError(f"تحميل {url} رجع HTTP {resp.status}")
-            with tmp.open("wb") as fh:
-                async for chunk in resp.content.iter_chunked(256 * 1024):
-                    size += len(chunk)
-                    if size > MAX_DOWNLOAD:
-                        raise TunnelError("الملف أكبر من المتوقع — وقفنا التحميل")
-                    fh.write(chunk)
-    tmp.replace(dest)
-    return size
+    digest = hashlib.sha256()
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+            async with session.get(url, allow_redirects=True) as resp:
+                if resp.status != 200:
+                    raise TunnelError(f"تحميل {url} رجع HTTP {resp.status}")
+                with tmp.open("wb") as fh:
+                    async for chunk in resp.content.iter_chunked(256 * 1024):
+                        size += len(chunk)
+                        if size > MAX_DOWNLOAD:
+                            raise TunnelError("الملف أكبر من المتوقع — وقفنا التحميل")
+                        digest.update(chunk)
+                        fh.write(chunk)
+        actual = digest.hexdigest()
+        if actual != sha256:
+            raise TunnelError(f"بصمة الملف غلط ({actual[:16]}… بدل {sha256[:16]}…) — انحذف وما انشغّل")
+        tmp.replace(dest)
+        return size
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 CHILDREN: dict[int, subprocess.Popen] = {}       # نحتفظ فيها عشان نحصدها (بدون zombie/تحذيرات)
@@ -121,6 +211,14 @@ def _reap_finished() -> None:
     for pid, proc in list(CHILDREN.items()):
         if proc.poll() is not None:
             CHILDREN.pop(pid, None)
+
+
+def _proc_name(pid: int) -> str:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+    except OSError:
+        return ""
+    return stat[stat.find("(") + 1: stat.rfind(")")] if "(" in stat else ""
 
 
 def pid_alive(pid: int | None, needle: str) -> bool:
@@ -140,10 +238,13 @@ def pid_alive(pid: int | None, needle: str) -> bool:
     except OSError:
         return False
     if not cmd.strip():
-        try:                                            # zombie (بعد os.execv ما عندنا Popen لها)
-            os.waitpid(pid, os.WNOHANG)
-        except (ChildProcessError, OSError):
-            pass
+        # zombie (بعد os.execv ما عندنا Popen لها) — نحصده بس لو اسمه اسم برنامجنا، عشان ما نسرق حالة
+        # خروج عملية ثانية للبوت (مثلاً ffmpeg حق الموسيقى) لو رقمها انعاد استخدامه
+        if _proc_name(pid) == needle[:15]:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except (ChildProcessError, OSError):
+                pass
         return False
     return needle in cmd
 
@@ -178,6 +279,8 @@ async def kill_pid(pid: int | None, needle: str, grace: float = 6.0) -> None:
 
 
 def spawn(args: list[str], log_path: Path, env: dict | None = None) -> int:
+    """يشغّل برنامج بالخلفية. البيئة دايماً نظيفة (child_env) — الأسرار ما تنتقل للعمليات الفرعية."""
+    env = child_env() if env is None else env
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     _reap_finished()
     with log_path.open("w", encoding="utf-8") as fh:
@@ -190,8 +293,25 @@ def spawn(args: list[str], log_path: Path, env: dict | None = None) -> int:
 async def binary_works(path: Path, args: tuple[str, ...] = ("--version",)) -> tuple[bool, str]:
     if not path.exists():
         return False, "مو موجود"
-    rc, out = await run_cmd([str(path), *args], timeout=20)
+    rc, out = await run_cmd([str(path), *args], timeout=20, env=child_env())
     return rc == 0, out.strip().splitlines()[0][:120] if out.strip() else f"rc={rc}"
+
+
+def _extract_tailscale(archive: Path) -> set[str]:
+    found: set[str] = set()
+    with tarfile.open(archive) as tar:
+        for member in tar.getmembers():
+            base = member.name.rsplit("/", 1)[-1]
+            if member.isfile() and base in ("tailscale", "tailscaled"):
+                src = tar.extractfile(member)
+                if src is None:
+                    continue
+                target = BIN_DIR / base                  # بالاسم بس — ما نستخدم أي مسار من داخل الأرشيف
+                target.unlink(missing_ok=True)
+                target.write_bytes(src.read())
+                target.chmod(0o755)
+                found.add(base)
+    return found
 
 
 # ═══════════════════════════ Cloudflare Quick Tunnel ═══════════════════════════
@@ -206,16 +326,23 @@ class CloudflareQuick:
         self.url = ""
 
     async def ensure(self, notify: Notify | None = None) -> str:
-        ok, version = await binary_works(self.bin)
-        if ok:
-            return version
+        if await binary_trusted_async(self.bin, CLOUDFLARED_VERSION):
+            ok, version = await binary_works(self.bin)
+            if ok:
+                return version
+        arch = sysinfo.arch()
+        if arch not in CLOUDFLARED_SHA256:
+            raise TunnelError(f"ما فيه نسخة cloudflared موثقة لمعالج {arch}")
         if notify:
-            await notify("⬇️ تحميل cloudflared من GitHub الرسمي (حوالي 40MB)...")
-        size = await download(CLOUDFLARED_URL.format(arch=sysinfo.arch()), self.bin)
+            await notify(f"⬇️ تحميل cloudflared {CLOUDFLARED_VERSION} من GitHub الرسمي (حوالي 40MB) + التحقق من بصمته...")
+        self.bin.unlink(missing_ok=True)
+        size = await download(CLOUDFLARED_URL.format(version=CLOUDFLARED_VERSION, arch=arch), self.bin,
+                              sha256=CLOUDFLARED_SHA256[arch])
         self.bin.chmod(0o755)
         ok, version = await binary_works(self.bin)
         if not ok:
             raise TunnelError(f"cloudflared نزل ({size // 1024 // 1024}MB) بس ما اشتغل: {version}")
+        await record_binary_async(self.bin, CLOUDFLARED_VERSION)
         return version
 
     def protocol(self) -> str:
@@ -239,7 +366,7 @@ class CloudflareQuick:
         await self.stop()
         home = DATA_DIR / "cfhome"            # HOME خاص: لو فيه ~/.cloudflared/config.yml قديم يخرب النفق السريع
         home.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "HOME": str(home)}
+        env = child_env(HOME=str(home))
         args = [str(self.bin), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port}",
                 "--metrics", "127.0.0.1:0"]
         self.pid = spawn(args, self.log, env)
@@ -287,44 +414,65 @@ class Tailscale:
     def cli(self, *args: str) -> list[str]:
         return [str(self.tailscale), f"--socket={self.socket}", *args]
 
-    async def ensure(self, notify: Notify | None = None) -> str:
-        ok, version = await binary_works(self.tailscale, ("version",))
-        ok2, _ = await binary_works(self.tailscaled, ("--version",))
-        if ok and ok2:
-            return version
-        import aiohttp
+    @property
+    def temp_key(self) -> Path:
+        return DATA_DIR / ".ts-authkey"
 
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-            async with session.get(TAILSCALE_INDEX) as resp:
-                if resp.status != 200:
-                    raise TunnelError(f"قائمة Tailscale رجعت HTTP {resp.status}")
-                index = await resp.json(content_type=None)
-        name = (index.get("Tarballs") or {}).get(sysinfo.arch())
-        if not name:
-            raise TunnelError(f"ما فيه نسخة Tailscale لمعالج {sysinfo.arch()}")
+    def auth_key_file(self) -> Path | None:
+        """مفتاح الربط (اختياري): TS_AUTHKEY_FILE (ملف عندك) أو TS_AUTHKEY ← ملف مؤقت صلاحيته 600 وينحذف بعد الدخول."""
+        given = (os.getenv("TS_AUTHKEY_FILE") or "").strip()
+        if given:
+            path = Path(given)
+            if not path.is_file():
+                raise TunnelError("TS_AUTHKEY_FILE يشير لملف مو موجود")
+            return path
+        key = (os.getenv("TS_AUTHKEY") or "").strip()
+        if not key:
+            return None
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        self.temp_key.unlink(missing_ok=True)
+        fd = os.open(self.temp_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(key)
+        return self.temp_key
+
+    def drop_temp_key(self) -> None:
+        self.temp_key.unlink(missing_ok=True)
+
+    async def ensure(self, notify: Notify | None = None) -> str:
+        if await self.trusted():
+            ok, version = await binary_works(self.tailscale, ("version",))
+            ok2, _ = await binary_works(self.tailscaled, ("--version",))
+            if ok and ok2:
+                return version
+        arch = sysinfo.arch()
+        if arch not in TAILSCALE_SHA256:
+            raise TunnelError(f"ما فيه نسخة Tailscale موثقة لمعالج {arch}")
         if notify:
-            await notify(f"⬇️ تحميل Tailscale {index.get('TarballsVersion', '')} من الموقع الرسمي (حوالي 30MB)...")
-        archive = DATA_DIR / name
-        await download(TAILSCALE_PKG.format(name=name), archive)
-        with tarfile.open(archive) as tar:
-            for member in tar.getmembers():
-                base = member.name.rsplit("/", 1)[-1]
-                if member.isfile() and base in ("tailscale", "tailscaled"):
-                    src = tar.extractfile(member)
-                    if src is None:
-                        continue
-                    target = BIN_DIR / base
-                    target.write_bytes(src.read())
-                    target.chmod(0o755)
-        archive.unlink(missing_ok=True)
+            await notify(f"⬇️ تحميل Tailscale {TAILSCALE_VERSION} من الموقع الرسمي (حوالي 30MB) + التحقق من بصمته...")
+        archive = DATA_DIR / f"tailscale_{TAILSCALE_VERSION}_{arch}.tgz"
+        await download(TAILSCALE_PKG.format(version=TAILSCALE_VERSION, arch=arch), archive,
+                       sha256=TAILSCALE_SHA256[arch])
+        try:
+            found = await asyncio.to_thread(_extract_tailscale, archive)     # فك 30MB بخيط ثاني
+            if found != {"tailscale", "tailscaled"}:
+                raise TunnelError("الأرشيف ما فيه tailscale و tailscaled")
+        finally:
+            archive.unlink(missing_ok=True)
         ok, version = await binary_works(self.tailscale, ("version",))
         ok2, version2 = await binary_works(self.tailscaled, ("--version",))
         if not (ok and ok2):
             raise TunnelError(f"Tailscale نزل بس ما اشتغل: {version} / {version2}")
+        await record_binary_async(self.tailscale, TAILSCALE_VERSION)
+        await record_binary_async(self.tailscaled, TAILSCALE_VERSION)
         return version
 
+    async def trusted(self) -> bool:
+        return (await binary_trusted_async(self.tailscale, TAILSCALE_VERSION)
+                and await binary_trusted_async(self.tailscaled, TAILSCALE_VERSION))
+
     async def status(self) -> dict:
-        rc, out = await run_cmd(self.cli("status", "--json"), timeout=15)
+        rc, out = await run_cmd(self.cli("status", "--json"), timeout=15, env=child_env())
         try:
             data = json.loads(out[out.index("{"):]) if "{" in out else {}
         except ValueError:
@@ -369,9 +517,9 @@ class Tailscale:
         if st.get("BackendState") == "Running":
             return st
         args = self.cli("up", f"--hostname={self.hostname}", "--accept-dns=false")
-        key = (os.getenv("TS_AUTHKEY") or "").strip()
-        if key:
-            args.append(f"--auth-key={key}")
+        key_file = self.auth_key_file()
+        if key_file is not None:
+            args.append(f"--auth-key=file:{key_file}")       # المفتاح نفسه ما يظهر بسطر الأوامر ولا /proc
         up_pid = spawn(args, self.up_log)
         sent: set[str] = set()
         deadline = time.monotonic() + timeout
@@ -390,10 +538,11 @@ class Tailscale:
                     raise TunnelError("تسجيل الدخول فشل:\n" + tail(self.up_log))
         finally:
             await kill_pid(up_pid, "tailscale", grace=2)
+            self.drop_temp_key()
         raise TunnelError("ما تم تسجيل الدخول خلال 10 دقايق")
 
     async def funnel(self, port: int, on_url: Notify, *, timeout: float = 600) -> str:
-        await run_cmd(self.cli("funnel", "reset"), timeout=20)
+        await run_cmd(self.cli("funnel", "reset"), timeout=20, env=child_env())
         attempts = (["funnel", "--bg", "--yes", f"http://127.0.0.1:{port}"],
                     ["funnel", "--bg", f"http://127.0.0.1:{port}"])
         for args in attempts:
@@ -421,7 +570,7 @@ class Tailscale:
         dns = ((st.get("Self") or {}).get("DNSName") or "").rstrip(".")
         if not dns:
             raise TunnelError("ما لقينا اسم الجهاز (DNSName):\n" + tail(self.funnel_log))
-        rc, out = await run_cmd(self.cli("funnel", "status"), timeout=15)
+        rc, out = await run_cmd(self.cli("funnel", "status"), timeout=15, env=child_env())
         if dns not in out and "Funnel on" not in out and "Available on the internet" not in tail(self.funnel_log, 60):
             raise TunnelError("Funnel ما اشتغل:\n" + (tail(self.funnel_log) or out[-600:]))
         self.url = f"https://{dns}"
@@ -436,5 +585,6 @@ class Tailscale:
 
     async def stop(self, *, reset_funnel: bool = True) -> None:
         if reset_funnel and pid_alive(self.pid or (load_state().get(self.key) or {}).get("pid"), self.needle):
-            await run_cmd(self.cli("funnel", "reset"), timeout=15)
+            await run_cmd(self.cli("funnel", "reset"), timeout=15, env=child_env())
         await self.stop_daemon()
+        self.drop_temp_key()                # احتياط: لو بقى ملف مفتاح من تسجيل دخول انقطع

@@ -99,7 +99,9 @@ def can_exec(directory: Path) -> tuple[bool, str]:
         script.chmod(0o755)
         import subprocess
 
-        out = subprocess.run([str(script)], capture_output=True, text=True, timeout=10)
+        env = {"PATH": os.environ.get("PATH") or "/usr/bin:/bin"}       # بدون BOT_TOKEN ولا أي سر
+        out = subprocess.run([str(script)], capture_output=True, text=True, timeout=10, env=env,
+                             stdin=subprocess.DEVNULL)
         script.unlink(missing_ok=True)
         return out.stdout.strip() == "ok", (out.stderr or "").strip()[:120]
     except Exception as exc:  # noqa: BLE001

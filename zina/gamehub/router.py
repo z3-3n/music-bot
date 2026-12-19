@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 
 from aiogram import Bot, Router
@@ -37,7 +38,11 @@ STATUS = ("حالة النفق", "حاله النفق")
 STOP = ("ايقاف النفق", "إيقاف النفق", "وقف النفق")
 ALL_COMMANDS = HOST_CHECK + FULL_TEST + CF_TEST + TS_TEST + KEEP_ON + STATUS + STOP
 
-RUN: dict = {"task": None, "keep": None, "bot": None}
+RUN: dict = {"task": None, "keep": None, "bot": None, "busy": ""}
+# قفل واحد لكل أوامر النفق (اختبار/تشغيل/حالة/ايقاف + التشغيل التلقائي بعد الريستارت + الإيقاف بعد 15 دقيقة).
+# ما ننتظر عليه أبداً: لو مقفول نرد «مشغول» فوراً — فما فيه أمرين يلمسون النفق بنفس الوقت (#8).
+TUNNEL_LOCK = asyncio.Lock()
+BUSY_TEXT = "⏳ فيه أمر نفق شغال الحين ({what}) — انتظره يخلص وبعدين جرّب."
 
 
 def _plain(text: str | None) -> str:
@@ -53,9 +58,27 @@ class _Cmd(BaseFilter):
 
 
 def _owner_id() -> int | None:
-    from zina.config import OWNER_IDS
+    return probe._owner_id()
 
-    return sorted(OWNER_IDS)[0] if OWNER_IDS else None
+
+async def _try_lock(what: str) -> bool:
+    """ياخذ القفل لو فاضي — بدون انتظار (acquire على قفل فاضي يرجع فوراً بدون ما يسلّم الدور لمهمة ثانية،
+    فالفحص والأخذ يصيرون مع بعض). False = فيه أمر نفق ثاني شغال."""
+    if TUNNEL_LOCK.locked():
+        return False
+    await TUNNEL_LOCK.acquire()
+    RUN["busy"] = what
+    return True
+
+
+def _unlock() -> None:
+    RUN["busy"] = ""
+    if TUNNEL_LOCK.locked():
+        TUNNEL_LOCK.release()
+
+
+async def _busy_reply(message: Message) -> None:
+    await message.reply(BUSY_TEXT.format(what=probe._esc(RUN.get("busy") or "اختبار")))
 
 
 async def _allowed(message: Message) -> bool:
@@ -111,17 +134,31 @@ def _phone_markup(urls: dict[str, str]) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
+def _num(value, high: int) -> str:
+    """رقم من المتصفح ← عدد صحيح بين 0 و high، وإلا «?» (ما ندخل أي نص من الجوال كما هو برسالة تلجرام)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "?"
+    if not math.isfinite(value) or value < 0 or value > high:
+        return "?"
+    return str(int(round(value)))
+
+
+def _text(value, limit: int = 40) -> str:
+    return probe._esc(str(value if isinstance(value, (str, int, float)) and not isinstance(value, bool) else "")[:limit])
+
+
 async def _on_phone(user: dict, results: dict, host: str) -> None:
     bot, owner = RUN.get("bot"), _owner_id()
-    if bot is None or owner is None:
+    if bot is None or owner is None or user.get("id") != owner:
         return
     ok = lambda v: "✅" if v else "❌"  # noqa: E731
     lines = [
-        f"📱 <b>نتيجة اختبار الجوال</b> ({probe._esc(host)})",
-        f"• انفتحت كـ Mini App داخل تلجرام: {ok(results.get('in_telegram'))} {probe._esc(str(results.get('platform', '')))}",
-        f"• التحقق من الهوية بالسيرفر (initData): {ok(results.get('auth') == 'ok')} {probe._esc(user.get('first_name', ''))}",
-        f"• WebSocket من جوالك: {ok(results.get('ws') == 'ok')} الرد {results.get('ws_median', '?')}ms (أسوأ {results.get('ws_max', '?')}ms)",
-        f"• التحميل لجوالك: {results.get('dl_kb_s', '?')} KB/ث",
+        f"📱 <b>نتيجة اختبار الجوال</b> ({_text(host, 120)})",
+        f"• انفتحت كـ Mini App داخل تلجرام: {ok(results.get('in_telegram') is True)} {_text(results.get('platform'), 24)}",
+        f"• التحقق من الهوية بالسيرفر (initData): {ok(results.get('auth') == 'ok')} {_text(user.get('first_name'), 64)}",
+        f"• WebSocket من جوالك: {ok(results.get('ws') == 'ok')} الرد {_num(results.get('ws_median'), 60000)}ms"
+        f" (أسوأ {_num(results.get('ws_max'), 60000)}ms)",
+        f"• التحميل لجوالك: {_num(results.get('dl_kb_s'), 10_000_000)} KB/ث",
     ]
     try:
         await bot.send_message(owner, "\n".join(lines))
@@ -131,8 +168,13 @@ async def _on_phone(user: dict, results: dict, host: str) -> None:
 
 async def _keep_then_stop(minutes: int) -> None:
     await asyncio.sleep(minutes * 60)
-    if not tunnel.load_state().get("persistent"):
-        await stop_all()
+    while not await _try_lock("الإيقاف التلقائي"):      # فيه أمر نفق شغال — نرجع نحاول بعد دقيقة
+        await asyncio.sleep(60)
+    try:
+        if not tunnel.load_state().get("persistent"):
+            await stop_all()
+    finally:
+        _unlock()
 
 
 def _schedule_keep() -> None:
@@ -244,9 +286,11 @@ async def _run_tests(message: Message, which: tuple[str, ...]) -> None:
         await stop_all()
 
 
-def _start_task(message: Message, which: tuple[str, ...]) -> bool:
+async def _start_task(message: Message, which: tuple[str, ...], label: str = "اختبار") -> bool:
     task = RUN.get("task")
     if task is not None and not task.done():
+        return False
+    if not await _try_lock(label):
         return False
     RUN["bot"] = message.bot
     probe.SERVER["on_phone"] = _on_phone
@@ -260,8 +304,14 @@ def _start_task(message: Message, which: tuple[str, ...]) -> bool:
                 await message.answer(f"❌ الاختبار وقف بخطأ: <code>{probe._esc(str(exc)[:500])}</code>")
             except TelegramAPIError:
                 pass
+        finally:
+            _unlock()                       # القفل يتفك لما الاختبار يخلص (أو يفشل أو ينلغى)
 
-    RUN["task"] = asyncio.create_task(wrapper(), name="gamehub-probe")
+    try:
+        RUN["task"] = asyncio.create_task(wrapper(), name="gamehub-probe")
+    except BaseException:
+        _unlock()
+        raise
     return True
 
 
@@ -282,8 +332,8 @@ async def host_check(message: Message):
 async def _launch(message: Message, which: tuple[str, ...], label: str) -> None:
     if not await _allowed(message):
         return
-    if not _start_task(message, which):
-        await message.reply("⏳ فيه اختبار شغال الحين — انتظره يخلص.")
+    if not await _start_task(message, which, label):
+        await _busy_reply(message)
         return
     await message.reply(f"🧪 بدأ {label}. ياخذ تقريباً 3–6 دقايق (فيه اتصال لازم يبقى مفتوح {probe.HOLD_SECONDS} ثانية). "
                         "بحدثك أول بأول.")
@@ -313,6 +363,11 @@ async def bring_up(prefer_ts: bool = True) -> dict:
     if prefer_ts and ts.state_dir.exists() and ts.tailscaled.exists():
         adopted = ts.adopt()
         try:
+            if not await ts.trusted():          # #3: أي برنامج ما انتحقق من بصمته ما يشتغل (ولا نكمل عليه لو حي)
+                if adopted:
+                    await ts.stop_daemon()
+                    adopted = False
+                await ts.ensure()
             await ts.start_daemon()
             st = await ts.status()
             if st.get("BackendState") == "Running":
@@ -326,6 +381,9 @@ async def bring_up(prefer_ts: bool = True) -> dict:
             out["tailscale_error"] = str(exc)[:300]
     cf = tunnel.CloudflareQuick()
     adopted = cf.adopt()
+    if adopted and not await tunnel.binary_trusted_async(cf.bin, tunnel.CLOUDFLARED_VERSION):
+        await cf.stop()                         # #3: نسخة قديمة/غير موثقة — نوقفها وننزل الموثقة
+        adopted = False
     entry = tunnel.load_state().get("cloudflare") or {}
     if adopted and entry.get("port") == port:
         out["cloudflare"] = {"url": cf.url, "adopted": True, "pid": cf.pid}
@@ -343,6 +401,16 @@ async def bring_up(prefer_ts: bool = True) -> dict:
 async def keep_on(message: Message):
     if not await _allowed(message):
         return
+    if not await _try_lock("تشغيل النفق"):
+        await _busy_reply(message)
+        return
+    try:
+        await _keep_on(message)
+    finally:
+        _unlock()
+
+
+async def _keep_on(message: Message) -> None:
     RUN["bot"] = message.bot
     probe.SERVER["on_phone"] = _on_phone
     wait = await message.reply("🚇 تشغيل النفق بوضع الاستمرار...")
@@ -365,6 +433,16 @@ async def keep_on(message: Message):
 async def status_cmd(message: Message):
     if not await _allowed(message):
         return
+    if not await _try_lock("حالة النفق"):
+        await _busy_reply(message)
+        return
+    try:
+        await _status(message)
+    finally:
+        _unlock()
+
+
+async def _status(message: Message) -> None:
     RUN["bot"] = message.bot
     probe.SERVER["on_phone"] = _on_phone
     wait = await message.reply("🔎 فحص حالة النفق...")
@@ -407,15 +485,22 @@ async def status_cmd(message: Message):
 async def stop_cmd(message: Message):
     if not await _allowed(message):
         return
-    task = RUN.get("keep")
-    if task is not None and not task.done():
-        task.cancel()
-    await stop_all()
+    if not await _try_lock("ايقاف النفق"):
+        await _busy_reply(message)
+        return
+    try:
+        task = RUN.get("keep")
+        if task is not None and not task.done():
+            task.cancel()
+        await stop_all()
+    finally:
+        _unlock()
     await message.reply("⏹ وقفت النفق وسيرفر الاختبار. (حالة Tailscale محفوظة — الرابط يبقى نفسه المرة الجاية)")
 
 
 # ═══════════════════════════ بعد ريستارت البوت ═══════════════════════════
 async def _after_start(bot: Bot) -> None:
+    tunnel.Tailscale().drop_temp_key()          # #2: ملف مفتاح بقى من تسجيل دخول انقطع بريستارت/انهيار
     state = tunnel.load_state()
     if not state:
         return
@@ -447,6 +532,16 @@ async def _after_start(bot: Bot) -> None:
             pass
 
 
+@router.shutdown()
+async def _on_shutdown(**_kwargs) -> None:
+    """aiogram يرسل shutdown كل ما وقف الـ polling (حتى لو بيعيد المحاولة) — فهنا ما نوقف شي،
+    بس نخلي رسائل نتيجة الجوال اللي بالطريق تكمل (#9). النفق والسيرفر يبقون لوضع الاستمرار."""
+    try:
+        await probe.drain_tasks(5)
+    except Exception:  # noqa: BLE001
+        log.exception("ZEENA PLAY: تصريف المهام")
+
+
 @router.startup()
 async def _on_startup(bot: Bot, **_kwargs) -> None:
     if RUN.get("started"):
@@ -454,9 +549,13 @@ async def _on_startup(bot: Bot, **_kwargs) -> None:
     RUN["started"] = True
 
     async def runner():
+        if not await _try_lock("تشغيل النفق بعد الريستارت"):
+            return
         try:
             await _after_start(bot)
         except Exception:  # noqa: BLE001
             log.exception("ZEENA PLAY بعد التشغيل")
+        finally:
+            _unlock()
 
     RUN["startup_task"] = asyncio.create_task(runner(), name="gamehub-startup")
