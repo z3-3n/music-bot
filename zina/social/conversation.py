@@ -200,6 +200,10 @@ async def act(message, action: str) -> None:
     from zina.social import service, talk
 
     chat_id, user_id = message.chat.id, message.from_user.id
+    from zina.social.events import core as events
+
+    if events.quiet(chat_id):
+        return                                      # R78: وقت الفعالية نايا ساكتة (حتى «تكلمني؟»)
     if action == "ask":
         mark_asked(chat_id, user_id, message)
         await service.send(chat_id, ask_text(), reply_to=message.message_id)

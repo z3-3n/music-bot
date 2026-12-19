@@ -116,6 +116,11 @@ def should_reply(chat_id: int, user_id: int, level: str, now: float | None = Non
     key = (chat_id, user_id)
     if key in _BUSY:
         return False
+    if voice != "call":
+        from zina.social.events import core as events
+
+        if events.quiet(chat_id):
+            return False                            # R78: فيه فعالية شغالة ← نايا ما تحكي لين تخلص
     if voice == "call":
         # سوالف المكالمة: نادوها بنفسهم، فلها حد مستقل أكبر (ما ياخذ من حد ردود الكتابة بالقروب)
         if now - _LAST_USER.get(key, float("-inf")) < CALL_USER_GAP_SECONDS:
