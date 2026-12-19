@@ -24,12 +24,25 @@ GROUP_KINDS = {"group", "supergroup", "channel"}
 PRESENT = ("member", "administrator", "creator", "restricted")
 
 
+_LAST_WRITE: dict = {}      # loop ← آخر كتابة (R76: الكتابات بالترتيب)
+
+
+async def _after(previous: asyncio.Task | None, coro) -> None:
+    if previous is not None and not previous.done():
+        await asyncio.gather(previous, return_exceptions=True)
+    await coro
+
+
 def _spawn(coro) -> None:
+    """بالخلفية بس بالترتيب: «حظر ثم فك حظر» كانوا يتسابقون (كل واحد باتصال) فيبقى العضو محظور."""
     try:
-        task = asyncio.get_running_loop().create_task(coro)
+        loop = asyncio.get_running_loop()
     except RuntimeError:
         coro.close()
         return
+    task = loop.create_task(_after(_LAST_WRITE.get(loop), coro))
+    _LAST_WRITE.clear()
+    _LAST_WRITE[loop] = task
     _BACKGROUND.add(task)
     task.add_done_callback(_BACKGROUND.discard)
 
