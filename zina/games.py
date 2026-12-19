@@ -21,6 +21,7 @@ from aiogram.types import (
 from zina.bank import apply_points_in_transaction
 from zina.config import DB_PATH
 from zina.db import execute, one
+from zina.emoji_songs import game_pack as emoji_songs_pack
 from zina.general_questions import as_button_options, as_game_pack
 from zina.group_controls import is_feature_enabled
 
@@ -109,6 +110,8 @@ GAME_PACK = {
         ("كوّن كلمة من الحروف: س ي ا ر ة", "سيارة"),
         ("كوّن كلمة من الحروف: ح ا س و ب", "حاسوب"),
     ],
+    # R72: «خمن الأغنية بالإيموجي» (zina/emoji_songs.py)
+    "أغاني": emoji_songs_pack(),
     "كتابة": [
         ("اكتب العدد 15 بالحروف.", "خمسة عشر"),
         ("اكتب العدد 20 بالحروف.", "عشرون"),
@@ -145,6 +148,9 @@ async def _recent_questions(chat_id: int, game_name: str) -> list[str]:
     except aiosqlite.Error:
         logger.debug("Could not read recent game questions", exc_info=True)
         return []
+EMOJI_SONG_COMMANDS = ("خمن الاغنية", "خمن الأغنية", "خمن الاغنيه", "خمن الأغنيه", "اغاني ايموجي", "أغاني ايموجي",
+                       "اغاني إيموجي", "اغنية ايموجي", "اغنيه ايموجي", "أغنية ايموجي", "اغاني", "أغنية بالايموجي",
+                       "اغنية بالايموجي")
 WRONG_GENERAL_GAME_TEXT = "خطأ ياتنح روح قوي معلوماتك اكثر وارجع تعال عندي اسأل😏😜"
 
 GAME_ALIASES = {
@@ -155,6 +161,7 @@ GAME_ALIASES = {
     "معاني": "إنجليزي",
     "اسألني": "عامة",
     "بات": "الأسرع",
+    **{name: "أغاني" for name in EMOJI_SONG_COMMANDS},
 }
 
 
@@ -366,7 +373,8 @@ async def games_list_command(m: Message):
 
 
 @router.message(F.text.regexp(
-    r"^\.(لغز|حزورة|رياضيات|عواصم|أعلام|إنجليزي|ايموجي|إيموجي|دين|عامة|أسئلة|سؤال|خمن|معاني|كلمات|حروف|المختلف|العكس|أمثلة|الأسرع|ترتيب|تفكيك|كتابة|اسألني|بات)$"
+    r"^\.(لغز|حزورة|رياضيات|عواصم|أعلام|إنجليزي|ايموجي|إيموجي|دين|عامة|أسئلة|سؤال|خمن|معاني|كلمات|حروف|المختلف|العكس|أمثلة|الأسرع|ترتيب|تفكيك|كتابة|اسألني|بات"
+    r"|أغاني|" + "|".join(sorted((re.escape(c) for c in EMOJI_SONG_COMMANDS), key=len, reverse=True)) + r")$"
 ))
 async def game_start_command(m: Message):
     name = m.text.strip()[1:]

@@ -80,14 +80,14 @@ class Round65Tests(DispatcherHarness):
             text = self.replies()[-1]
             self.assertIn("tg://user?id=401", text, command)
 
-    async def test_tag_all_three_messages_max(self):
+    async def test_tag_all_two_messages_max(self):
+        # المرحلة 1 (منع الإزعاج): رسالتين بالكثير وبدون رسالة/فقرة تنبيه طويلة
         for index in range(40):
             await self.say(User(id=5000 + index, is_bot=False, first_name=f"m{index}"), "هلا")
         self.calls.clear()
         await self.say(CREATOR, "تاك للكل")
         replies = [t for t in self.replies() if t.startswith("📢")]
-        self.assertEqual(len(replies), 3)
-        self.assertIn("(1/3)", replies[0])
-        self.assertIn("تنبيه: يشمل النداء", replies[-1])
-        self.assertFalse(any(t.startswith("تنبيه") for t in self.replies()))   # ما فيه رسالة تنبيه لحالها
+        self.assertEqual(len(replies), 2)
+        self.assertIn("(1/2)", replies[0])
+        self.assertFalse(any("تنبيه" in t for t in self.replies()))
         self.assertEqual(sum(t.count("tg://user?id=") for t in replies), 42)   # 40 + Badr + المالك

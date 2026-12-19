@@ -13,6 +13,8 @@ pyrogrammod>=2.4.1
 TgCrypto-pyrofork>=1.2.8
 py-tgcalls>=3.0.1
 yt-dlp>=2026.11.23
+# yt-dlp-ejs: سكربت حل تحدي يوتيوب (مع deno) — بدونه يوتيوب يرفض أغلب التحميلات (حجمه 48KB)
+yt-dlp-ejs>=0.9.0
 aiohttp>=3.9.3
 
 # deno يحسّن تحميل يوتيوب (يحتاج ~130MB مساحة)

@@ -5,6 +5,7 @@
 - اسمها بأي مكان بالرسالة («هلا نايا»، «وش رايك يا نايا؟») — إلا لو الرسالة أمر لزينا (مثل «شغل ...»)، أو
 - فيها منشن لحسابها، أو
 - رد على رسالة من رسائلها — بشرط ما يكون أمر (عشان أوامر الرد مثل «ايدي» و«كتم» تبقى لزينا).
+- R70: وبعد ما ترد عليه، سالفته معها شغالة (conversation.py) — decide() يفهم رسايله اللي بعدها.
 """
 from __future__ import annotations
 
@@ -86,3 +87,48 @@ async def is_addressed(message) -> bool:
     if _looks_like_command(text):
         return False
     return not await _is_group_alias(chat.id, text)
+
+
+
+def _basic_ok(message) -> bool:
+    chat = getattr(message, "chat", None)
+    user = getattr(message, "from_user", None)
+    text = (getattr(message, "text", None) or "").strip()
+    return bool(chat is not None and chat.type in {"group", "supergroup"} and user is not None and not user.is_bot
+                and text and settings.is_enabled_cached(chat.id) and service.READY and user.id != service.ME_ID)
+
+
+async def direct_action(message) -> str | None:
+    """R70 (راوتر نايا): كلام لها مباشرة (اسمها/رد عليها/منشن).
+    "reply" ترد · "yes"/"no" لو هو جواب على «تكلمني؟» · None مو لها."""
+    from zina.social import conversation
+
+    if not await is_addressed(message):
+        return None
+    chat_id, user_id = message.chat.id, message.from_user.id
+    if conversation.pending(chat_id, user_id) is not None:
+        return conversation.answer_kind(message.text or "") or "reply"
+    return "reply"
+
+
+async def continuation_action(message) -> str | None:
+    """R70 (بعد معالجات زينا): رسالة بدون اسمها ولا رد عليها، من عضو سالفته معها شغالة.
+    "reply" · "ask" («تكلمني؟/من قصدك؟») · "yes"/"no" جوابه على سؤالها · None مو لها."""
+    from zina.social import context, conversation
+
+    if not _basic_ok(message):
+        return None
+    chat_id, user_id = message.chat.id, message.from_user.id
+    if conversation.pending(chat_id, user_id) is None and not conversation.active(chat_id, user_id):
+        return None
+    text = message.text.strip()
+    if await is_addressed(message) or _looks_like_command(text) or await _is_group_alias(chat_id, text):
+        return None                                              # لها مباشرة (راوترها) أو أمر لزينا
+    if conversation.pending(chat_id, user_id) is not None:
+        kind = conversation.answer_kind(text)
+        if kind:
+            return kind
+        conversation.end(chat_id, user_id)                       # كلام ثاني ← السالفة خلصت
+        return None
+    return conversation.classify(message, context.recent(chat_id, context.MAX_MESSAGES),
+                                 naya_id=service.ME_ID, naya_username=service.USERNAME)

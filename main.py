@@ -77,6 +77,7 @@ from zina.call_all import router as call_all_router
 from zina.online_games import router as online_games_router
 from zina.whispers import router as whispers_router
 from zina.social import SocialObserverMiddleware, start_social, stop_social
+from zina.social.conversation import ConversationMiddleware as NayaConversationMiddleware, ZeenaReactionTracker
 from zina.social import router as social_router
 from zina.owner_notify import router as owner_notify_router
 from zina import runtime_state, updater
@@ -170,7 +171,7 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(CommandTextMiddleware())
     # Apply command and content locks before handler filters, including to media.
     dp.message.outer_middleware(CommandLockMiddleware())
-    # «منع + الكلمة»: banned words are deleted (also when edited in) unless exempt.
+    # «منع كلمة + الكلمة»: banned words are deleted (also when edited in) unless exempt.
     dp.message.outer_middleware(BannedWordsMiddleware())
     dp.edited_message.outer_middleware(BannedWordsMiddleware())
     # التنظيف التلقائي/الذكي: يجدول الحذف فقط ولا يوقف بقية المعالجات.
@@ -179,6 +180,8 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(DeveloperBlocksMiddleware())
     dp.callback_query.outer_middleware(DeveloperBlocksMiddleware())
     dp.my_chat_member.outer_middleware(DeveloperBlocksMiddleware())
+    # R70: سالفة نايا — آخر ميدلوير؛ يكمل معها بس لو زينا سكتت عن الرسالة (ما يوقف شي)
+    dp.message.outer_middleware(NayaConversationMiddleware())
     dp.my_chat_member.outer_middleware(AdminOnlyMiddleware())       # رفعوها/نزلوها ← تحدّث الحالة وتنبّه
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
@@ -188,7 +191,7 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(broadcast_router)
     # 🌐 «حظر عام / كتم عام» (للمطور الثانوي ومالك البوت) — قبل «حظر» العادي عشان ما يفهم «عام» كيوزر
     dp.include_router(global_bans_router)
-    dp.include_router(developer_blocks_router)       # قبل «منع <كلمة>» (banned_words)
+    dp.include_router(developer_blocks_router)       # قبل «منع كلمة <الكلمة>» (banned_words)
     dp.include_router(chat_watch_router)             # «مراقبة قروب» لمطور البوت
     dp.include_router(like_gifts_router)
     dp.include_router(updater_router)
@@ -287,6 +290,7 @@ async def main():
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(OutgoingPhotoBlurMiddleware())
     bot.session.middleware(ButtonColorMiddleware())   # كل الأزرار ملوّنة (اللوحات الملوّنة تبقى مثل ما هي)
+    bot.session.middleware(ZeenaReactionTracker())    # R70: نايا تعرف إذا زينا ردت على الرسالة
     await restore_contest_timers(bot)
     dp = build_dispatcher()
     updater.DISPATCHER = dp
@@ -308,6 +312,9 @@ async def main():
     autosave_task = asyncio.create_task(runtime_state.autosave_worker(), name="runtime-state")
     asyncio.create_task(resume_jobs(bot), name="broadcast-resume")
     asyncio.create_task(updater.after_restart(bot), name="update-notice")
+    from zina import web_server
+
+    await web_server.start()                       # R76: صفحة زينا على منفذ الاستضافة (لو فشل تكمل عادي)
     logger.info("ZEENA is starting")
     from zina import ai_pool
 
@@ -331,6 +338,10 @@ async def main():
             await stop_social()
         except Exception:  # noqa: BLE001
             logger.exception("social shutdown failed")
+        try:
+            await web_server.stop()
+        except Exception:  # noqa: BLE001
+            logger.exception("web shutdown failed")
         await bot.session.close()
 
 

@@ -1,9 +1,13 @@
-"""«منع + الكلمة»: delete any group message containing a banned word.
+"""«منع كلمة + الكلمة»: delete any group message containing a banned word.
+
+المرحلة 1 (منع الإزعاج): الأمر صار «منع كلمة …» عشان أي كلام يبدأ بـ «منع» ما
+يتحول لكلمة ممنوعة بالغلط، والمطابقة صارت على الكلمة كاملة (كان «كس» يحذف «كسر»).
 
 Everybody's message is deleted except members granted «استثناء» (and the
 people who can grant it: group owner, «اساسي», bot developers). Edited
 messages are checked too, so a word cannot be sneaked in by editing.
 """
+import functools
 import html
 import logging
 import re
@@ -28,8 +32,13 @@ MAX_WORD_LEN = 60
 _RESERVED = ("الروابط", "التكرار")
 # «منع زينا …» و«منع من البوت» أوامر المطور (developer_blocks) — مو كلمات ممنوعة
 _NOT_WORD = r"(?!زينا(?:\s|$)|من\s+(?:البوت|زينا)(?:\s|$))"
-ADD_RE = re.compile(r"^\.?منع\s+" + _NOT_WORD + r"(.+)$", re.DOTALL)
-REMOVE_RE = re.compile(r"^\.?(?:الغاء|إلغاء|حذف|فك)\s+منع\s+" + _NOT_WORD + r"(.+)$", re.DOTALL)
+ADD_RE = re.compile(r"^\.?منع\s+كلم[ةه]\s+(.+)$", re.DOTALL)
+# الإلغاء يقبل «الغاء منع كلمة X» والصيغة القديمة «الغاء منع X» (عشان تنشال الكلمات القديمة)
+REMOVE_RE = re.compile(
+    r"^\.?(?:الغاء|إلغاء|حذف|فك)\s+منع\s+" + _NOT_WORD + r"(?:كلم[ةه]\s+(?=\S))?(.+)$", re.DOTALL,
+)
+# بادئات عربية شائعة قبل الكلمة الممنوعة (يا زفت، والزفت، بالزفت)
+_PREFIXES = r"(?:يا\s*|وال|بال|فال|كال|لل|ال|و|ب|ف|ل)?"
 LIST_WORDS = {"الكلمات الممنوعة", "قائمة المنع", "الممنوعات"}
 CLEAR_WORDS = {"مسح الكلمات الممنوعة", "مسح قائمة المنع"}
 _DIACRITICS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
@@ -45,12 +54,19 @@ def normalize(text: str) -> str:
     return " ".join(value.split())
 
 
+@functools.lru_cache(maxsize=4096)
+def _word_regex(word: str) -> re.Pattern:
+    key = normalize(word)
+    return re.compile(rf"(?<!\w){_PREFIXES}{re.escape(key)}(?!\w)")
+
+
 def find_banned(text: str, words) -> str | None:
+    """الكلمة كاملة بس: «كس» ما تمسك «كسر»، و«زفت» تمسك «يا زفت/الزفت»."""
     body = normalize(text)
     if not body:
         return None
     for word in sorted(words, key=len, reverse=True):
-        if word and normalize(word) in body:
+        if word and normalize(word) and _word_regex(word).search(body):
             return word
     return None
 
@@ -154,11 +170,11 @@ async def ban_word(message: Message):
     word = ADD_RE.match(message.text.strip()).group(1).strip()
     key = normalize(word)
     if not key or len(key) > MAX_WORD_LEN or "\n" in word:
-        await message.reply(f"اكتب: منع + الكلمة (سطر واحد وبحد {MAX_WORD_LEN} حرف).")
+        await message.reply(f"اكتب: منع كلمة + الكلمة (سطر واحد وبحد {MAX_WORD_LEN} حرف).")
         return
     count = await one("SELECT COUNT(*) FROM banned_words WHERE chat_id=?", (message.chat.id,))
     if count and count[0] >= MAX_WORDS:
-        await message.reply(f"وصلت الحد ({MAX_WORDS} كلمة). احذف بعضها بـ «الغاء منع الكلمة».")
+        await message.reply(f"وصلت الحد ({MAX_WORDS} كلمة). احذف بعضها بـ «الغاء منع كلمة + الكلمة».")
         return
     await execute(
         "INSERT OR IGNORE INTO banned_words(chat_id,word,added_by) VALUES(?,?,?)",
@@ -173,7 +189,7 @@ async def ban_word(message: Message):
     await message.answer(
         "🚫 تم منع الكلمة. أي رسالة فيها تنحذف، إلا المستثنين.\n"
         "للاستثناء: رد على العضو واكتب «رفع استثناء» (للمالك والأساسي).\n"
-        "للإلغاء: «الغاء منع الكلمة» · القائمة: «الكلمات الممنوعة»"
+        "للإلغاء: «الغاء منع كلمة + الكلمة» · القائمة: «الكلمات الممنوعة»"
     )
 
 

@@ -63,8 +63,9 @@ class SocialCommand(BaseFilter):
 
 
 class AddressedToNaya(BaseFilter):
-    async def __call__(self, message: Message) -> bool:
-        return await addressing.is_addressed(message)
+    async def __call__(self, message: Message):
+        action = await addressing.direct_action(message)
+        return {"naya_action": action} if action else False
 
 
 async def _allowed(message: Message) -> bool:
@@ -369,12 +370,18 @@ async def say_command(message: Message):
 
 
 @router.message(AddressedToNaya())
-async def addressed(message: Message):
+async def addressed(message: Message, naya_action: str = "reply"):
     """الكلام الموجّه لنايا: ترد بالذكاء بالخلفية (وزينا ما يرد عليه).
 
     المرحلة 6: «نايا تعالي المكالمة / اطلعي من المكالمة» ← أوامر المكالمة،
     و«نايا قولي بصوتك ...» ← ترد ببصمة بدل الكتابة.
+    R70: سالفة شغالة ومش واضح يكلمها ← «تكلمني؟/من قصدك؟»، و«ايوه» تكمل، و«لا» ← «اهااا طيب/طيب».
     """
+    if naya_action != "reply":
+        from zina.social import conversation
+
+        await conversation.act(message, naya_action)
+        return
     if voice.enabled():
         try:
             if await voice_call.handle_command(message):

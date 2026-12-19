@@ -57,6 +57,22 @@ TEXT_CONTROLS = {
     "تشغيل المراقب": ("owner_mention_monitor", True),
     "إيقاف المراقب": ("owner_mention_monitor", False),
     "ايقاف المراقب": ("owner_mention_monitor", False),
+    # R75: ألعاب/فعاليات نايا بالقروب (اكتشف الأغنية، أكمل المثل، صح ولا خطأ …)
+    "تفعيل العاب نايا": ("naya_games", True),
+    "تفعيل ألعاب نايا": ("naya_games", True),
+    "تشغيل العاب نايا": ("naya_games", True),
+    "تشغيل ألعاب نايا": ("naya_games", True),
+    "تفعيل فعاليات نايا": ("naya_games", True),
+    "تشغيل فعاليات نايا": ("naya_games", True),
+    "تعطيل العاب نايا": ("naya_games", False),
+    "تعطيل ألعاب نايا": ("naya_games", False),
+    "ايقاف العاب نايا": ("naya_games", False),
+    "إيقاف ألعاب نايا": ("naya_games", False),
+    "إيقاف العاب نايا": ("naya_games", False),
+    "ايقاف ألعاب نايا": ("naya_games", False),
+    "تعطيل فعاليات نايا": ("naya_games", False),
+    "ايقاف فعاليات نايا": ("naya_games", False),
+    "إيقاف فعاليات نايا": ("naya_games", False),
 }
 FEATURE_LABELS = {
     "anti_links": "منع الروابط",
@@ -73,6 +89,7 @@ FEATURE_LABELS = {
     "music_enabled": "الموسيقى (التشغيل بالمكالمات)",
     "owner_mention_monitor": "مراقب مناداة المالك",
     "call_swear_monitor": "مراقبة السب بالمكالمات",
+    "naya_games": "ألعاب نايا",
 }
 CONTENT_CONTROL_COMMANDS = {
     f"{action} {label}": (content_type, enabled)
@@ -83,7 +100,7 @@ FEATURE_DEFAULTS = {
     "protection_master": True,
     "id_enabled": True,
     "responses_enabled": True,
-    "group_replies": True,       # الردود الثابتة شغالة من البداية (قرار المالك 2026-12-01)
+    "group_replies": False,      # المرحلة 1: الردود العامة مقفلة (منع الإزعاج — قرار المالك)
     "whispers": True,
     "role_promotion": True,
     "kick_commands": True,
@@ -94,6 +111,7 @@ FEATURE_DEFAULTS = {
     "anti_links": False,
     "owner_mention_monitor": True,
     "call_swear_monitor": False,
+    "naya_games": True,
 }
 
 
@@ -171,6 +189,20 @@ async def set_feature_enabled(chat_id: int, feature: str, enabled: bool, user_id
     )
 
 
+async def _stop_naya_event(chat_id: int) -> str:
+    """R75: «تعطيل العاب نايا» وفيه لعبة شغالة ← تنتهي."""
+    try:
+        from zina.social.events import core as events
+
+        ev = events.running(chat_id)
+        if ev is not None and events.cancel(chat_id):
+            await events.edit(ev, "🛑 انلغت الفعالية (ألعاب نايا انعطلت).")
+            return "\n🛑 وانتهت الفعالية اللي كانت شغالة."
+    except Exception:
+        logger.exception("naya games stop failed")
+    return ""
+
+
 async def _authorized(message: Message) -> bool:
     if message.chat.type == "private" or not message.from_user:
         await message.reply("إعدادات الميزات متاحة داخل المجموعة فقط.")
@@ -200,6 +232,8 @@ async def group_control_command(message: Message):
             extra = f"\n{note}" if note else ""      # تحذير قصير بس لو فيه شي يمنعها تشتغل
         except Exception:
             logger.exception("voice guard toggle hook failed")
+    if feature == "naya_games" and not enabled:
+        extra += await _stop_naya_event(message.chat.id)
     # الأمر ينفّذ ويأكد بس: «✅ تم تفعيل سب المكالمات» — بدون شرح وبدون أزرار (طلب المالك)
     await message.reply(f"{'✅' if enabled else '⛔'} تم {html.escape(command)}{extra}")
 

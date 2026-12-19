@@ -105,7 +105,8 @@ class ChatBlockTests(Base):
         from zina.banned_words import ADD_RE
         self.assertIsNone(ADD_RE.match("منع زينا"))
         self.assertIsNone(ADD_RE.match("منع من البوت"))
-        self.assertEqual(ADD_RE.match("منع زينب").group(1), "زينب")
+        self.assertEqual(ADD_RE.match("منع كلمة زينب").group(1), "زينب")   # R67: «منع كلمة …»
+        self.assertIsNone(ADD_RE.match("منع زينب"))
 
 
 class IgnoredUserTests(Base):

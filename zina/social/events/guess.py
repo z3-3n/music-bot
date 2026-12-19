@@ -16,7 +16,7 @@ from pathlib import Path
 from zina.social.events import core
 
 KIND = "guess"
-TITLE = "خمن المشهور 🎭"
+TITLE = "اكتشف الشخصية المشهورة 🎭"
 HINT_SECONDS = 40
 PATH = Path(__file__).resolve().parents[1] / "data" / "celebrities.json"
 _USED: dict[int, deque] = {}
@@ -68,7 +68,7 @@ def _hint_text(person: dict, index: int) -> str:
 async def start(chat_id: int, started_by: int = 0, person: dict | None = None) -> core.Event | None:
     person = person or pick(chat_id)
     ev = core.Event(KIND, chat_id, started_by, data={"person": person, "hint": 0, "winner": None})
-    text = (f"🎭 <b>خمن المشهور</b>\nاكتبوا اسمه بالشات — كل ما بدري جاوبت أخذت نقاط أكثر (4 ← 1)\n\n"
+    text = (f"🎭 <b>اكتشف الشخصية المشهورة</b>\nاكتبوا اسمه بالشات — كل ما بدري جاوبت أخذت نقاط أكثر (4 ← 1)\n\n"
             f"{_hint_text(person, 0)}")
     ev.card_id = await core.send(chat_id, text)
     if not ev.card_id:

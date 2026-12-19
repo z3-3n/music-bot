@@ -26,6 +26,12 @@ class MySpecialReplyTests(DispatcherHarness):
     def got_reply(self, text):
         return any(text in t for t in self.replies())
 
+    def got_card(self, owner):
+        """R68: «اضف ردي» يتجاهل الرسالة المردود عليها ← الرد بطاقة صاحبه (رابط باسمه)."""
+        texts = [getattr(c, "text", None) or getattr(c, "caption", None) or "" for c in self.calls
+                 if isinstance(c, (M.SendMessage, M.SendPhoto))]
+        return any(f"tg://user?id={owner.id}" in t and "يوزر" in t for t in texts)
+
     async def test_special_keyword_works_inside_a_sentence(self):
         owner = self.member()
         await self.reply_say(owner, "اضف ردي مميز", "هلا هلا بعبود 🌹")
@@ -40,11 +46,11 @@ class MySpecialReplyTests(DispatcherHarness):
             self.calls.clear()
             with patch("zina.member_replies._notify_reply_owner"):
                 await self.say(other, text)
-            self.assertTrue(self.got_reply("هلا هلا بعبود"), (text, self.replies()))
+            self.assertTrue(self.got_card(owner), (text, self.calls))
         for text in ("عبودي وينك", "كيفكم"):
             self.calls.clear()
             await self.say(other, text)
-            self.assertFalse(self.got_reply("هلا هلا بعبود"), text)
+            self.assertFalse(self.got_card(owner), text)
 
     async def test_normal_reply_still_needs_the_exact_message(self):
         owner = self.member()
@@ -54,11 +60,11 @@ class MySpecialReplyTests(DispatcherHarness):
         other = self.member()
         self.calls.clear()
         await self.say(other, "وينك يا سمسم")
-        self.assertFalse(self.got_reply("رد عادي"))
+        self.assertFalse(self.got_card(owner))
         self.calls.clear()
         with patch("zina.member_replies._notify_reply_owner"):
             await self.say(other, "سمسم")
-        self.assertTrue(self.got_reply("رد عادي"), self.replies())
+        self.assertTrue(self.got_card(owner), self.calls)
 
     async def test_listed_in_zeena_features(self):
         self.assertIn("f_myspecial", await cm.current_features())

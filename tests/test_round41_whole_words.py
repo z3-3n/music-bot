@@ -11,9 +11,9 @@ class ReactionWordTests(unittest.TestCase):
         return _select_word_reaction(text, rows)
 
     def test_wo_only_as_its_own_word(self):
-        for text in ("وو", "وووووو", "وو ياشيخ", "وو، ياشيخ", "ياشيخ وو", "وو.", "ههههههه", "متتتت"):
+        for text in ("وو", "وو ياشيخ", "وو، ياشيخ", "ياشيخ وو", "وو.", "ههههههه", "متتتت"):
             self.assertEqual(self.pick(text), "🤣", text)
-        for text in ("ووووووياشيخ", "طووول", "ووين رحت", "شوووو", "هههههيه", "كيفك"):
+        for text in ("ووووووياشيخ", "طووول", "ووين رحت", "شوووو", "هههههيه", "كيفك", "وووووو", "و", "ووو"):   # R73
             self.assertIsNone(self.pick(text), text)
 
     def test_other_words_and_phrases(self):
@@ -51,9 +51,9 @@ class SpecialReplyWordTests(unittest.IsolatedAsyncioTestCase):
     def test_trigger_needs_the_whole_word(self):
         from zina.handlers import _special_trigger_match as match
 
-        for text in ("وو", "ووووو", "وو ياشيخ", "وو، ياشيخ", "هلا وو"):
+        for text in ("وو", "وو ياشيخ", "وو، ياشيخ", "هلا وو"):
             self.assertTrue(match("وو", text), text)
-        for text in ("ووووووياشيخ", "طووول", "ووين"):
+        for text in ("ووووووياشيخ", "طووول", "ووين", "ووووو", "و"):   # R73: وو بالضبط
             self.assertFalse(match("وو", text), text)
         self.assertTrue(match("صباح الخير", "صباح الخير يا جماعة"))
         self.assertFalse(match("صباح الخير", "صباح الخيرات"))

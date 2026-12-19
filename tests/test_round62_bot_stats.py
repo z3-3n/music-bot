@@ -91,6 +91,16 @@ class BotStatsTests(DispatcherHarness):
         self.assertTrue(any("فريق تطوير" in text for text in replies), replies)
         self.assertFalse(any("📊" in text for text in replies), replies)
 
+    async def test_block_unblock_writes_stay_in_order(self):
+        """R76: كانت الكتابتين تتسابق (اختبار فك الحظر كان يطيح أحياناً بـ CI)."""
+        for uid in range(100, 140):
+            bot_stats.private_blocked(uid)
+            bot_stats.private_blocked(uid, False)
+        bot_stats.private_blocked(200, False)
+        bot_stats.private_blocked(200)
+        await _settle()
+        self.assertEqual(await bot_stats._count("SELECT COUNT(*) FROM bot_private_blocks"), 1)
+
     async def test_aliases(self):
         for command in ("احصائيات البوت", "إحصائيات زينا"):
             self.calls.clear()
