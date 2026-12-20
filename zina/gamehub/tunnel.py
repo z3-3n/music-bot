@@ -103,6 +103,33 @@ def tail(path: Path, lines: int = 8) -> str:
     return redact("\n".join(text.strip().splitlines()[-lines:])[-900:])
 
 
+LOG_SCAN_BYTES = 2 * 1024 * 1024
+
+
+def log_text(path: Path, max_bytes: int = LOG_SCAN_BYTES) -> str:
+    """نص السجل كامل للبحث الداخلي فقط (رابط، حالة، خطأ) — مو للعرض.
+
+    tail() تقص لآخر 900 حرف عشان رسائل تيليجرام، وهذا كان يضيّع رابط trycloudflare
+    لأن cloudflared يطبعه بدري وبعده أسطر طويلة. هنا نقرأ الملف كله (بحد أقصى
+    max_bytes: أوله وآخره لو كبر)، ونمرره على redact() احتياطاً.
+    """
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(0)
+            if size <= max_bytes:
+                raw = fh.read()
+            else:
+                half = max_bytes // 2
+                head = fh.read(half)
+                fh.seek(size - half)
+                raw = head + b"\n" + fh.read()
+    except OSError:
+        return ""
+    return redact(raw.decode("utf-8", errors="replace"))
+
+
 def child_env(**extra: str) -> dict[str, str]:
     """بيئة نظيفة للعمليات الفرعية: بدون BOT_TOKEN ولا TS_AUTHKEY ولا مفاتيح الذكاء ولا أي سر من ‎.env‎."""
     env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TZ", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR")
@@ -346,7 +373,7 @@ class CloudflareQuick:
         return version
 
     def protocol(self) -> str:
-        found = re.findall(r"protocol=(\w+)", tail(self.log, 200))
+        found = re.findall(r"protocol=(\w+)", log_text(self.log))
         return found[-1] if found else ""
 
     def connections(self) -> int:
@@ -378,7 +405,7 @@ class CloudflareQuick:
             if not pid_alive(self.pid, self.needle):
                 raise TunnelError("cloudflared وقف:\n" + tail(self.log))
             if not url:
-                match = QUICK_URL_RE.search(tail(self.log, 400))
+                match = QUICK_URL_RE.search(log_text(self.log))   # الملف كامل: الرابط يطلع بدري
                 url = match.group(0) if match else ""
             if url and self.connections():
                 self.url = url
@@ -529,12 +556,12 @@ class Tailscale:
                 st = await self.status()
                 if st.get("BackendState") == "Running":
                     return st
-                urls = [u for u in (st.get("AuthURL") or "", *TS_LOGIN_RE.findall(tail(self.up_log, 50))) if u]
+                urls = [u for u in (st.get("AuthURL") or "", *TS_LOGIN_RE.findall(log_text(self.up_log))) if u]
                 for url in urls:
                     if url not in sent:
                         sent.add(url)
                         await on_url(url)
-                if not pid_alive(up_pid, "tailscale") and "error" in tail(self.up_log).lower():
+                if not pid_alive(up_pid, "tailscale") and "error" in log_text(self.up_log).lower():
                     raise TunnelError("تسجيل الدخول فشل:\n" + tail(self.up_log))
         finally:
             await kill_pid(up_pid, "tailscale", grace=2)
@@ -551,7 +578,7 @@ class Tailscale:
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 await asyncio.sleep(1)
-                text = tail(self.funnel_log, 60)
+                text = log_text(self.funnel_log)
                 for url in TS_LOGIN_RE.findall(text):
                     if url not in sent:
                         sent.add(url)
@@ -562,7 +589,7 @@ class Tailscale:
             else:
                 await kill_pid(pid, "tailscale", grace=2)
                 raise TunnelError("تفعيل Funnel ما خلص خلال 10 دقايق:\n" + tail(self.funnel_log))
-            text = tail(self.funnel_log, 60)
+            text = log_text(self.funnel_log)
             if "flag provided but not defined" in text and "-yes" in text:
                 continue                                         # نسخة قديمة ما تعرف --yes
             break
@@ -571,7 +598,7 @@ class Tailscale:
         if not dns:
             raise TunnelError("ما لقينا اسم الجهاز (DNSName):\n" + tail(self.funnel_log))
         rc, out = await run_cmd(self.cli("funnel", "status"), timeout=15, env=child_env())
-        if dns not in out and "Funnel on" not in out and "Available on the internet" not in tail(self.funnel_log, 60):
+        if dns not in out and "Funnel on" not in out and "Available on the internet" not in log_text(self.funnel_log):
             raise TunnelError("Funnel ما اشتغل:\n" + (tail(self.funnel_log) or out[-600:]))
         self.url = f"https://{dns}"
         update_state(self.key, pid=self.pid, url=self.url, port=port, key_expiry=(st.get("Self") or {}).get("KeyExpiry"))
