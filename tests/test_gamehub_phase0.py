@@ -898,5 +898,140 @@ class SecCompatTests(unittest.TestCase):
         self.assertNotIn(token, probe._esc(token))
 
 
+
+# ═══ R81-fix: قراءة السجل كامل (الرابط يطلع بدري وبعده أسطر طويلة) ═══
+LONG_INF = "INF " + "x" * 220      # سطر طويل مثل أسطر Settings/GOOS/metrics الحقيقية
+
+REAL_ORDER_CLOUDFLARED = """#!{py}
+import sys, time, os
+if "--version" in sys.argv:
+    print("cloudflared version 2026.12.2 (fake)"); sys.exit(0)
+w = sys.stderr.write
+w("INF Thank you for trying Cloudflare Tunnel. " + "d" * 300 + "\\n")
+w("INF Requesting new quick Tunnel on trycloudflare.com...\\n")
+w("INF +" + "-" * 92 + "+\\n")
+w("INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |\\n")
+w("INF |  https://real-order-%d.trycloudflare.com" % os.getpid() + " " * 40 + "|\\n")
+w("INF +" + "-" * 92 + "+\\n")
+for _ in range(12):
+    w({long!r} + "\\n")
+sys.stderr.flush()
+time.sleep(1.5)                     # البوت يفحص قبل التسجيل: الرابط لازم يكون انقرا من بدري
+w("INF Registered tunnel connection connIndex=0 location=fra07 protocol=quic\\n")
+sys.stderr.flush()
+time.sleep(300)
+"""
+
+NO_URL_CLOUDFLARED = """#!{py}
+import sys, time
+if "--version" in sys.argv:
+    print("v"); sys.exit(0)
+w = sys.stderr.write
+w("INF leaked 1234567890:AAH" + "s" * 32 + " tskey-auth-SECRET123\\n")
+for _ in range(30):
+    w({long!r} + "\\n")
+w("INF last line tskey-auth-SECRET999 1234567890:AAH" + "z" * 32 + "\\n")
+sys.stderr.flush()
+time.sleep(300)
+"""
+
+LATE_TAILSCALE = """#!{py}
+import json, os, sys, time
+data = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+status_file = os.path.join(data, "fake_status.json")
+args = [a for a in sys.argv[1:] if not a.startswith("--socket=")]
+long = {long!r}
+if args[:1] == ["version"]:
+    print("1.106.6 (fake)"); sys.exit(0)
+if args[:2] == ["status", "--json"]:
+    print(open(status_file).read() if os.path.exists(status_file) else json.dumps({{"BackendState": "NeedsLogin"}}))
+    sys.exit(0)
+if args[:1] == ["up"]:
+    print("To authenticate, visit:\\n\\n\\thttps://login.tailscale.com/a/early42\\n")
+    for _ in range(15):
+        print(long)
+    sys.stdout.flush(); time.sleep(300)
+if args[:2] == ["funnel", "reset"]:
+    sys.exit(0)
+if args[:2] == ["funnel", "status"]:
+    print("No serve config"); sys.exit(0)     # الإثبات الوحيد: «Available on the internet» بأول سجل funnel
+if args[:1] == ["funnel"]:
+    print("Available on the internet:\\n\\nhttps://zeena-play.tail1.ts.net/")
+    for _ in range(15):
+        print(long)
+    sys.exit(0)
+print("unknown", args); sys.exit(1)
+"""
+
+
+class LogScanTests(TunnelHarness):
+    def install(self, name: str, body: str) -> None:
+        path = self.data / "bin" / name
+        path.write_text(body.format(py=sys.executable, long=LONG_INF))
+        path.chmod(0o755)
+        trust(path)
+
+    async def test_cloudflare_url_found_after_long_lines(self):
+        self.install("cloudflared", REAL_ORDER_CLOUDFLARED)
+        cf = tunnel.CloudflareQuick()
+        url = await cf.start(self.port, timeout=20)
+        self.assertRegex(url, r"^https://real-order-\d+\.trycloudflare\.com$")
+        # هذا بالضبط اللي صار على السيرفر: آخر 900 حرف ما فيها الرابط
+        self.assertIsNone(tunnel.QUICK_URL_RE.search(tunnel.tail(cf.log, 400)))
+        self.assertEqual(cf.protocol(), "quic")
+        self.assertEqual(cf.connections(), 1)
+
+    async def test_cloudflare_full_test_passes_with_real_order(self):
+        self.install("cloudflared", REAL_ORDER_CLOUDFLARED)
+        res = await probe.test_cloudflare(self.progress, hold=1)
+        self.assertTrue(res["ok"], res)
+        self.assertNotEqual(res["url"], res["restart_url"])
+
+    async def test_failure_message_still_trimmed_and_redacted(self):
+        self.install("cloudflared", NO_URL_CLOUDFLARED)
+        cf = tunnel.CloudflareQuick()
+        with self.assertRaises(tunnel.TunnelError) as ctx:
+            await cf.start(self.port, timeout=3)
+        msg = str(ctx.exception)
+        self.assertTrue(msg.startswith("ما وصلنا رابط"))
+        self.assertLessEqual(len(msg), len("ما وصلنا رابط:\n") + 900)    # نفس قص tail() للرسالة
+        for secret in ("SECRET123", "SECRET999", "AAH" + "z" * 32, "AAH" + "s" * 32):
+            self.assertNotIn(secret, msg)
+            self.assertNotIn(secret, tunnel.log_text(cf.log))           # حتى البحث الداخلي منقّى
+        self.assertNotIn("SECRET", probe._esc(msg))
+        self.assertFalse(tunnel.pid_alive(cf.pid, "cloudflared"))        # انوقف بعد المهلة
+
+    async def test_tailscale_login_url_and_funnel_proof_found_early(self):
+        self.install("tailscale", LATE_TAILSCALE)
+        ts = tunnel.Tailscale()
+        urls = []
+
+        async def notify(url):
+            urls.append(url)
+            (self.data / "fake_status.json").write_text(json.dumps({
+                "BackendState": "Running", "Self": {"DNSName": "zeena-play.tail1.ts.net."}}))
+
+        st = await ts.login(notify, timeout=20)
+        self.assertEqual(st["BackendState"], "Running")
+        self.assertEqual(urls, ["https://login.tailscale.com/a/early42"])
+        self.assertNotIn("early42", tunnel.tail(ts.up_log, 50))             # كان بيضيع مع tail()
+        url = await ts.funnel(self.port, AsyncMock(), timeout=20)
+        self.assertEqual(url, "https://zeena-play.tail1.ts.net")
+        self.assertNotIn("Available on the internet", tunnel.tail(ts.funnel_log, 60))
+
+    def test_log_text_bounds(self):
+        self.assertEqual(tunnel.log_text(self.tmp / "missing.log"), "")
+        big = self.tmp / "big.log"
+        big.write_text("START https://head-1.trycloudflare.com\n" + "y" * 5000 + "\nEND tskey-auth-ZZZ\n")
+        text = tunnel.log_text(big, max_bytes=1000)
+        self.assertLessEqual(len(text), 1001)
+        self.assertIn("https://head-1.trycloudflare.com", text)              # أول السجل محفوظ
+        self.assertIn("END tskey-***", text)                                  # وآخره، ومنقّى
+        self.assertNotIn("ZZZ", text)
+        small = self.tmp / "small.log"
+        small.write_text("a\nb\n")
+        self.assertEqual(tunnel.log_text(small), "a\nb\n")
+
+
 if __name__ == "__main__":
     unittest.main()
