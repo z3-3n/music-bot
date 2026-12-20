@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import re
 import socket
 import statistics
 import time
@@ -46,6 +47,12 @@ WS_MAX_MSGS = 500                                             # رسائل لك�
 WS_MAX_MSG_SIZE = 4 * 1024                                    # حجم الرسالة
 WS_RATE_PER_SEC = 50                                          # رسائل بالثانية لكل اتصال
 WS_MAX_LIFETIME = max(180, HOLD_SECONDS + 60)                 # عمر الاتصال بالثواني
+# تتبّع مؤقت لاختبار WebSocket من الجوال: بالذاكرة بس، مربوط برقم عشوائي من الصفحة (?t=…)،
+# بدون IP ولا أي بيانات شخصية، ينمسح أول ما تُقرأ النتيجة أو بعد WS_TRACE_TTL، وما ينحفظ بأي ملف.
+WS_TRACE_MAX = 32
+WS_TRACE_TTL = 15 * 60
+WS_TID_RE = re.compile(r"[A-Za-z0-9]{8,32}")
+WS_TRACES: dict[str, dict] = {}
 PHONE_MAX_PENDING = 3                                         # مهام إرسال نتيجة الجوال اللي تنتظر بنفس الوقت
 WINDOW = 60.0
 
@@ -129,6 +136,7 @@ def reset_limits() -> None:
     for limit in LIMITS.values():
         limit.reset()
     WS_OPEN_BY_IP.clear()
+    WS_TRACES.clear()
     SERVER["ws_open"] = 0
 
 
@@ -145,6 +153,42 @@ def client_ip(request) -> str:
     if request.headers.get("Tailscale-Funnel-Request") and forwarded.strip():
         return forwarded.split(",")[-1].strip()[:64]
     return (request.remote or "?")[:64]
+
+
+def ws_trace_start(tid) -> dict | None:
+    """يبدأ سجل مؤقت لاتصال WebSocket برقم الاختبار — None لو الرقم مو صالح (ما نتتبّع)."""
+    if not isinstance(tid, str) or not WS_TID_RE.fullmatch(tid):
+        return None
+    now = time.monotonic()
+    for key in [k for k, v in WS_TRACES.items() if now - v["t"] > WS_TRACE_TTL]:
+        WS_TRACES.pop(key, None)
+    WS_TRACES.pop(tid, None)
+    while len(WS_TRACES) >= WS_TRACE_MAX:
+        WS_TRACES.pop(next(iter(WS_TRACES)))
+    trace = {"t": now, "opened": False, "in": 0, "out": 0, "closed": False, "code": None, "end": ""}
+    WS_TRACES[tid] = trace
+    return trace
+
+
+def ws_trace_take(tid) -> dict | None:
+    """يرجّع سجل الاختبار ويمسحه (يُقرأ مرة وحدة)."""
+    if not isinstance(tid, str) or not WS_TID_RE.fullmatch(tid):
+        return None
+    trace = WS_TRACES.pop(tid, None)
+    if trace is None or time.monotonic() - trace["t"] > WS_TRACE_TTL:
+        return None
+    return trace
+
+
+def server_ws_fields(tid) -> dict:
+    """حقول srv_* اللي يكتبها السيرفر بنفسه (الجوال ما يقدر يزوّرها): وش شاف السيرفر من اختبار الجوال."""
+    if not isinstance(tid, str) or not WS_TID_RE.fullmatch(tid):
+        return {"srv_ws": "no_tid"}
+    trace = ws_trace_take(tid)
+    if trace is None:
+        return {"srv_ws": "none"}
+    return {"srv_ws": "seen", "srv_ws_open": trace["opened"], "srv_ws_in": trace["in"], "srv_ws_out": trace["out"],
+            "srv_ws_closed": trace["closed"], "srv_ws_code": trace["code"], "srv_ws_end": trace["end"]}
 
 
 def _scalar(value):
@@ -192,43 +236,67 @@ def build_app():
 
     async def ws(request):
         ip = client_ip(request)
+        trace = ws_trace_start(request.query.get("t"))      # اختبار الجوال بس (رقم عشوائي) — بدون IP
         if SERVER["ws_open"] >= WS_MAX_OPEN or WS_OPEN_BY_IP.get(ip, 0) >= WS_MAX_OPEN_IP:
+            if trace is not None:
+                trace.update(closed=True, end="ws_full")
             return limited("ws_full")
         if not LIMITS["ws_ip"].allow(ip):
+            if trace is not None:
+                trace.update(closed=True, end="ws_rate")
             return limited("ws_rate")
         sock = web.WebSocketResponse(heartbeat=20, max_msg_size=WS_MAX_MSG_SIZE)
         SERVER["ws_open"] += 1
         WS_OPEN_BY_IP[ip] = WS_OPEN_BY_IP.get(ip, 0) + 1
+        end = "client"
         try:
             await sock.prepare(request)
             SERVER["ws"] += 1
+            if trace is not None:
+                trace["opened"] = True
             opened = time.monotonic()
             total, sent, window = 0, 0, opened
 
             async def receive_loop():
-                nonlocal total, sent, window
+                nonlocal total, sent, window, end
                 async for msg in sock:
                     if msg.type != WSMsgType.TEXT:
                         continue
+                    if trace is not None:
+                        trace["in"] += 1
                     now = time.monotonic()
                     if now - window > 1:
                         sent, window = 0, now
                     sent += 1
                     total += 1
                     if sent > WS_RATE_PER_SEC:          # حد للرسائل بالثانية
+                        end = "rate"
                         await sock.close(code=4008, message=b"rate")
                         return
                     if total > WS_MAX_MSGS:             # حد لعدد الرسائل بالاتصال كامل
+                        end = "too_many"
                         await sock.close(code=4009, message=b"too many messages")
                         return
-                    await sock.send_str(msg.data)
+                    try:
+                        await sock.send_str(msg.data)
+                    except ConnectionResetError:        # الطرف الثاني سكّر قبل ما يوصله الرد
+                        end = "client_gone"
+                        return
+                    if trace is not None:
+                        trace["out"] += 1
 
             try:
                 await asyncio.wait_for(receive_loop(), WS_MAX_LIFETIME)
             except asyncio.TimeoutError:                # عمر الاتصال خلص
+                end = "lifetime"
                 await sock.close(code=4010, message=b"lifetime")
             return sock
+        except Exception:
+            end = "error"
+            raise
         finally:
+            if trace is not None:
+                trace.update(closed=True, code=sock.close_code, end=end)
             SERVER["ws_open"] = max(0, SERVER["ws_open"] - 1)
             left = WS_OPEN_BY_IP.get(ip, 1) - 1
             if left > 0:
@@ -268,7 +336,9 @@ def build_app():
         if isinstance(results, dict) and callback is not None:
             if sum(1 for t in _TASKS if not t.done()) >= PHONE_MAX_PENDING:
                 return limited("busy")
-            safe = {k[:40]: _scalar(results[k]) for k in list(results)[:20] if isinstance(k, str)}
+            safe = {k[:40]: _scalar(results[k]) for k in list(results)[:24]
+                    if isinstance(k, str) and not k.startswith("srv_") and k != "ws_tid"}
+            safe.update(server_ws_fields(results.get("ws_tid")))   # وش شاف السيرفر نفسه (ما يقبل تزوير)
             track(callback(user, safe, request.headers.get("Host", "")[:200]), name="gamehub-phone")
         return web.json_response({"ok": True, "id": user["id"], "name": user.get("first_name", "")})
 

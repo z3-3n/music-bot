@@ -147,6 +147,83 @@ def _text(value, limit: int = 40) -> str:
     return probe._esc(str(value if isinstance(value, (str, int, float)) and not isinstance(value, bool) else "")[:limit])
 
 
+WS_ERRORS = {
+    "open_timeout": "ما انفتح خلال 20 ثانية",
+    "msg_timeout": "رسالة ما رجعت خلال 10 ثواني",
+    "total_timeout": "الاختبار تعدّى 60 ثانية",
+    "error": "خطأ اتصال من المتصفح",
+    "closed": "الاتصال انقطع",
+    "bad_reply": "رد غلط",
+    "open_failed": "المتصفح ما قدر يبدأ الاتصال",
+}
+WS_STAGES = {"connect": "فتح الاتصال", "echo": "تبادل الرسائل", "done": "خلص"}
+WS_SERVER_END = {"client": "الجوال سكّره", "client_gone": "الجوال سكّر قبل ما يوصله الرد", "rate": "تعدّى حد الرسائل بالثانية", "too_many": "تعدّى عدد الرسائل",
+                 "lifetime": "خلص عمر الاتصال", "error": "خطأ بالسيرفر", "ws_full": "رفضه السيرفر (الحد ممتلئ)",
+                 "ws_rate": "رفضه السيرفر (اتصالات كثيرة)"}
+
+
+def _ws_verdict(results: dict) -> str:
+    """خلاصة وحدة واضحة: وين وقف WebSocket بالضبط — من كلام الجوال + اللي شافه السيرفر نفسه."""
+    ws, stage, count = results.get("ws"), results.get("ws_stage"), results.get("ws_count")
+    count = count if isinstance(count, int) and not isinstance(count, bool) else 0
+    srv = results.get("srv_ws")
+    srv_in = results.get("srv_ws_in") if isinstance(results.get("srv_ws_in"), int) else 0
+    srv_out = results.get("srv_ws_out") if isinstance(results.get("srv_ws_out"), int) else 0
+    if ws == "ok":
+        return "✅ WebSocket شغال من جوالك: انفتح ورجعت كل الرسائل."
+    if srv in ("none", "no_tid") and stage == "connect":
+        return "🚫 الاتصال ما وصل السيرفر أبد — شي بالطريق (الشبكة أو المتصفح أو Cloudflare) يمنع فتح WebSocket من الجوال."
+    if srv == "seen" and results.get("srv_ws_end") in ("ws_full", "ws_rate"):
+        return "🚫 السيرفر رفض الاتصال بسبب الحدود."
+    if stage == "connect":
+        if srv == "seen" and results.get("srv_ws_open") is True:
+            return "⚠️ السيرفر فتح الاتصال، بس الجوال ما وصله تأكيد الفتح — المشكلة بطريق الرجوع للجوال."
+        return "⚠️ الطلب وصل السيرفر بس الاتصال ما اكتمل."
+    if stage == "echo":
+        head = f"🟡 WebSocket انفتح ✅ ووقف عند الرسالة {count + 1} من 20"
+        if srv == "seen" and srv_out > count:
+            return head + " — السيرفر استلم وردّ، بس الرد ما وصل الجوال (بطء أو انقطاع بطريق الرجوع)."
+        if srv == "seen" and srv_in <= count:
+            return head + " — الرسالة ما وصلت السيرفر (بطء أو انقطاع بطريق الذهاب)."
+        return head + "."
+    return "❓ ما فيه تفاصيل كافية."
+
+
+def _ws_lines(results: dict) -> list[str]:
+    ok = results.get("ws") == "ok"
+    err = str(results.get("ws") or "")[5:] if str(results.get("ws") or "").startswith("fail:") else ""
+    lines = [f"• WebSocket من جوالك: {'✅' if ok else '❌ ' + WS_ERRORS.get(err, 'فشل')}"]
+    open_ms = results.get("ws_open_ms")
+    opened = isinstance(open_ms, (int, float)) and not isinstance(open_ms, bool)
+    lines.append(f"   ↳ الفتح: {'انفتح بعد ' + _num(open_ms, 600000) + 'ms' if opened else 'ما انفتح'}"
+                 f" — وقف عند: {WS_STAGES.get(results.get('ws_stage'), '?')}")
+    lines.append(f"   ↳ الرسائل الراجعة: {_num(results.get('ws_count'), 1000)}/20"
+                 + (f" — متوسط الرد {_num(results.get('ws_median'), 600000)}ms (أعلى {_num(results.get('ws_max'), 600000)}ms)"
+                    if results.get("ws_median") is not None else ""))
+    extra = f"   ↳ مدة الاختبار: {_num(results.get('ws_ms'), 600000)}ms"
+    if results.get("ws_close") is not None:
+        extra += f" — كود الإغلاق: {_num(results.get('ws_close'), 4999)}"
+    lines.append(extra)
+    srv = results.get("srv_ws")
+    if srv == "seen":
+        state = "انفتح ✅" if results.get("srv_ws_open") is True else "ما انفتح ❌"
+        text = (f"   ↳ السيرفر: وصله الاتصال و{state} — استلم {_num(results.get('srv_ws_in'), 100000)} رسالة"
+                f" وردّ على {_num(results.get('srv_ws_out'), 100000)}")
+        if results.get("srv_ws_closed") is True:
+            text += f" — انتهى: {WS_SERVER_END.get(results.get('srv_ws_end'), '?')}"
+            if results.get("srv_ws_code") is not None:
+                text += f" (كود {_num(results.get('srv_ws_code'), 4999)})"
+        else:
+            text += " — لسا مفتوح"
+        lines.append(text)
+    elif srv == "none":
+        lines.append("   ↳ السيرفر: ما وصله أي اتصال WebSocket من هالاختبار")
+    else:
+        lines.append("   ↳ السيرفر: ما فيه رقم اختبار (صفحة قديمة؟)")
+    lines.append(f"   ↳ الخلاصة: {_ws_verdict(results)}")
+    return lines
+
+
 async def _on_phone(user: dict, results: dict, host: str) -> None:
     bot, owner = RUN.get("bot"), _owner_id()
     if bot is None or owner is None or user.get("id") != owner:
@@ -156,8 +233,7 @@ async def _on_phone(user: dict, results: dict, host: str) -> None:
         f"📱 <b>نتيجة اختبار الجوال</b> ({_text(host, 120)})",
         f"• انفتحت كـ Mini App داخل تلجرام: {ok(results.get('in_telegram') is True)} {_text(results.get('platform'), 24)}",
         f"• التحقق من الهوية بالسيرفر (initData): {ok(results.get('auth') == 'ok')} {_text(user.get('first_name'), 64)}",
-        f"• WebSocket من جوالك: {ok(results.get('ws') == 'ok')} الرد {_num(results.get('ws_median'), 60000)}ms"
-        f" (أسوأ {_num(results.get('ws_max'), 60000)}ms)",
+        *_ws_lines(results),
         f"• التحميل لجوالك: {_num(results.get('dl_kb_s'), 10_000_000)} KB/ث",
     ]
     try:
