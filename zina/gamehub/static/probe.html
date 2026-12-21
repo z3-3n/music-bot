@@ -23,6 +23,49 @@ background:var(--tg-theme-button-color,#7b5cff);color:var(--tg-theme-button-text
 <div class="row"><b>الإرسال للبوت</b><span class="v" id="send">…</span></div>
 <button id="again">🔁 إعادة الاختبار</button>
 <script>
+/*WSTEST-BEGIN*/
+// اختبار WebSocket مستقل (ينختبر بـ node بالاختبارات): مهلة للفتح، مهلة لكل رسالة، وحد كلي.
+// يرجّع التفاصيل دايماً — حتى لو فشل: وين وقف، متى انفتح، كم رسالة رجعت، أزمنة الرد، وكود الإغلاق.
+function wsTest(url, opt){
+  opt = opt || {};
+  var N = opt.count || 20, OPEN_MS = opt.openMs || 20000, MSG_MS = opt.msgMs || 10000, TOTAL_MS = opt.totalMs || 60000;
+  var clock = (typeof performance !== "undefined" && performance.now) ? performance : Date;
+  return new Promise(function(resolve){
+    var ws = null, i = 0, t0 = 0, rtts = [], done = false, stage = "connect", start = clock.now();
+    var openMs = null, code = null, sawError = false, stepTimer = null, errTimer = null;
+    var totalTimer = setTimeout(function(){ finish("total_timeout"); }, TOTAL_MS);
+    function step(ms, err){ clearTimeout(stepTimer); stepTimer = setTimeout(function(){ finish(err); }, ms); }
+    function finish(err){
+      if (done) return;
+      done = true;
+      clearTimeout(stepTimer); clearTimeout(totalTimer); clearTimeout(errTimer);
+      try { if (ws && ws.readyState < 2) ws.close(1000); } catch(e) {}
+      resolve({err: err, stage: err ? stage : "done", open_ms: openMs, count: i, rtts: rtts,
+               close_code: code, total_ms: Math.round(clock.now() - start)});
+    }
+    function send(){ t0 = clock.now(); step(MSG_MS, "msg_timeout"); ws.send("m" + i); }
+    step(OPEN_MS, "open_timeout");
+    try { ws = new WebSocket(url); } catch(e) { return finish("open_failed"); }
+    ws.onopen = function(){
+      if (done) return;
+      openMs = Math.round(clock.now() - start); stage = "echo";
+      if (opt.onProgress) opt.onProgress(0, N);
+      send();
+    };
+    ws.onmessage = function(ev){
+      if (done) return;
+      if (ev.data !== "m" + i) return finish("bad_reply");
+      rtts.push(Math.round(clock.now() - t0)); i++;
+      if (opt.onProgress) opt.onProgress(i, N);
+      if (i >= N) return finish(null);
+      send();
+    };
+    // المتصفح ما يعطي تفاصيل مع onerror — ننتظر onclose شوي عشان ناخذ كود الإغلاق
+    ws.onerror = function(){ sawError = true; clearTimeout(errTimer); errTimer = setTimeout(function(){ finish("error"); }, 1500); };
+    ws.onclose = function(ev){ if (code === null && ev && ev.code) code = ev.code; if (i < N) finish(sawError ? "error" : "closed"); };
+  });
+}
+/*WSTEST-END*/
 (function(){
   var W = window.Telegram && Telegram.WebApp, base = location.origin, results = {};
   function set(id, text, ok){var e=document.getElementById(id);e.textContent=text;e.className="v "+(ok===true?"ok":ok===false?"bad":"");}
@@ -35,22 +78,32 @@ background:var(--tg-theme-button-color,#7b5cff);color:var(--tg-theme-button-text
     return fetch(base + "/zp/auth", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)})
       .then(function(r){return r.json().then(function(j){j._status=r.status;return j;});});
   }
-  function wsTest(){
-    return new Promise(function(resolve){
-      var url = base.replace(/^http/, "ws") + "/zp/ws", ws, i = 0, t0 = 0, rtts = [], done = false;
-      var timer = setTimeout(function(){finish("timeout");}, 20000);
-      function finish(err){ if(done) return; done = true; clearTimeout(timer); try{ws.close();}catch(e){} resolve({err:err, rtts:rtts}); }
-      try { ws = new WebSocket(url); } catch(e) { return finish("open"); }
-      ws.onopen = function(){ t0 = performance.now(); ws.send("m" + i); };
-      ws.onmessage = function(ev){
-        if (ev.data !== "m" + i) return finish("bad");
-        rtts.push(performance.now() - t0); i++;
-        if (i >= 20) return finish(null);
-        t0 = performance.now(); ws.send("m" + i);
-      };
-      ws.onerror = function(){ finish("error"); };
-      ws.onclose = function(){ if (i < 20) finish("closed"); };
-    });
+  function rid(){
+    var a = new Uint8Array(8), out = "";
+    try { crypto.getRandomValues(a); } catch(e) { for (var k = 0; k < 8; k++) a[k] = Math.floor(Math.random() * 256); }
+    for (var j = 0; j < a.length; j++) out += ("0" + a[j].toString(16)).slice(-2);
+    return out;
+  }
+  var WS_LABEL = {open_timeout: "ما انفتح خلال 20ث", msg_timeout: "رسالة ما رجعت خلال 10ث", total_timeout: "تعدّى 60ث",
+                  error: "خطأ اتصال", closed: "انقطع", bad_reply: "رد غلط", open_failed: "ما بدأ الاتصال"};
+  function runWs(){
+    var tid = rid();
+    results.ws_tid = tid;
+    set("ws", "⏳ يفتح الاتصال…", null);
+    return wsTest(base.replace(/^http/, "ws") + "/zp/ws?t=" + tid,
+                  {onProgress: function(n, total){ set("ws", "⏳ انفتح — " + n + "/" + total, null); }})
+      .then(function(r){
+        results.ws = r.err ? "fail:" + r.err : "ok";
+        results.ws_stage = r.stage; results.ws_open_ms = r.open_ms; results.ws_count = r.count;
+        results.ws_close = r.close_code; results.ws_ms = r.total_ms;
+        if (r.rtts.length) {
+          var s = r.rtts.slice().sort(function(a,b){return a-b;});
+          results.ws_median = Math.round(s[Math.floor(s.length/2)]); results.ws_max = Math.round(s[s.length-1]);
+        }
+        if (!r.err) set("ws", "✅ 20/20 — " + results.ws_median + "ms (أسوأ " + results.ws_max + "ms)", true);
+        else set("ws", "❌ " + (WS_LABEL[r.err] || r.err) + " — " + (r.open_ms === null ? "ما انفتح" : "انفتح بعد " + r.open_ms + "ms") +
+                 " — " + r.count + "/20" + (r.close_code ? " — كود " + r.close_code : ""), false);
+      });
   }
   function run(){
     results = {ua: navigator.userAgent.slice(0, 120), platform: W ? W.platform : "", version: W ? W.version : ""};
@@ -61,13 +114,7 @@ background:var(--tg-theme-button-color,#7b5cff);color:var(--tg-theme-button-text
       results.auth = j.ok ? "ok" : (j.reason || "fail");
       set("auth", j.ok ? "✅ " + (j.name || j.id) : "❌ " + (j.reason || j._status), !!j.ok);
     }).catch(function(){ results.auth = "network"; set("auth", "❌ شبكة", false); })
-    .then(wsTest).then(function(r){
-      if (r.err) { results.ws = "fail:" + r.err; set("ws", "❌ " + r.err, false); }
-      else {
-        var s = r.rtts.slice().sort(function(a,b){return a-b;});
-        results.ws_median = Math.round(s[Math.floor(s.length/2)]); results.ws_max = Math.round(s[s.length-1]); results.ws = "ok";
-        set("ws", "✅ " + results.ws_median + "ms (أسوأ " + results.ws_max + "ms)", true);
-      }
+    .then(runWs).then(function(){
       var t0 = performance.now();
       return fetch(base + "/zp/blob?kb=512&r=" + Math.random(), {cache:"no-store"}).then(function(r){return r.arrayBuffer();})
         .then(function(b){ var s=(performance.now()-t0)/1000; results.dl_kb_s = Math.round(b.byteLength/1024/s);

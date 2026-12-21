@@ -208,7 +208,7 @@ class ProbeServerTests(TunnelHarness):
                 async with s.get(base + "/zp/") as r:
                     self.assertIn("ZEENA PLAY", await r.text())
             await asyncio.sleep(0.05)
-        self.assertEqual(got, [(7, {"ws": "ok"})])
+        self.assertEqual(got, [(7, {"ws": "ok", "srv_ws": "no_tid"})])   # srv_ws يكتبه السيرفر
 
 
 class CloudflareTests(TunnelHarness):
@@ -611,12 +611,12 @@ class SecSanitizeTests(unittest.IsolatedAsyncioTestCase):
             for raw in ("<a ", "<b>1", "<i>", "<host>", "inf"):
                 self.assertNotIn(raw, text)
             self.assertIn("&lt;host&gt;", text)
-            self.assertIn("الرد ?ms (أسوأ ?ms)", text)
+            self.assertIn("متوسط الرد ?ms (أعلى ?ms)", text)
             self.assertIn("التحميل لجوالك: ? KB/ث", text)
             bot.send_message.reset_mock()
             await gh._on_phone({"id": 9}, {"ws_median": 41.6, "ws_max": 120, "dl_kb_s": 99999999, "x": True}, "h")
             text = bot.send_message.await_args.args[1]
-            self.assertIn("الرد 42ms (أسوأ 120ms)", text)
+            self.assertIn("متوسط الرد 42ms (أعلى 120ms)", text)
             self.assertIn("? KB/ث", text)                          # فوق الحد المعقول
         self.assertEqual(gh._num(True, 10), "?")
         self.assertEqual(gh._num(float("nan"), 10), "?")
@@ -1031,6 +1031,280 @@ class LogScanTests(TunnelHarness):
         small = self.tmp / "small.log"
         small.write_text("a\nb\n")
         self.assertEqual(tunnel.log_text(small), "a\nb\n")
+
+
+
+# ═══ R81-ws: تشخيص WebSocket من الجوال (الصفحة + السيرفر + التقرير) ═══
+def _node_cmd():
+    """node فيه WebSocket (22+ مباشرة، 20 بعلم تجريبي) — وإلا نتخطى اختبارات الصفحة."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        return None
+    for extra in ([], ["--experimental-websocket"]):
+        try:
+            done = subprocess.run([node, *extra, "-e", "process.exit(typeof WebSocket === 'function' ? 0 : 1)"],
+                                  capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if done.returncode == 0:
+            return [node, *extra]
+    return None
+
+
+NODE = _node_cmd()
+PAGE = Path(tunnel.__file__).parent / "static" / "probe.html"
+
+
+def ws_test_js() -> str:
+    html = PAGE.read_text(encoding="utf-8")
+    return html.split("/*WSTEST-BEGIN*/", 1)[1].split("/*WSTEST-END*/", 1)[0]
+
+
+@unittest.skipUnless(NODE, "node with WebSocket not available")
+class PhoneWsPageTests(TunnelHarness):
+    """نشغّل wsTest الحقيقية من probe.html (نفس كود الجوال) بـ node ضد سيرفرات محلية."""
+
+    async def run_page(self, url: str, **opts) -> dict:
+        script = ws_test_js() + "\nwsTest(%s, %s).then(r => { console.log(JSON.stringify(r)); process.exit(0); });" % (
+            json.dumps(url), json.dumps(opts))
+        proc = await asyncio.create_subprocess_exec(*NODE, "-e", script, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE)
+        out, err = await asyncio.wait_for(proc.communicate(), 60)
+        self.assertEqual(proc.returncode, 0, err.decode())
+        return json.loads(out.decode().strip().splitlines()[-1])
+
+    async def custom_server(self, handler):
+        from aiohttp import web
+
+        app = web.Application()
+        app.router.add_get("/ws", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        port = tunnel_free_port()
+        await web.TCPSite(runner, "127.0.0.1", port).start()
+        self.addAsyncCleanup(runner.cleanup)
+        return f"ws://127.0.0.1:{port}/ws"
+
+    async def test_success_and_server_trace(self):
+        r = await self.run_page(f"ws://127.0.0.1:{self.port}/zp/ws?t=abcdef1234567890")
+        self.assertIsNone(r["err"])
+        self.assertEqual((r["stage"], r["count"], len(r["rtts"])), ("done", 20, 20))
+        self.assertIsInstance(r["open_ms"], int)
+        await asyncio.sleep(0.2)
+        srv = probe.server_ws_fields("abcdef1234567890")
+        self.assertEqual((srv["srv_ws"], srv["srv_ws_open"], srv["srv_ws_in"], srv["srv_ws_out"]), ("seen", True, 20, 20))
+        self.assertTrue(srv["srv_ws_closed"])
+        self.assertEqual(srv["srv_ws_end"], "client")
+        self.assertEqual(probe.server_ws_fields("abcdef1234567890"), {"srv_ws": "none"})   # يُقرأ مرة وحدة
+
+    async def test_slow_but_within_limits(self):
+        from aiohttp import web
+
+        async def slow(request):
+            sock = web.WebSocketResponse()
+            await sock.prepare(request)
+            async for msg in sock:
+                await asyncio.sleep(0.15)
+                await quiet_send(sock, msg.data)
+            return sock
+
+        r = await self.run_page(await self.custom_server(slow), count=5, msgMs=2000)
+        self.assertIsNone(r["err"])
+        self.assertEqual(r["count"], 5)
+        self.assertGreaterEqual(min(r["rtts"]), 140)
+
+    async def test_too_slow_stops_with_details(self):
+        from aiohttp import web
+
+        async def stalls(request):
+            sock = web.WebSocketResponse()
+            await sock.prepare(request)
+            n = 0
+            async for msg in sock:
+                n += 1
+                if n > 3:
+                    await asyncio.sleep(5)        # الرسالة الرابعة ما ترجع بالوقت
+                await quiet_send(sock, msg.data)
+            return sock
+
+        r = await self.run_page(await self.custom_server(stalls), msgMs=800, totalMs=10000)
+        self.assertEqual((r["err"], r["stage"], r["count"]), ("msg_timeout", "echo", 3))
+        self.assertIsInstance(r["open_ms"], int)
+        self.assertEqual(len(r["rtts"]), 3)                  # الأزمنة محفوظة حتى مع الفشل
+
+    async def test_total_limit(self):
+        from aiohttp import web
+
+        async def steady(request):
+            sock = web.WebSocketResponse()
+            await sock.prepare(request)
+            async for msg in sock:
+                await asyncio.sleep(0.3)
+                await quiet_send(sock, msg.data)
+            return sock
+
+        r = await self.run_page(await self.custom_server(steady), msgMs=2000, totalMs=1500)
+        self.assertEqual((r["err"], r["stage"]), ("total_timeout", "echo"))
+        self.assertLess(r["count"], 20)
+
+    async def test_connection_refused(self):
+        r = await self.run_page(f"ws://127.0.0.1:{tunnel_free_port()}/zp/ws", openMs=5000)
+        self.assertEqual((r["err"], r["stage"], r["open_ms"], r["count"]), ("error", "connect", None, 0))
+
+    async def test_open_timeout(self):
+        async def silent(reader, writer):          # يقبل TCP وما يرد أبد
+            try:
+                while await reader.read(65536):        # لين الجوال (node) يقطع بعد المهلة
+                    pass
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        port = server.sockets[0].getsockname()[1]
+        r = await self.run_page(f"ws://127.0.0.1:{port}/ws", openMs=800)
+        self.assertEqual((r["err"], r["stage"], r["open_ms"]), ("open_timeout", "connect", None))
+
+    async def test_rejected_by_limits_seen_by_server(self):
+        with patch.object(probe, "WS_MAX_OPEN", 0):
+            r = await self.run_page(f"ws://127.0.0.1:{self.port}/zp/ws?t=rejected123", openMs=5000)
+        self.assertEqual((r["err"], r["stage"]), ("error", "connect"))
+        srv = probe.server_ws_fields("rejected123")
+        self.assertEqual((srv["srv_ws"], srv["srv_ws_open"], srv["srv_ws_end"]), ("seen", False, "ws_full"))
+
+    async def test_disconnect_mid_test(self):
+        with patch.object(probe, "WS_MAX_MSGS", 5):
+            r = await self.run_page(f"ws://127.0.0.1:{self.port}/zp/ws?t=dropped12345")
+        self.assertEqual((r["err"], r["stage"], r["count"], r["close_code"]), ("closed", "echo", 5, 4009))
+        await asyncio.sleep(0.2)
+        srv = probe.server_ws_fields("dropped12345")
+        self.assertEqual((srv["srv_ws_in"], srv["srv_ws_out"], srv["srv_ws_end"], srv["srv_ws_code"]),
+                         (6, 5, "too_many", 4009))
+
+
+def tunnel_free_port() -> int:
+    return probe.free_port()
+
+
+async def quiet_send(sock, data) -> None:
+    try:
+        await sock.send_str(data)
+    except ConnectionResetError:
+        pass
+
+
+class PhoneWsServerTests(TunnelHarness):
+    async def test_client_gone_before_reply_is_not_server_error(self):
+        import aiohttp
+
+        real_send = aiohttp.web.WebSocketResponse.send_str
+
+        async def broken_send(self_, data, *a, **kw):
+            raise aiohttp.ClientConnectionResetError("Cannot write to closing transport")
+
+        with patch.object(aiohttp.web.WebSocketResponse, "send_str", broken_send):
+            async with aiohttp.ClientSession() as s:
+                async with s.ws_connect(f"ws://127.0.0.1:{self.port}/zp/ws?t=gone12345678") as ws:
+                    await ws.send_str("m0")
+                    msg = await ws.receive(timeout=5)
+                    self.assertIn(msg.type, (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING))
+            await asyncio.sleep(0.2)
+        self.assertIs(aiohttp.web.WebSocketResponse.send_str, real_send)
+        srv = probe.server_ws_fields("gone12345678")
+        self.assertEqual((srv["srv_ws_in"], srv["srv_ws_out"], srv["srv_ws_end"]), (1, 0, "client_gone"))
+
+    def test_trace_rules_no_ip_bounded(self):
+        self.assertIsNone(probe.ws_trace_start("bad!id"))
+        self.assertIsNone(probe.ws_trace_start("short"))
+        self.assertIsNone(probe.ws_trace_start(None))
+        self.assertEqual(probe.server_ws_fields("bad!id"), {"srv_ws": "no_tid"})
+        self.assertEqual(probe.server_ws_fields("unknown123"), {"srv_ws": "none"})
+        trace = probe.ws_trace_start("first12345")
+        self.assertEqual(set(trace), {"t", "opened", "in", "out", "closed", "code", "end"})   # ما فيه IP ولا هوية
+        for i in range(probe.WS_TRACE_MAX + 5):
+            probe.ws_trace_start(f"fill{i:08d}")
+        self.assertEqual(len(probe.WS_TRACES), probe.WS_TRACE_MAX)
+        self.assertNotIn("first12345", probe.WS_TRACES)                  # الأقدم ينشال
+        probe.WS_TRACES[f"fill{probe.WS_TRACE_MAX + 4:08d}"]["t"] -= probe.WS_TRACE_TTL + 1
+        self.assertEqual(probe.server_ws_fields(f"fill{probe.WS_TRACE_MAX + 4:08d}"), {"srv_ws": "none"})   # منتهي
+        probe.reset_limits()
+        self.assertEqual(probe.WS_TRACES, {})
+
+    async def test_phone_cannot_forge_server_fields(self):
+        import aiohttp
+
+        got = []
+
+        async def on_phone(user, results, host):
+            got.append(results)
+
+        probe.ws_trace_start("realtest1234")["opened"] = True
+        raw = signed({"auth_date": str(int(time.time())), "user": json.dumps({"id": 7, "first_name": "S"})})
+        fake = {"ws": "ok", "ws_tid": "realtest1234", "srv_ws": "seen", "srv_ws_in": 999, "srv_ws_open": True}
+        with patch("zina.config.BOT_TOKEN", TOKEN), patch("zina.config.OWNER_IDS", {7}), \
+                patch.dict(probe.SERVER, {"on_phone": on_phone}):
+            async with aiohttp.ClientSession() as s:
+                async with s.post(f"http://127.0.0.1:{self.port}/zp/auth", json={"initData": raw, "results": fake}) as r:
+                    self.assertEqual(r.status, 200)
+            await asyncio.sleep(0.05)
+        res = got[0]
+        self.assertEqual((res["srv_ws"], res["srv_ws_in"], res["srv_ws_open"]), ("seen", 0, True))   # من السيرفر مو الجوال
+        self.assertNotIn("ws_tid", res)
+        self.assertNotIn("realtest1234", probe.WS_TRACES)
+
+    async def test_report_file_never_gets_traces(self):
+        probe.ws_trace_start("persist12345")
+        self.assertFalse(probe.REPORT_FILE.exists())                    # التتبع بالذاكرة بس
+
+
+class PhoneWsReportTests(unittest.TestCase):
+    def lines(self, results):
+        from zina.gamehub import router
+        return "\n".join(router._ws_lines(results))
+
+    def test_success(self):
+        text = self.lines({"ws": "ok", "ws_stage": "done", "ws_open_ms": 850, "ws_count": 20, "ws_median": 410,
+                           "ws_max": 900, "ws_ms": 9100, "ws_close": None, "srv_ws": "seen", "srv_ws_open": True,
+                           "srv_ws_in": 20, "srv_ws_out": 20, "srv_ws_closed": True, "srv_ws_end": "client", "srv_ws_code": 1000})
+        self.assertIn("انفتح بعد 850ms", text)
+        self.assertIn("20/20", text)
+        self.assertIn("متوسط الرد 410ms (أعلى 900ms)", text)
+        self.assertIn("استلم 20 رسالة وردّ على 20", text)
+        self.assertIn("✅ WebSocket شغال", text)
+
+    def test_never_reached_server(self):
+        text = self.lines({"ws": "fail:open_timeout", "ws_stage": "connect", "ws_open_ms": None, "ws_count": 0,
+                           "ws_ms": 20003, "srv_ws": "none"})
+        self.assertIn("ما انفتح خلال 20 ثانية", text)
+        self.assertIn("الفتح: ما انفتح", text)
+        self.assertIn("ما وصله أي اتصال", text)
+        self.assertIn("ما وصل السيرفر أبد", text)
+
+    def test_slow_reply_lost_on_way_back(self):
+        text = self.lines({"ws": "fail:msg_timeout", "ws_stage": "echo", "ws_open_ms": 2100, "ws_count": 7,
+                           "ws_median": 1800, "ws_max": 4000, "ws_ms": 27000, "srv_ws": "seen", "srv_ws_open": True,
+                           "srv_ws_in": 8, "srv_ws_out": 8, "srv_ws_closed": True, "srv_ws_end": "client"})
+        self.assertIn("رسالة ما رجعت خلال 10 ثواني", text)
+        self.assertIn("وقف عند الرسالة 8 من 20", text)
+        self.assertIn("الرد ما وصل الجوال", text)
+
+    def test_disconnect_with_code(self):
+        text = self.lines({"ws": "fail:closed", "ws_stage": "echo", "ws_open_ms": 500, "ws_count": 5, "ws_close": 1006,
+                           "ws_ms": 3000, "srv_ws": "seen", "srv_ws_open": True, "srv_ws_in": 5, "srv_ws_out": 5,
+                           "srv_ws_closed": True, "srv_ws_end": "client", "srv_ws_code": 1006})
+        self.assertIn("الاتصال انقطع", text)
+        self.assertIn("كود الإغلاق: 1006", text)
+        self.assertIn("الرسالة ما وصلت السيرفر", text)
+
+    def test_hostile_values_not_injected(self):
+        text = self.lines({"ws": "fail:<b>x</b>", "ws_stage": "<i>", "ws_open_ms": "<script>", "ws_count": -5,
+                           "ws_close": 99999, "srv_ws": "seen", "srv_ws_end": "<u>", "srv_ws_closed": True})
+        self.assertNotIn("<", text)
+        self.assertIn("❌ فشل", text)
 
 
 if __name__ == "__main__":
