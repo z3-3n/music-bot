@@ -860,6 +860,255 @@ class SecLifecycleTests(TunnelHarness):
         self.assertTrue(tunnel.pid_alive(out["cloudflare"]["pid"], "cloudflared"))
 
 
+class TunnelPrimaryTests(TunnelHarness):
+    """Tailscale هو النفق الأساسي والوحيد لو نجح، و Cloudflare احتياط بس — والرابط الثابت وملفات ts-state محفوظة،
+    والنفق يرجع لحاله بعد ريستارت لوحة الاستضافة (اللي يقتل كل العمليات) لو وضع الاستمرار مفعّل."""
+
+    TS_URL = "https://zeena-play.tail1.ts.net"
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        from zina.gamehub import router as gh
+
+        self.gh = gh
+        self.ts_state = self.data / "ts-state"
+        self.ts_state.mkdir()
+        (self.ts_state / "tailscaled.state").write_text('{"_machinekey": "privkey:keep-me"}')   # = هوية الجهاز
+        self.identity = self._identity()
+        self.funnel_ports = []
+        real_funnel = tunnel.Tailscale.funnel
+        ports = self.funnel_ports
+
+        async def spy(ts, port, on_url, **kw):
+            ports.append(port)
+            return await real_funnel(ts, port, on_url, **kw)
+
+        self.spy = patch.object(tunnel.Tailscale, "funnel", spy)
+        self.spy.start()
+        self.addCleanup(self.spy.stop)
+
+    def _identity(self) -> dict:
+        return {p.name: p.read_bytes() for p in sorted(self.ts_state.iterdir())}
+
+    def _ts(self, backend: str = "Running") -> None:
+        (self.data / "fake_status.json").write_text(json.dumps({
+            "BackendState": backend, "Self": {"DNSName": "zeena-play.tail1.ts.net.", "KeyExpiry": None}}))
+
+    def _persist(self, on: bool = True) -> None:
+        state = tunnel.load_state()
+        state["persistent"] = on
+        tunnel.save_state(state)
+
+    async def _boot(self) -> AsyncMock:
+        bot = AsyncMock()
+        with patch.dict(self.gh.RUN, {"started": False}), patch("zina.config.OWNER_IDS", {9}):
+            await self.gh._on_startup(bot)
+            await self.gh.RUN["startup_task"]
+        self.assertFalse(self.gh.TUNNEL_LOCK.locked())
+        return bot
+
+    def assertIdentityKept(self):
+        self.assertEqual(self._identity(), self.identity)       # ts-state ما انمسح ولا تغيّر
+
+    # ─── التشغيل: نفق واحد ───
+    async def test_tailscale_primary_and_only(self):
+        self._ts()
+        out = await self.gh.bring_up()
+        self.assertEqual(out["tailscale"]["url"], self.TS_URL)
+        self.assertNotIn("cloudflare", out)
+        self.assertTrue(out["cloudflare_standby"])
+        self.assertFalse(tunnel.CloudflareQuick().adopt())          # Cloudflare ما اشتغل أبداً
+        self.assertNotIn("cloudflare", tunnel.load_state())
+        self.assertTrue(tunnel.pid_alive(out["tailscale"]["pid"], "tailscaled"))
+        self.assertIn("احتياط", "\n".join(self.gh._up_lines(out)))
+        self.assertIdentityKept()
+
+    async def test_running_cloudflare_stopped_when_tailscale_up(self):
+        cf = tunnel.CloudflareQuick()
+        await cf.start(self.port)                                   # = الوضع القديم: النفقين مع بعض
+        old_cf = cf.pid
+        self._ts()
+        out = await self.gh.bring_up()
+        self.assertEqual(out["tailscale"]["url"], self.TS_URL)
+        self.assertFalse(tunnel.pid_alive(old_cf, "cloudflared"))
+        self.assertFalse(tunnel.CloudflareQuick().adopt())
+
+    # ─── Cloudflare احتياط بس لو Tailscale فشل ───
+    async def test_fallback_when_tailscale_needs_login(self):
+        out = await self.gh.bring_up()                              # بدون fake_status = NeedsLogin
+        self.assertIn("تسجيل دخول", out["tailscale_error"])
+        self.assertNotIn("tailscale", out)
+        self.assertRegex(out["cloudflare"]["url"], r"https://fake-\d+\.trycloudflare\.com")
+        self.assertFalse(out.get("cloudflare_standby"))
+        self.assertFalse(tunnel.Tailscale().adopt())                # tailscaled وقف — نفق واحد بس
+        self.assertEqual(self.funnel_ports, [])
+        self.assertIdentityKept()
+
+    async def test_fallback_when_tailscale_unreachable(self):
+        self._ts()
+        dead = tunnel_free_port()
+        probe.URL_REWRITE[self.TS_URL] = f"http://127.0.0.1:{dead}"  # Funnel انفعّل بس ما يوصل من الإنترنت
+        with patch.object(self.gh, "TS_REACH_SECONDS", 1):
+            out = await self.gh.bring_up()
+        self.assertIn("ما وصل من الإنترنت", out["tailscale_error"])
+        self.assertIn("cloudflare", out)
+        self.assertFalse(tunnel.Tailscale().adopt())
+        self.assertEqual(tunnel.load_state()["tailscale"]["url"], self.TS_URL)    # الرابط محفوظ للمرة الجاية
+        self.assertIdentityKept()
+
+    async def test_no_tailscale_setup_uses_cloudflare(self):
+        import shutil
+
+        shutil.rmtree(self.ts_state)                                # Tailscale ما تجهز أبداً بهالسيرفر
+        out = await self.gh.bring_up()
+        self.assertIn("cloudflare", out)
+        self.assertNotIn("tailscale_error", out)
+
+    # ─── الريستارت ───
+    async def test_bot_restart_adopts_without_touching_funnel(self):
+        self._ts()
+        out1 = await self.gh.bring_up()
+        await probe.stop_server()                                   # = «اعادة تشغيل البوت» (os.execv): tailscaled عاش
+        out2 = await self.gh.bring_up()
+        self.assertTrue(out2["tailscale"]["adopted"])
+        self.assertEqual(out2["tailscale"]["pid"], out1["tailscale"]["pid"])
+        self.assertEqual(out2["tailscale"]["url"], self.TS_URL)
+        self.assertEqual(len(self.funnel_ports), 1)                 # Funnel الشغال ما انلمس
+        self.assertFalse(tunnel.CloudflareQuick().adopt())
+
+    async def test_panel_restart_brings_tailscale_back_same_url(self):
+        # «تشغيل النفق»
+        self._ts()
+        msg = owner_msg()
+        msg.reply = AsyncMock(return_value=AsyncMock())
+        with patch("zina.config.OWNER_IDS", {9}):
+            await self.gh.keep_on(msg)
+        self.assertTrue(tunnel.load_state()["persistent"])
+        self.assertIn(self.TS_URL, msg.reply.return_value.edit_text.await_args.args[0])
+        old_pid = tunnel.load_state()["tailscale"]["pid"]
+        # ريستارت من لوحة Pterodactyl = الحاوية كلها تموت (بدون أي تنظيف) + tailscaled يقوم بطيء
+        await tunnel.kill_pid(old_pid, "tailscaled")
+        await probe.stop_server()
+        self._ts("Starting")
+
+        async def comes_up():
+            await asyncio.sleep(2)
+            self._ts("Running")
+
+        later = asyncio.create_task(comes_up())
+        bot = await self._boot()
+        await later
+        text = bot.send_message.await_args.args[1]
+        self.assertIn("tailscale: انعاد تشغيلها (نفس الرابط)", text)
+        self.assertIn("cloudflare: احتياط", text)
+        state = tunnel.load_state()
+        self.assertTrue(state["persistent"])                        # وضع الاستمرار باقي
+        self.assertEqual(state["tailscale"]["url"], self.TS_URL)
+        self.assertNotEqual(state["tailscale"]["pid"], old_pid)
+        self.assertTrue(tunnel.pid_alive(state["tailscale"]["pid"], "tailscaled"))
+        self.assertEqual(self.funnel_ports, [self.port, self.port])  # Funnel رجع على نفس الجهاز ونفس المنفذ
+        self.assertFalse(tunnel.CloudflareQuick().adopt())
+        self.assertIsNotNone(probe.SERVER["runner"])
+        self.assertIdentityKept()
+
+    async def test_panel_restart_tailscale_fails_cloudflare_takes_over(self):
+        self._ts()
+        await self.gh.bring_up()
+        self._persist()
+        await tunnel.kill_pid(tunnel.load_state()["tailscale"]["pid"], "tailscaled")
+        await probe.stop_server()
+        self._ts("NeedsLogin")                                      # مثلاً مفتاح الجهاز انتهى
+        bot = await self._boot()
+        text = bot.send_message.await_args.args[1]
+        self.assertIn("tailscale: فشل — يحتاج تسجيل دخول", text)
+        self.assertIn("cloudflare: انعاد تشغيلها", text)
+        self.assertTrue(tunnel.CloudflareQuick().adopt())
+        self.assertFalse(tunnel.Tailscale().adopt())
+        self.assertIdentityKept()
+
+    async def test_start_after_stop_reapplies_funnel(self):
+        self._ts()
+        await self.gh.bring_up()
+        await self.gh.stop_all()                                    # «ايقاف النفق» يصفّر Funnel
+        self.assertIdentityKept()
+        out = await self.gh.bring_up()                              # «تشغيل النفق» من جديد
+        self.assertEqual(out["tailscale"]["url"], self.TS_URL)
+        self.assertEqual(len(self.funnel_ports), 2)                 # Funnel انعاد تفعيله (مو بس «شغال» بالاسم)
+        self.assertIdentityKept()
+
+    # ─── بعد الاختبارات بوضع الاستمرار ───
+    async def test_keep_timer_returns_to_single_tunnel(self):
+        self._ts()
+        out = await self.gh.bring_up()
+        self._persist()
+        cf = tunnel.CloudflareQuick()
+        await cf.start(self.port)                                   # = «اختبار كلاودفلير» خلّاه 15 دقيقة للجوال
+        with patch.object(self.gh, "KEEP_MINUTES", 0.01), patch.dict(self.gh.RUN, {"keep": None}):
+            self.gh._schedule_keep()
+            await self.gh.RUN["keep"]
+        self.assertFalse(tunnel.pid_alive(cf.pid, "cloudflared"))
+        self.assertTrue(tunnel.pid_alive(out["tailscale"]["pid"], "tailscaled"))
+        self.assertTrue(tunnel.load_state()["persistent"])
+
+    async def _run_tests(self, result: dict, which=("cloudflare",)):
+        msg = owner_msg()
+        msg.answer = AsyncMock(return_value=AsyncMock())
+        msg.answer_document = AsyncMock()
+        name = "test_cloudflare" if which == ("cloudflare",) else "test_tailscale"
+        with patch.object(self.gh.sysinfo, "connectivity", AsyncMock(return_value=[])), \
+                patch.object(probe, name, AsyncMock(return_value=result)), patch.dict(self.gh.RUN, {"keep": None}):
+            await self.gh._run_tests(msg, which)
+            keep = self.gh.RUN["keep"]
+            if keep is not None:
+                keep.cancel()
+        return [c.args[0] for c in msg.answer.await_args_list if c.args]
+
+    async def test_failed_test_keeps_persistent_tunnel(self):
+        self._ts()
+        out = await self.gh.bring_up()
+        self._persist()
+        texts = await self._run_tests({"name": "cloudflare", "ok": False, "error": "boom"})
+        self.assertIn("النفق رجع", texts[-1])
+        self.assertIn(self.TS_URL, texts[-1])
+        self.assertTrue(tunnel.load_state()["persistent"])
+        self.assertTrue(tunnel.pid_alive(out["tailscale"]["pid"], "tailscaled"))
+        self.assertIsNotNone(probe.SERVER["runner"])
+
+    async def test_failed_test_without_persistence_still_stops_everything(self):
+        self._ts()
+        out = await self.gh.bring_up()
+        await self._run_tests({"name": "cloudflare", "ok": False, "error": "boom"})
+        self.assertFalse(tunnel.pid_alive(out["tailscale"]["pid"], "tailscaled"))
+        self.assertIsNone(probe.SERVER["runner"])
+        self.assertIdentityKept()
+
+    async def test_tailscale_test_success_explains_persistence(self):
+        texts = await self._run_tests({"name": "tailscale", "ok": True, "url": self.TS_URL}, ("tailscale",))
+        self.assertIn("وضع الاستمرار مو مفعّل", texts[-1])
+        self.assertIn("تشغيل النفق", texts[-1])
+        self._persist()
+        texts = await self._run_tests({"name": "tailscale", "ok": True, "url": self.TS_URL}, ("tailscale",))
+        self.assertIn("وضع الاستمرار مفعّل", texts[-1])
+
+    # ─── حالة النفق ───
+    async def test_status_shows_standby_and_persistence_hint(self):
+        cf = tunnel.CloudflareQuick()
+        await cf.start(self.port)                                   # رابط Cloudflare قديم محفوظ بالحالة
+        self._ts()
+        await self.gh.bring_up()
+        msg = owner_msg()
+        msg.reply = AsyncMock(return_value=AsyncMock())
+        await self.gh._status(msg)
+        text = msg.reply.return_value.edit_text.await_args.args[0]
+        self.assertIn("بدونه ما يرجع النفق بعد ريستارت لوحة الاستضافة", text)
+        self.assertIn(self.TS_URL, text)
+        self.assertIn("cloudflare</b>: ⏸ احتياط", text)
+        self.assertNotIn("واقفة ❌", text)
+        self._persist()
+        await self.gh._status(msg)
+        self.assertNotIn("بدونه", msg.reply.return_value.edit_text.await_args.args[0])
+
+
 class SecCompatTests(unittest.TestCase):
     def test_foreign_zombie_not_reaped(self):
         import subprocess

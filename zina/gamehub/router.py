@@ -4,7 +4,8 @@
   اختبار النفق         الاختبار الكامل: Cloudflare ثم Tailscale + تقرير + ملف JSON + زر اختبار الجوال
   اختبار كلاودفلير     Cloudflare Quick Tunnel بس
   اختبار تيلسكيل       Tailscale Funnel بس
-  تشغيل النفق          وضع الاستمرار: النفق يبقى شغال ويرجع لحاله بعد ريستارت البوت (لاختبار الاستمرارية)
+  تشغيل النفق          وضع الاستمرار: نفق واحد يبقى شغال ويرجع لحاله بعد أي ريستارت (البوت أو لوحة الاستضافة) —
+                       Tailscale هو الأساسي (رابط ثابت)، و Cloudflare احتياط بس لو Tailscale فشل
   حالة النفق           بعد الريستارت: هل النفق عاش؟ نفس الرابط؟ يشتغل؟
   ايقاف النفق          يوقف كل شي (حالة Tailscale تبقى محفوظة عشان الرابط يبقى نفسه)
 ما يلمس أي نظام ثاني بزينا.
@@ -29,6 +30,14 @@ router = Router(name="gamehub")
 
 BOOT = time.time()
 KEEP_MINUTES = 15
+TS_READY_SECONDS = 60       # tailscaled بعد ريستارت اللوحة: ثواني بـ NoState/Starting قبل Running
+TS_REACH_SECONDS = 120      # Funnel بعد تشغيل من جديد ممكن ياخذ شوي لين يوصل من الإنترنت
+TS_NOT_READY = {
+    "NeedsLogin": "يحتاج تسجيل دخول من جديد (ممكن مفتاح الجهاز انتهى) — اكتب «اختبار تيلسكيل»",
+    "NeedsMachineAuth": "الجهاز ينتظر موافقتك بلوحة Tailscale",
+    "Stopped": "Tailscale موقوف (tailscale down)",
+}
+CF_STANDBY = "⏸ احتياط — واقف لأن Tailscale هو الأساسي (يشتغل بس لو Tailscale فشل)"
 HOST_CHECK = ("فحص الاستضافة", "فحص الاستضافه")
 FULL_TEST = ("اختبار النفق", "اختبار الانفاق", "اختبار الأنفاق")
 CF_TEST = ("اختبار كلاودفلير", "اختبار كلاود فلير", "اختبار cloudflare")
@@ -249,6 +258,8 @@ async def _keep_then_stop(minutes: int) -> None:
     try:
         if not tunnel.load_state().get("persistent"):
             await stop_all()
+        else:
+            await _single_tunnel()          # خلصت مهلة الاختبار بوضع الاستمرار ← نرجع لنفق واحد
     finally:
         _unlock()
 
@@ -258,6 +269,17 @@ def _schedule_keep() -> None:
     if task is not None and not task.done():
         task.cancel()
     RUN["keep"] = asyncio.create_task(_keep_then_stop(KEEP_MINUTES), name="gamehub-keep")
+
+
+async def _single_tunnel() -> None:
+    """وضع الاستمرار = نفق واحد: لو Tailscale شغال وجاهز، Cloudflare (اللي شغّله اختبار) يوقف."""
+    ts = tunnel.Tailscale()
+    if not (ts.adopt() and ts.url):
+        return
+    if (await ts.status()).get("BackendState") == "Running":
+        cf = tunnel.CloudflareQuick()
+        if cf.adopt():
+            await cf.stop()
 
 
 async def stop_all() -> None:
@@ -351,13 +373,23 @@ async def _run_tests(message: Message, which: tuple[str, ...]) -> None:
     urls = {("Tailscale" if r["name"] == "tailscale" else "Cloudflare"): (r.get("restart_url") or r.get("url"))
             for r in results if r.get("ok")}
     markup = _phone_markup(urls)
+    persistent = bool(tunnel.load_state().get("persistent"))
     if markup is not None:
         _schedule_keep()
+        keep = (f"♾ وضع الاستمرار مفعّل: بعد {KEEP_MINUTES} دقيقة يرجع نفق واحد بس (Tailscale الأساسي لو شغال)."
+                if persistent else
+                f"النفق يبقى شغال {KEEP_MINUTES} دقيقة وبعدها يوقف لحاله (أو <code>ايقاف النفق</code>).\n"
+                "⚠️ وضع الاستمرار مو مفعّل — لو تبي النفق يرجع لحاله بعد أي ريستارت (حتى من لوحة الاستضافة) "
+                "اكتب <code>تشغيل النفق</code>.")
         await message.answer(
             f"📱 <b>آخر خطوة: اختبار من جوالك</b>\nاضغط الزر — تنفتح صفحة الاختبار كـ Mini App داخل تلجرام، "
-            f"وتتحقق من هويتك بالسيرفر وتقيس WebSocket من جوالك أنت، والنتيجة توصلني هنا.\n"
-            f"النفق يبقى شغال {KEEP_MINUTES} دقيقة وبعدها يوقف لحاله (أو <code>ايقاف النفق</code>).",
+            f"وتتحقق من هويتك بالسيرفر وتقيس WebSocket من جوالك أنت، والنتيجة توصلني هنا.\n{keep}",
             reply_markup=markup)
+    elif persistent:
+        # وضع الاستمرار مفعّل: فشل الاختبار ما يطفي النفق — نرجّع النفق الأساسي زي ما كان
+        out = await bring_up()
+        await message.answer("\n".join(["♾ <b>وضع الاستمرار مفعّل — الاختبار فشل بس النفق رجع:</b>", *_up_lines(out)]),
+                             disable_web_page_preview=True)
     else:
         await stop_all()
 
@@ -431,30 +463,62 @@ async def ts_test(message: Message):
 
 
 # ═══════════════════════════ وضع الاستمرار (اختبار ريستارت البوت) ═══════════════════════════
+async def _reachable(url: str, timeout: float) -> bool:
+    """فحص خفيف: /zp/ping يوصل عبر الرابط العام (بدون تحميل ولا اتصالات كثيرة)."""
+    import aiohttp
+
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=20, sock_read=30)) as session:
+        return bool((await probe.wait_ready(session, probe._client_base(url), timeout)).get("ok"))
+
+
+async def _no_consent(_url: str) -> None:
+    raise tunnel.TunnelError("Funnel يبي موافقة — اكتب «اختبار تيلسكيل» أول")
+
+
+async def _bring_up_tailscale(ts: tunnel.Tailscale, port: int, out: dict) -> None:
+    """يرجّع Tailscale بنفس الجهاز = نفس الرابط. ملفات ts-state (هوية الجهاز) ما تنلمس أبداً: لا مسح ولا logout."""
+    adopted = ts.adopt()
+    try:
+        if not await ts.trusted():          # #3: أي برنامج ما انتحقق من بصمته ما يشتغل (ولا نكمل عليه لو حي)
+            if adopted:
+                await ts.stop_daemon()
+                adopted = False
+            await ts.ensure()
+        await ts.start_daemon()
+        st = await ts.wait_running(TS_READY_SECONDS)
+        backend = st.get("BackendState") or "?"
+        if backend != "Running":
+            raise tunnel.TunnelError(TS_NOT_READY.get(backend, f"Tailscale ما جهز خلال {TS_READY_SECONDS} ثانية (الحالة: {backend})"))
+        entry = tunnel.load_state().get("tailscale") or {}
+        url = entry.get("url") or ""
+        if not adopted or not url or entry.get("port") != port:
+            # عملية جديدة (ريستارت اللوحة، أو بعد «ايقاف النفق» اللي يصفّر Funnel): نرجّع Funnel على نفس الجهاز
+            url = await ts.funnel(port, _no_consent)
+        if not await _reachable(url, TS_REACH_SECONDS):
+            raise tunnel.TunnelError(f"رابط Tailscale ما وصل من الإنترنت خلال {TS_REACH_SECONDS} ثانية")
+        out["tailscale"] = {"url": url, "adopted": adopted, "pid": ts.pid}
+    except Exception as exc:  # noqa: BLE001
+        out["tailscale_error"] = str(exc)[:300]
+        try:                                # Cloudflare بيكمل بداله — نفق واحد بس (Funnel وهوية الجهاز يبقون محفوظين)
+            await ts.stop(reset_funnel=False)
+        except Exception:  # noqa: BLE001
+            log.exception("ZEENA PLAY: إيقاف tailscaled بعد الفشل")
+
+
 async def bring_up(prefer_ts: bool = True) -> dict:
-    """يشغّل سيرفر الاختبار + النفق (يتبنى العملية لو عاشت بعد الريستارت). يرجع وصف اللي صار."""
+    """يشغّل سيرفر الاختبار + نفق واحد (يتبنى العملية لو عاشت بعد الريستارت). يرجع وصف اللي صار.
+    Tailscale هو الأساسي والوحيد لو نجح؛ Cloudflare احتياط بس لو Tailscale فشل (أو مو متجهز)."""
     port = await probe.start_server()
     out: dict = {"port": port}
     ts = tunnel.Tailscale()
     if prefer_ts and ts.state_dir.exists() and ts.tailscaled.exists():
-        adopted = ts.adopt()
-        try:
-            if not await ts.trusted():          # #3: أي برنامج ما انتحقق من بصمته ما يشتغل (ولا نكمل عليه لو حي)
-                if adopted:
-                    await ts.stop_daemon()
-                    adopted = False
-                await ts.ensure()
-            await ts.start_daemon()
-            st = await ts.status()
-            if st.get("BackendState") == "Running":
-                url = (tunnel.load_state().get("tailscale") or {}).get("url") or ""
-                if not url or (tunnel.load_state().get("tailscale") or {}).get("port") != port:
-                    async def _no(url_: str) -> None:
-                        raise tunnel.TunnelError("Funnel يبي موافقة — شغّل «اختبار تيلسكيل» أول")
-                    url = await ts.funnel(port, _no)
-                out["tailscale"] = {"url": url, "adopted": adopted, "pid": ts.pid}
-        except Exception as exc:  # noqa: BLE001
-            out["tailscale_error"] = str(exc)[:300]
+        await _bring_up_tailscale(ts, port, out)
+    if out.get("tailscale"):
+        cf = tunnel.CloudflareQuick()
+        if cf.adopt():                      # كان شغال (من قبل أو بعد اختبار) — نوقفه: ما نشغّل النفقين مع بعض
+            await cf.stop()
+        out["cloudflare_standby"] = True
+        return out
     cf = tunnel.CloudflareQuick()
     adopted = cf.adopt()
     if adopted and not await tunnel.binary_trusted_async(cf.bin, tunnel.CLOUDFLARED_VERSION):
@@ -463,7 +527,7 @@ async def bring_up(prefer_ts: bool = True) -> dict:
     entry = tunnel.load_state().get("cloudflare") or {}
     if adopted and entry.get("port") == port:
         out["cloudflare"] = {"url": cf.url, "adopted": True, "pid": cf.pid}
-    else:                                   # نشغّل Cloudflare بعد (عشان نقارن الاثنين بعد الريستارت)
+    else:                                   # Tailscale فشل أو مو متجهز ← Cloudflare الاحتياطي
         try:
             await cf.ensure()
             url = await cf.start(port)
@@ -471,6 +535,18 @@ async def bring_up(prefer_ts: bool = True) -> dict:
         except Exception as exc:  # noqa: BLE001
             out["cloudflare_error"] = str(exc)[:300]
     return out
+
+
+def _up_lines(out: dict) -> list[str]:
+    lines = []
+    for name in ("tailscale", "cloudflare"):
+        if info := out.get(name):
+            lines.append(f"• {name}: {probe._esc(info['url'])}")
+        elif name == "cloudflare" and out.get("cloudflare_standby"):
+            lines.append(f"• cloudflare: {CF_STANDBY}")
+        elif err := out.get(f"{name}_error"):
+            lines.append(f"• {name}: ❌ {probe._esc(err)}")
+    return lines
 
 
 @router.message(_Cmd(KEEP_ON))
@@ -494,12 +570,7 @@ async def _keep_on(message: Message) -> None:
     state = tunnel.load_state()
     state.update(persistent=True, persist_since=time.time())
     tunnel.save_state(state)
-    lines = ["♾ <b>النفق شغال بوضع الاستمرار</b>"]
-    for name in ("tailscale", "cloudflare"):
-        if info := out.get(name):
-            lines.append(f"• {name}: {probe._esc(info['url'])}")
-        elif err := out.get(f"{name}_error"):
-            lines.append(f"• {name}: ❌ {probe._esc(err)}")
+    lines = ["♾ <b>النفق شغال بوضع الاستمرار</b>", *_up_lines(out)]
     lines.append("\nالحين جرّب: <code>اعادة تشغيل البوت</code> (أو ريستارت من لوحة الاستضافة) وبعدها <code>حالة النفق</code> "
                  "— بقولك هل النفق عاش بعد الريستارت، وهل الرابط نفسه، وهل يشتغل.")
     await wait.edit_text("\n".join(lines), disable_web_page_preview=True)
@@ -526,6 +597,8 @@ async def _status(message: Message) -> None:
     bot_up = time.time() - BOOT
     lines = [f"🔎 <b>حالة النفق</b> — البوت شغال من {int(bot_up // 60)} دقيقة و{int(bot_up % 60)} ثانية",
              f"• وضع الاستمرار: {'مفعّل ♾' if state.get('persistent') else 'مو مفعّل'}"]
+    if not state.get("persistent"):
+        lines.append("  ⚠️ بدونه ما يرجع النفق بعد ريستارت لوحة الاستضافة — اكتب <code>تشغيل النفق</code>")
     report = RUN.get("startup_report") or {}
     if report:
         lines.append(f"• وقت ما اشتغل البوت: {probe._esc(report.get('summary', ''))}")
@@ -536,6 +609,9 @@ async def _status(message: Message) -> None:
         if not entry.get("url"):
             continue
         alive = obj.adopt()
+        if not alive and obj.key == "cloudflare" and "tailscale" in urls:
+            lines.append(f"\n<b>cloudflare</b>: {CF_STANDBY}")
+            continue
         age = sysinfo.process_age_seconds(obj.pid) if alive else None
         survived = alive and age is not None and age > bot_up + 2
         check = await probe.full_check(entry["url"], ready_timeout=60, hold=0) if alive else {}
@@ -596,8 +672,10 @@ async def _after_start(bot: Bot) -> None:
         if info:
             same = "نفس الرابط" if info["url"] == old.get(name) else "رابط جديد"
             parts.append(f"{name}: {'العملية عاشت' if info.get('adopted') else 'انعاد تشغيلها'} ({same})")
-        elif out.get(f"{name}_error"):
-            parts.append(f"{name}: فشل")
+        elif name == "cloudflare" and out.get("cloudflare_standby"):
+            parts.append("cloudflare: احتياط (واقف — Tailscale هو الأساسي)")
+        elif err := out.get(f"{name}_error"):
+            parts.append(f"{name}: فشل — {err[:150]}")
     RUN["startup_report"] = {"summary": "، ".join(parts) or "—", "t": time.time()}
     owner = _owner_id()
     if owner:
