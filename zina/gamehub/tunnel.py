@@ -56,6 +56,8 @@ BOT_TOKEN_RE = re.compile(r"(?<![0-9])\d{6,12}:[A-Za-z0-9_-]{30,}")     # شكل
 
 QUICK_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 TS_LOGIN_RE = re.compile(r"https://login\.tailscale\.com/\S+")
+# حالات tailscaled «المستقرة»: Running = جاهز، والباقي يبي تدخّل منك — غيرها (NoState/Starting) يعني لسا يقوم
+TS_SETTLED = ("Running", "NeedsLogin", "NeedsMachineAuth", "Stopped")
 
 Notify = Callable[[str], Awaitable[None]]
 
@@ -538,6 +540,16 @@ class Tailscale:
             if (await self.status()).get("BackendState"):
                 return
         raise TunnelError("tailscaled ما رد خلال 30 ثانية:\n" + tail(self.log))
+
+    async def wait_running(self, timeout: float = 60) -> dict:
+        """بعد تشغيل tailscaled من جديد (ريستارت لوحة الاستضافة يقتل كل العمليات) الحالة تمر ثواني بـ
+        NoState/Starting قبل Running — ننتظرها بدل ما نحسبها فشل. حالات تبي تدخّل منك (تسجيل دخول/موافقة/down) نرجعها فوراً."""
+        deadline = time.monotonic() + timeout
+        while True:
+            st = await self.status()
+            if st.get("BackendState") in TS_SETTLED or time.monotonic() >= deadline:
+                return st
+            await asyncio.sleep(1)
 
     async def login(self, on_url: Notify, *, timeout: float = 600) -> dict:
         st = await self.status()
