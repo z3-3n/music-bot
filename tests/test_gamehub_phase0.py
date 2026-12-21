@@ -1186,6 +1186,108 @@ class PhoneWsPageTests(TunnelHarness):
                          (6, 5, "too_many", 4009))
 
 
+# صفحة الاختبار كاملة (مو wsTest بس): نشغّل سكربت probe.html كما هو بـ node مع DOM بسيط وinitData موقّع،
+# ونضغط «إعادة الاختبار» بنداء onclick مباشرة (يعني نختبر الحماية بالكود نفسه، مو بس إن المتصفح يتجاهل الزر المعطّل).
+PAGE_DRIVER = r"""
+const fs = require("fs");
+const cfg = JSON.parse(process.argv[process.argv.length - 1]);
+const js = fs.readFileSync(cfg.page, "utf8").split("<script>")[1].split("</script>")[0];
+const els = {};
+function el(id){ return els[id] || (els[id] = {textContent: id === "again" ? "🔁 إعادة الاختبار" : "…", className: "", disabled: false, onclick: null}); }
+// cfg.busyClicks: ضغطة أول ما يبدأ التشغيل (قبل WebSocket) + ضغطة بنص WebSocket (لما توصل 5/20) — مربوطة بحالة الصفحة مو بالوقت
+let wsText = "…", midClicked = false;
+Object.defineProperty(el("ws"), "textContent", {get(){ return wsText; }, set(v){ wsText = v;
+  if (cfg.busyClicks && !midClicked && v.indexOf("5/20") !== -1) { midClicked = true; click("busy-ws"); } }});
+// نعدّ كم تشغيل خلص (سطر «الإرسال للبوت» أخذ قيمته النهائية) — ننتظر كل تشغيل بدأ، بغض النظر عن حالة الزر
+let sendText = "…", finished = 0;
+Object.defineProperty(el("send"), "textContent", {get(){ return sendText; }, set(v){ sendText = v; finished++; }});
+global.document = {getElementById: el};
+global.location = {origin: cfg.origin, hash: ""};
+global.window = {Telegram: {WebApp: {initData: cfg.initData, platform: "android", version: "8.0", ready(){}, expand(){}}}};
+global.Telegram = window.Telegram;
+const RealWS = WebSocket, log = {ws: [], clicks: []};
+global.WebSocket = function(url){ log.ws.push(url); return new RealWS(url); };
+function click(kind){ const b = el("again"); log.clicks.push({kind, disabled: b.disabled, text: b.textContent}); b.onclick(); }
+(0, eval)(js);
+if (cfg.busyClicks) click("busy-start");
+const started = Date.now();
+let idleClicks = 0;
+const timer = setInterval(() => {
+  const b = el("again"), late = Date.now() - started;
+  if (late > 40000) { log.timeout = true; } else if (b.disabled || !log.ws.length || finished < log.ws.length) return;
+  else if (idleClicks < (cfg.idleClicks || 0)) { idleClicks++; click("idle"); return; }
+  clearInterval(timer);
+  log.finished = finished;
+  log.end = {disabled: b.disabled, text: b.textContent, send: el("send").textContent, ws_row: el("ws").textContent};
+  console.log(JSON.stringify(log));
+  process.exit(0);
+}, 20);
+"""
+
+
+@unittest.skipUnless(NODE, "node with WebSocket not available")
+class PhonePageRunTests(TunnelHarness):
+    """تشغيلين للاختبار ما يختلطون: ضغط الزر والاختبار شغال يتجاهَل، والزر معطّل لين يخلص، وكل تشغيل نتيجته له."""
+
+    async def run_page(self, origin=None, **cfg) -> tuple[dict, list[dict]]:
+        got = []
+
+        async def on_phone(user, results, host):
+            got.append(results)
+
+        init = signed({"auth_date": str(int(time.time())), "user": json.dumps({"id": 3, "first_name": "U"})})
+        cfg.update(page=str(PAGE), origin=origin or f"http://127.0.0.1:{self.port}", initData=init)
+        with patch("zina.config.BOT_TOKEN", TOKEN), patch("zina.config.OWNER_IDS", {3}), \
+                patch.dict(probe.SERVER, {"on_phone": on_phone}):
+            proc = await asyncio.create_subprocess_exec(*NODE, "-e", PAGE_DRIVER, "--", json.dumps(cfg),
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await asyncio.wait_for(proc.communicate(), 60)
+            await probe.drain_tasks(5)
+        self.assertEqual(proc.returncode, 0, err.decode())
+        log = json.loads(out.decode().strip().splitlines()[-1])
+        self.assertNotIn("timeout", log)
+        return log, got
+
+    def assert_seen_20(self, results: dict):
+        self.assertEqual((results["ws"], results["ws_count"]), ("ok", 20))
+        self.assertEqual((results["srv_ws"], results["srv_ws_open"], results["srv_ws_in"], results["srv_ws_out"]),
+                         ("seen", True, 20, 20))
+
+    async def test_click_while_running_is_ignored(self):
+        # ضغطات «إعادة الاختبار» والاختبار شغال (قبل WebSocket وبنصه) — قبل الإصلاح هذا يعطي رسالتين، الثانية «ما وصله أي اتصال»
+        log, got = await self.run_page(busyClicks=True)
+        self.assertEqual([c["kind"] for c in log["clicks"]], ["busy-start", "busy-ws"])
+        # العَرَض الأصلي: قبل الإصلاح تطلع هنا ['seen', 'none', ...] — نتيجة «WebSocket ✅ 20/20» والسيرفر «ما وصله أي اتصال»
+        self.assertEqual([r.get("srv_ws") for r in got], ["seen"])
+        self.assertEqual(len(log["ws"]), 1)                       # اتصال WebSocket واحد بس
+        self.assert_seen_20(got[0])                               # والسيرفر شاف نفس الاتصال (مو «none»)
+        self.assertTrue(all(c["disabled"] for c in log["clicks"]))          # الزر كان معطّل وقت كل ضغطة
+        self.assertTrue(all("شغال" in c["text"] for c in log["clicks"]))
+        self.assertEqual((log["end"]["disabled"], log["end"]["text"]), (False, "🔁 إعادة الاختبار"))   # ورجع بعد ما خلص
+        self.assertIn("وصلت النتيجة", log["end"]["send"])
+
+    async def test_two_runs_keep_separate_results(self):
+        # تشغيل ثاني بعد ما يخلص الأول (الزر رجع): كل تشغيل برقمه ونتيجته، والسيرفر شاف الاثنين
+        log, got = await self.run_page(idleClicks=1)
+        self.assertEqual([c["kind"] for c in log["clicks"]], ["idle"])
+        self.assertFalse(log["clicks"][0]["disabled"])
+        tids = [url.split("?t=", 1)[1] for url in log["ws"]]
+        self.assertEqual(len(tids), 2)
+        self.assertNotEqual(tids[0], tids[1])                     # كل تشغيل برقم اختبار مختلف
+        self.assertEqual(len(got), 2)
+        for results in got:                                       # ولا وحدة طلعت «ما وصله أي اتصال»
+            self.assert_seen_20(results)
+        self.assertEqual(probe.WS_TRACES, {})                     # والسجلين انقروا وانمسحوا (ما بقى شي معلّق)
+
+    async def test_button_comes_back_after_network_failure(self):
+        # السيرفر ما يرد أبد (منفذ مسكّر): كل الطلبات تفشل — بس الزر لازم يرجع يشتغل، وما ينقفل للأبد
+        log, got = await self.run_page(origin=f"http://127.0.0.1:{tunnel_free_port()}")
+        self.assertEqual(got, [])
+        self.assertEqual((log["end"]["disabled"], log["end"]["text"]), (False, "🔁 إعادة الاختبار"))
+        self.assertIn("شبكة", log["end"]["send"])
+        self.assertIn("❌", log["end"]["ws_row"])
+
+
 def tunnel_free_port() -> int:
     return probe.free_port()
 

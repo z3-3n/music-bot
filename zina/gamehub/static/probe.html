@@ -14,6 +14,7 @@ display:flex;justify-content:space-between;gap:10px;align-items:center}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
 button{width:100%;margin-top:14px;padding:14px;border:0;border-radius:14px;font-size:1em;
 background:var(--tg-theme-button-color,#7b5cff);color:var(--tg-theme-button-text-color,#fff)}
+button:disabled{opacity:.55}
 </style></head><body>
 <h1>🎮 ZEENA PLAY — اختبار الجوال</h1>
 <div class="row"><b>داخل تلجرام (Mini App)</b><span class="v" id="tg">…</span></div>
@@ -67,7 +68,11 @@ function wsTest(url, opt){
 }
 /*WSTEST-END*/
 (function(){
-  var W = window.Telegram && Telegram.WebApp, base = location.origin, results = {};
+  // كل تشغيل له نتائجه الخاصة (متغير محلي داخل run) — وتشغيل واحد بس بنفس الوقت:
+  // قبل كذا كان فيه متغير نتائج واحد للصفحة، فلو اشتغل الاختبار مرتين فوق بعض ينرسل نفس رقم الاختبار مرتين
+  // والسيرفر (اللي يقرأ السجل مرة وحدة) يقول بالثانية «ما وصله أي اتصال» مع إن WebSocket نجح.
+  var W = window.Telegram && Telegram.WebApp, base = location.origin, running = false;
+  var btn = document.getElementById("again"), BTN_IDLE = btn.textContent, BTN_BUSY = "⏳ الاختبار شغال…";
   function set(id, text, ok){var e=document.getElementById(id);e.textContent=text;e.className="v "+(ok===true?"ok":ok===false?"bad":"");}
   function initData(){
     if (W && W.initData) return W.initData;
@@ -86,7 +91,7 @@ function wsTest(url, opt){
   }
   var WS_LABEL = {open_timeout: "ما انفتح خلال 20ث", msg_timeout: "رسالة ما رجعت خلال 10ث", total_timeout: "تعدّى 60ث",
                   error: "خطأ اتصال", closed: "انقطع", bad_reply: "رد غلط", open_failed: "ما بدأ الاتصال"};
-  function runWs(){
+  function runWs(results){
     var tid = rid();
     results.ws_tid = tid;
     set("ws", "⏳ يفتح الاتصال…", null);
@@ -105,8 +110,11 @@ function wsTest(url, opt){
                  " — " + r.count + "/20" + (r.close_code ? " — كود " + r.close_code : ""), false);
       });
   }
+  function setBusy(busy){ running = busy; btn.disabled = busy; btn.textContent = busy ? BTN_BUSY : BTN_IDLE; }
   function run(){
-    results = {ua: navigator.userAgent.slice(0, 120), platform: W ? W.platform : "", version: W ? W.version : ""};
+    if (running) return;                      // تشغيل ثاني والأول لسا ما خلص = نتجاهله
+    setBusy(true);
+    var results = {ua: navigator.userAgent.slice(0, 120), platform: W ? W.platform : "", version: W ? W.version : ""};
     var data = initData();
     set("tg", data ? "نعم ✅ " + (W ? W.platform : "") : "لا — افتح الصفحة من زر زينا", !!data);
     results.in_telegram = !!data;
@@ -114,7 +122,7 @@ function wsTest(url, opt){
       results.auth = j.ok ? "ok" : (j.reason || "fail");
       set("auth", j.ok ? "✅ " + (j.name || j.id) : "❌ " + (j.reason || j._status), !!j.ok);
     }).catch(function(){ results.auth = "network"; set("auth", "❌ شبكة", false); })
-    .then(runWs).then(function(){
+    .then(function(){ return runWs(results); }).then(function(){
       var t0 = performance.now();
       return fetch(base + "/zp/blob?kb=512&r=" + Math.random(), {cache:"no-store"}).then(function(r){return r.arrayBuffer();})
         .then(function(b){ var s=(performance.now()-t0)/1000; results.dl_kb_s = Math.round(b.byteLength/1024/s);
@@ -123,10 +131,11 @@ function wsTest(url, opt){
     }).then(function(){
       if (!data) { set("send", "— (بدون initData ما نرسل)", null); return; }
       return post({initData: data, results: results}).then(function(j){ set("send", j.ok ? "✅ وصلت النتيجة لزينا" : "❌", !!j.ok); });
-    });
+    }).catch(function(){ set("send", "❌ شبكة", false); })
+    .then(function(){ setBusy(false); });     // الزر يرجع يشتغل دايماً بعد ما يخلص التشغيل — حتى لو صار خطأ
   }
   if (W) { W.ready(); W.expand(); }
-  document.getElementById("again").onclick = run;
+  btn.onclick = run;
   run();
 })();
 </script>
