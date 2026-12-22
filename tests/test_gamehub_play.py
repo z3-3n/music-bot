@@ -156,9 +156,9 @@ class SquaresTests(unittest.TestCase):
 class CatalogTests(unittest.TestCase):
     def test_available_games_and_soon_games(self):
         items = {i["id"]: i for i in catalog()}
-        self.assertEqual({k for k, v in items.items() if v["status"] == "available"}, {"connect4", "squares"})
+        self.assertEqual({k for k, v in items.items() if v["status"] == "available"}, {"connect4", "squares", "xo"})
         self.assertTrue(any(v["status"] == "soon" for v in items.values()))
-        self.assertEqual(set(GAMES), {"connect4", "squares"})
+        self.assertEqual(set(GAMES), {"connect4", "squares", "xo"})
 
 
 # ═══════════════════════════ الغرف ═══════════════════════════
@@ -488,7 +488,7 @@ class WsTests(unittest.IsolatedAsyncioTestCase):
         b, _ = await self.login(B, start_param="r_AAAAAA")
         self.assertEqual(wa["me"]["id"], A["id"])
         self.assertEqual(wa["bot"], "z3_3nbot")
-        self.assertEqual({g["id"] for g in wa["games"] if g["status"] == "available"}, {"connect4", "squares"})
+        self.assertEqual({g["id"] for g in wa["games"] if g["status"] == "available"}, {"connect4", "squares", "xo"})
         with patch("zina.gamehub.play.rooms.secrets.randbelow", return_value=0):
             await a.send_json({"t": "create", "game": "connect4"})
             code = (await self.recv(a, "room"))["room"]["code"]

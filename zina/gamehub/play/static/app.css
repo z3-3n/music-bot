@@ -29,7 +29,10 @@ h2{margin:18px 0 10px;font-size:1.15em}
 
 .games{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .game-card{background:var(--bg2);border:0;border-radius:var(--radius);padding:14px 10px;color:var(--text);
-  text-align:center;font:inherit;cursor:pointer;position:relative;transition:transform .1s}
+  text-align:center;font:inherit;cursor:pointer;position:relative;transition:transform .1s;user-select:none}
+.game-card .help{position:absolute;top:6px;inset-inline-start:6px;width:30px;height:30px;border-radius:50%;border:0;
+  background:rgba(150,150,170,.18);color:var(--text);font-size:.95em;cursor:pointer;line-height:30px;padding:0}
+.game-card .gp{font-size:.7em;color:var(--muted);margin-top:4px}
 .game-card:active{transform:scale(.97)}
 .game-card .ge{font-size:2.1em}
 .game-card .gt{font-weight:700;margin-top:4px}
@@ -68,7 +71,35 @@ h2{margin:18px 0 10px;font-size:1.15em}
 .vs{font-weight:800;color:var(--muted);font-size:.85em}
 .turn{text-align:center;margin:12px 0;font-weight:700;min-height:1.4em}
 .turn.mine{color:#3cc878}
-.game-actions{display:flex;justify-content:space-between;align-items:center;margin-top:12px}
+.game-actions{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:12px;flex-wrap:wrap}
+.players{flex-wrap:wrap}
+.players .player{min-width:28%}
+
+/* غرفة انتظار اللعبة الجماعية */
+.lobby{background:var(--bg2);border-radius:var(--radius);padding:12px;margin:10px 0;text-align:start}
+.lobby-players{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.lobby-player{display:flex;align-items:center;gap:8px}
+.lobby-player .dot{width:12px;height:12px;border-radius:50%;flex:none}
+
+/* XO */
+.xo{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:330px;margin:0 auto;touch-action:manipulation}
+.xo-cell{aspect-ratio:1;border-radius:14px;background:var(--bg2);display:flex;align-items:center;justify-content:center;
+  font-size:2.6em;font-weight:800;cursor:pointer;border:0;color:var(--text);font-family:inherit}
+.xo-cell.s0{color:var(--p0)}
+.xo-cell.s1{color:var(--sq1)}
+.xo-cell.last{animation:fade .2s}
+.xo-cell.win{background:rgba(60,200,120,.25)}
+.xo.locked .xo-cell{cursor:default}
+
+/* شرح اللعبة */
+.rules-card{background:var(--bg);border-radius:20px;padding:18px;width:100%;max-width:440px;max-height:85vh;overflow-y:auto;animation:fade .2s}
+.rules-head{display:flex;align-items:center;gap:10px}
+.rules-head h2{margin:0}
+.rules-emoji{font-size:2em}
+.rules-body h3{font-size:.95em;margin:14px 0 4px}
+.rules-body p,.rules-body ol{margin:0;line-height:1.75;font-size:.93em}
+.rules-body ol{padding-inline-start:20px}
+.rules-body .ex{background:var(--bg2);border-radius:12px;padding:10px}
 
 /* كونكت فور */
 .c4{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;background:#2b4bd8;padding:7px;border-radius:16px;

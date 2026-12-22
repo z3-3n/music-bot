@@ -13,8 +13,11 @@
     not_your_turn: "مو دورك", stale: "الحركة وصلت متأخرة", col_full: "العمود مليان",
     taken: "الخط مرسوم من قبل", bad_col: "حركة غير صحيحة", bad_line: "حركة غير صحيحة",
     bad_move: "حركة غير صحيحة", not_playing: "المباراة مو شغالة", server_full: "السيرفر مزحوم الحين، جرّب بعد شوي",
-    bad_game: "اللعبة مو متاحة", not_player: "ما أنت لاعب بهالغرفة", bad_request: "طلب غير صحيح"
+    bad_game: "اللعبة مو متاحة", not_player: "ما أنت لاعب بهالغرفة", bad_request: "طلب غير صحيح",
+    bad_cell: "حركة غير صحيحة", not_host: "صاحب الغرفة بس يقدر يبدأ", not_waiting: "اللعبة بدأت",
+    need_players: "العدد ما كمل للحين", out: "طلعت من هالمباراة", cell_taken: "الخانة مو فاضية"
   };
+  var SEAT_COLORS = ["var(--p0)", "var(--sq1)", "#3cc878", "#ffc93c", "#b06cff", "#ff8a3c", "#3ce0d0", "#ff6cc8"];
 
   var S = { sock: null, me: null, games: [], room: null, bot: "", stats: { played: 0, won: 0 },
             hint: "", tries: 0, stop: false, left: null, leftAt: 0, pending: false, dismissed: "", counted: "" };
@@ -112,7 +115,8 @@
         $("loading-text").textContent = "⚠️ ما قدرنا نتحقق من حسابك — سكّر الصفحة وافتحها من جديد من زر زينا.";
         return;
       }
-      toast(ERR[m.reason] || "صار خطأ، جرّب مرة ثانية");
+      var reason = m.reason === "taken" && S.room && S.room.game === "xo" ? "cell_taken" : m.reason;
+      toast(ERR[reason] || "صار خطأ، جرّب مرة ثانية");
       if (S.room) setRoom(S.room);
     }
   }
@@ -127,12 +131,19 @@
     var grid = $("games");
     grid.textContent = "";
     S.games.forEach(function (g) {
-      var card = el("button", "game-card" + (g.status === "available" ? "" : " soon"));
+      var card = el("div", "game-card" + (g.status === "available" ? "" : " soon"));
+      card.setAttribute("role", "button");
+      card.setAttribute("tabindex", "0");
       card.appendChild(el("div", "ge", g.emoji));
       card.appendChild(el("div", "gt", g.title));
       card.appendChild(el("div", "gb", g.blurb || ""));
+      if (g.rules) card.appendChild(el("div", "gp", "👥 " + g.rules.players));
       card.appendChild(el("span", "badge", g.status === "available" ? "متاحة ✅" : "قريباً"));
       if (g.status === "available") {
+        var help = el("button", "help", "❔");
+        help.setAttribute("aria-label", "شرح اللعبة");
+        help.addEventListener("click", function (ev) { ev.stopPropagation(); showRules(g.id); });
+        card.appendChild(help);
         card.addEventListener("click", function () {
           if (isActive(S.room)) { setRoom(S.room); return; }
           send({ t: "create", game: g.id });
@@ -141,6 +152,35 @@
       grid.appendChild(card);
     });
   }
+
+  // ─── ❔ شرح اللعبة ───
+  function showRules(gameId) {
+    var g = gameOf(gameId);
+    if (!g || !g.rules) return;
+    var r = g.rules, body = $("rules-body");
+    $("rules-emoji").textContent = g.emoji;
+    $("rules-title").textContent = "شرح " + g.title;
+    body.textContent = "";
+    function section(title, text, cls) {
+      if (!text) return;
+      body.appendChild(el("h3", null, title));
+      body.appendChild(el("p", cls || null, text));
+    }
+    section("🎯 الهدف", r.goal);
+    section("👥 عدد اللاعبين", r.players);
+    if (r.how && r.how.length) {
+      body.appendChild(el("h3", null, "🕹 طريقة اللعب"));
+      var ol = el("ol");
+      r.how.forEach(function (step) { ol.appendChild(el("li", null, step)); });
+      body.appendChild(ol);
+    }
+    section("🏆 كيف تفوز", r.win);
+    section("🤝 التعادل", r.draw);
+    section("⏱ مدة الجولة", r.round);
+    section("💡 مثال", r.example, "ex");
+    $("rules").classList.remove("hidden");
+  }
+  function hideRules() { $("rules").classList.add("hidden"); }
 
   function goHome() {
     $("result").classList.add("hidden");
@@ -166,29 +206,99 @@
     $("wait-emoji").textContent = room.emoji;
     $("wait-title").textContent = room.title;
     $("wait-code").textContent = room.code;
+    var group = (room.max || 2) > 2;                  // لعبة جماعية ← غرفة انتظار فيها الأسماء وزر «ابدأ»
+    $("lobby").classList.toggle("hidden", !group);
+    $("wait-text").textContent = group ? "ننتظر باقي اللاعبين…" : "ننتظر خصمك يدخل…";
+    $("cancel-btn").textContent = room.seat === 0 ? "❌ إلغاء الغرفة" : "🚪 اطلع من الغرفة";
+    if (!group) return;
+    $("lobby-count").textContent = "👥 " + room.players.length + " من " + room.max + " (أقل شي " + room.min + ")";
+    var list = $("lobby-players");
+    list.textContent = "";
+    room.players.forEach(function (p, i) {
+      var row = el("div", "lobby-player");
+      var dot = el("span", "dot");
+      dot.style.background = colorVar(room, i);
+      row.appendChild(dot);
+      row.appendChild(el("span", null, p.name + (i === 0 ? " 👑" : "") + (i === room.seat ? " (أنت)" : "")));
+      list.appendChild(row);
+    });
+    var canStart = room.seat === 0 && room.players.length >= room.min;
+    $("start-btn").classList.toggle("hidden", !canStart);
   }
 
-  function colorVar(room, seat) { return room.game === "squares" ? (seat ? "var(--sq1)" : "var(--sq0)") : (seat ? "var(--p1)" : "var(--p0)"); }
+  function colorVar(room, seat) {
+    if ((room.max || 2) <= 2) {
+      if (room.game === "squares") return seat ? "var(--sq1)" : "var(--sq0)";
+      if (room.game === "xo") return seat ? "var(--sq1)" : "var(--p0)";
+      return seat ? "var(--p1)" : "var(--p0)";
+    }
+    return SEAT_COLORS[seat % SEAT_COLORS.length];
+  }
 
   function renderGame(room) {
     var playing = room.status === "playing";
-    for (var i = 0; i < 2; i++) {
-      var box = $("p" + i), p = room.players[i];
-      box.classList.toggle("active", playing && room.turn === i);
-      box.querySelector(".dot").style.background = colorVar(room, i);
-      box.querySelector(".pname").textContent = p ? p.name + (i === room.seat ? " (أنت)" : "") : "…";
+    var bar = $("players");
+    bar.textContent = "";
+    room.players.forEach(function (p, i) {
+      if (i === 1 && room.players.length === 2) bar.appendChild(el("div", "vs", "VS"));
+      var box = el("div", "player");
+      box.id = "p" + i;
+      box.classList.toggle("active", playing && room.turn === i && !p.out);
+      var dot = el("span", "dot");
+      dot.style.background = colorVar(room, i);
+      box.appendChild(dot);
+      var mark = room.game === "xo" && room.state && room.state.x != null ? (room.state.x === i ? "❌ " : "⭕ ") : "";
+      box.appendChild(el("span", "pname", mark + p.name + (i === room.seat ? " (أنت)" : "")));
       var state = "";
-      if (p && room.game === "squares" && room.state) state = "▪️ " + room.state.score[i] + " مربع";
-      if (p && playing && p.away != null) state = "🔌 يرجع خلال " + p.away + "ث";
-      else if (p && playing && !p.online && !state) state = "غير متصل";
-      box.querySelector(".pstate").textContent = state;
-    }
+      if (room.game === "squares" && room.state) state = "▪️ " + room.state.score[i] + " مربع";
+      if (p.out) state = "🚪 طلع";
+      else if (playing && p.away != null) state = "🔌 يرجع خلال " + p.away + "ث";
+      else if (playing && !p.online && !state) state = "غير متصل";
+      box.appendChild(el("span", "pstate muted small", state));
+      bar.appendChild(box);
+    });
     $("game-code").textContent = "#" + room.code;
     $("resign-btn").classList.toggle("hidden", !playing);
     updateTurn();
     var mine = playing && room.seat === room.turn && !S.pending;
     if (room.game === "connect4") renderConnect4(room, mine);
     else if (room.game === "squares") renderSquares(room, mine);
+    else if (room.game === "xo") renderXO(room, mine);
+    else $("board").textContent = "";
+  }
+
+  function renderXO(room, mine) {
+    var b = $("board");
+    b.textContent = "";
+    var st = room.state, grid = el("div", "xo" + (mine ? "" : " locked")), win = {};
+    ((room.result && room.result.line) || []).forEach(function (rc) { win[rc[0] + "," + rc[1]] = 1; });
+    for (var r = 0; r < 3; r++) {
+      for (var c = 0; c < 3; c++) {
+        var v = st.board[r][c], cell = el("button", "xo-cell");
+        if (v) {
+          cell.classList.add("s" + (v - 1));
+          cell.textContent = (v - 1) === st.x ? "✕" : "◯";
+        }
+        if (st.last && st.last[0] === r && st.last[1] === c) cell.classList.add("last");
+        if (win[r + "," + c]) cell.classList.add("win");
+        cell.setAttribute("data-r", r);
+        cell.setAttribute("data-c", c);
+        cell.setAttribute("aria-label", "خانة " + (r * 3 + c + 1));
+        grid.appendChild(cell);
+      }
+    }
+    if (mine) {
+      grid.addEventListener("click", function (ev) {
+        var t = ev.target, r = t.getAttribute && t.getAttribute("data-r");
+        if (r == null || S.pending) return;
+        var c = t.getAttribute("data-c");
+        if (st.board[+r][+c]) { toast(ERR.cell_taken); return; }
+        if (send({ t: "move", code: room.code, move: { r: +r, c: +c }, n: st.moves })) {
+          S.pending = true; grid.classList.add("locked"); haptic("move");
+        }
+      });
+    }
+    b.appendChild(grid);
   }
 
   function updateTurn() {
@@ -196,6 +306,8 @@
     if (!room || room.status !== "playing") { t.textContent = ""; t.classList.remove("mine"); return; }
     var left = S.left == null ? null : Math.max(0, S.left - Math.floor((Date.now() - S.leftAt) / 1000));
     var clock = left == null ? "" : " ⏱ " + left;
+    var me = room.seat != null ? room.players[room.seat] : null;
+    if (me && me.out) { t.textContent = "🚪 طلعت من المباراة — تقدر تتابع"; t.classList.remove("mine"); return; }
     var mine = room.seat === room.turn;
     var other = room.players[room.turn] ? room.players[room.turn].name : "";
     t.textContent = mine ? "🎯 دورك!" + clock : "⏳ دور " + other + clock;
@@ -275,9 +387,10 @@
     $("result-title").textContent = draw ? "تعادل" : won ? "فزت!" : "خسرت";
     var sq = room.game === "squares";
     var why = {
-      win: won ? (sq ? "مربعاتك أكثر" : "صفّيت 4 بخط 👏") : (sq ? "مربعات خصمك أكثر" : "خصمك صفّ 4 بخط"),
+      win: won ? (sq ? "مربعاتك أكثر" : room.game === "xo" ? "صفّيت 3 بخط 👏" : "صفّيت 4 بخط 👏")
+               : (sq ? "مربعات خصمك أكثر" : room.game === "xo" ? "خصمك صفّ 3 بخط" : "خصمك صفّ 4 بخط"),
       draw: "اللوحة امتلت بدون فايز",
-      resign: won ? "خصمك انسحب" : "انسحبت من المباراة",
+      resign: won ? (room.players.length > 2 ? "الباقين انسحبوا" : "خصمك انسحب") : "انسحبت من المباراة",
       timeout: won ? "خلص وقت دور خصمك" : "خلص وقتك قبل ما تلعب",
       abandon: won ? "خصمك ما رجع خلال المهلة" : "ما رجعت للمباراة خلال المهلة"
     };
@@ -312,6 +425,11 @@
     } else toast(link);
   });
   $("cancel-btn").addEventListener("click", function () { send({ t: "leave" }); });
+  $("start-btn").addEventListener("click", function () { if (S.room) send({ t: "start", code: S.room.code }); });
+  $("wait-rules-btn").addEventListener("click", function () { if (S.room) showRules(S.room.game); });
+  $("game-rules-btn").addEventListener("click", function () { if (S.room) showRules(S.room.game); });
+  $("rules-close").addEventListener("click", hideRules);
+  $("rules").addEventListener("click", function (ev) { if (ev.target === $("rules")) hideRules(); });
   $("resign-btn").addEventListener("click", function () {
     confirmThen("متأكد تبي تنسحب؟ تنحسب عليك خسارة.", function () { send({ t: "leave" }); });
   });

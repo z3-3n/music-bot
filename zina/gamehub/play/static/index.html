@@ -50,24 +50,27 @@
     <h2 id="wait-title"></h2>
     <p class="muted">كود الغرفة</p>
     <div id="wait-code" class="code" dir="ltr"></div>
+    <div id="lobby" class="lobby hidden">
+      <div id="lobby-count" class="muted"></div>
+      <div id="lobby-players" class="lobby-players"></div>
+      <button id="start-btn" class="btn wide hidden">▶️ ابدأ اللعبة</button>
+    </div>
     <div class="spinner"></div>
-    <p class="muted">ننتظر خصمك يدخل…</p>
+    <p id="wait-text" class="muted">ننتظر خصمك يدخل…</p>
     <button id="share-btn" class="btn wide">📤 أرسل الدعوة</button>
     <button id="copy-btn" class="btn wide ghost">📋 نسخ رابط الدعوة</button>
+    <button id="wait-rules-btn" class="btn wide ghost">❔ شرح اللعبة</button>
     <button id="cancel-btn" class="btn wide danger ghost">❌ إلغاء الغرفة</button>
     <p class="muted small">الغرفة تنلغي لحالها إذا ما دخل أحد خلال 30 دقيقة.</p>
   </section>
 
   <section id="game" class="screen hidden">
-    <div class="players">
-      <div id="p0" class="player"><span class="dot"></span><span class="pname"></span><span class="pstate muted small"></span></div>
-      <div class="vs">VS</div>
-      <div id="p1" class="player"><span class="dot"></span><span class="pname"></span><span class="pstate muted small"></span></div>
-    </div>
+    <div id="players" class="players"></div>
     <div id="turn" class="turn"></div>
     <div id="board" class="board" dir="ltr"></div>
     <div class="game-actions">
       <span id="game-code" class="muted small" dir="ltr"></span>
+      <button id="game-rules-btn" class="btn ghost small-btn">❔ شرح اللعبة</button>
       <button id="resign-btn" class="btn ghost danger small-btn">🏳️ انسحاب</button>
     </div>
   </section>
@@ -80,6 +83,16 @@
       <p id="result-score" class="score"></p>
       <button id="again-btn" class="btn wide">🔁 لعبة جديدة</button>
       <button id="home-btn" class="btn wide ghost">🏠 الرئيسية</button>
+    </div>
+  </div>
+  <div id="rules" class="overlay hidden">
+    <div class="rules-card" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+      <div class="rules-head">
+        <span id="rules-emoji" class="rules-emoji"></span>
+        <h2 id="rules-title"></h2>
+      </div>
+      <div id="rules-body" class="rules-body"></div>
+      <button id="rules-close" class="btn wide">👌 فهمت</button>
     </div>
   </div>
   <div id="toast" class="toast hidden"></div>
