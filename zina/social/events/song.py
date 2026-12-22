@@ -184,7 +184,7 @@ async def cut(source: str, start: float = 0, seconds: int = CLIP_SECONDS) -> byt
     return out
 
 
-async def fetch_clip(song: dict) -> bytes | None:
+async def fetch_clip(song: dict, background: bool = False) -> bytes | None:
     """أول 20 ثانية من الأغنية (من الكاش لو موجودة)."""
     cache = _cache_path(song)
     if cache.exists() and cache.stat().st_size > 0:
@@ -193,8 +193,10 @@ async def fetch_clip(song: dict) -> bytes | None:
 
     path = ""
     try:
+        # R82: التجهيز بالخلفية بخيط خاص فيه؛ ولعبة يطلبها عضو بخيوط الموسيقى (قبل: الكل يتزاحم بنفس الخيوط)
+        run = engine.run_background if background else engine.run_music
         _info, path = await asyncio.wait_for(
-            asyncio.to_thread(engine.ytdl_download, song["query"], song["query"], audio_format=CLIP_FORMAT),
+            run(engine.ytdl_download, song["query"], song["query"], audio_format=CLIP_FORMAT),
             FETCH_TIMEOUT)
         start = song.get("start")
         if start is None:                          # R79: بداية الموسيقى نفسها (مو العصافير/الريح)
@@ -240,11 +242,15 @@ async def _warm(delay: float) -> None:
     pending = [s for s in songs() if not is_cached(s)]
     random.shuffle(pending)
     done = 0
+    from zina.music import engine
+
     for item in pending:
+        while engine.music_busy():                 # R82: فيه عضو ينتظر أغنية ← التجهيز بالخلفية يوقف لين تخلص
+            await asyncio.sleep(5)
         if is_cached(item):
             continue
         try:
-            if await fetch_clip(item):
+            if await fetch_clip(item, background=True):
                 done += 1
         except Exception:  # noqa: BLE001
             log.debug("🎵 تجهيز مقطع فشل", exc_info=True)

@@ -147,8 +147,9 @@ class ClipTests(unittest.IsolatedAsyncioTestCase):
         song._cache_path(first).write_bytes(b"OggS")
         fetched = []
 
-        async def fetch(item):
+        async def fetch(item, background=False):
             fetched.append(item["name"])
+            self.assertTrue(background)                        # R82: التجهيز بالخلفية بخيطه الخاص
             return b"OggS"
 
         with patch.object(song, "songs", return_value=[first, second]), patch.object(song, "fetch_clip", fetch), \
