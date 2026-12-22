@@ -149,6 +149,8 @@ def setup(app) -> None:
             await HUB.create(user, str(data.get("game") or ""))
         elif kind == "join":
             await HUB.join(user, data.get("code"))       # التحديث يوصل للطرفين من push_room
+        elif kind == "start":                             # المرحلة 2.1: صاحب الغرفة يبدأ لعبة جماعية
+            await HUB.begin(user, data.get("code"))
         elif kind == "move":
             await HUB.move(user, data.get("code"), data.get("move"), data.get("n"))
         elif kind == "leave":

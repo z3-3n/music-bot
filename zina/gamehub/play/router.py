@@ -77,7 +77,8 @@ async def notify_started(room: dict, offline: list[int]) -> None:
         return
     game = GAMES[room["game"]]
     for uid in offline:
-        other = next((p["name"] for p in room["players"] if p["id"] != uid), "خصمك")
+        others = [p["name"] for p in room["players"] if p["id"] != uid]
+        other = "، ".join(others[:3]) + ("…" if len(others) > 3 else "") if others else "خصمك"
         try:
             await bot.send_message(
                 uid, f"{game.emoji} <b>{html.escape(other)}</b> دخل غرفتك — مباراة {game.title} بدأت!\n"

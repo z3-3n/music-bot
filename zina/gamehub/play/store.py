@@ -2,7 +2,8 @@
 وجداول gh_* بس (CREATE TABLE IF NOT EXISTS) — ما يلمس قاعدة زينا الأساسية أبداً.
 
 gh_rooms    لقطة كل غرفة (JSON) بعد كل تغيير ← المباراة ترجع حتى لو البوت رستر
-gh_matches  سجل المباريات اللي خلصت (للإحصائيات: لعبت / فزت)
+gh_matches  سجل المباريات اللي خلصت (p1/p2 = أول مقعدين — نفس جدول المرحلة 1 بدون تغيير)
+gh_match_players  (المرحلة 2.1) كل لاعب بكل مباراة ومقعده — للألعاب اللي فيها أكثر من اثنين
 """
 from __future__ import annotations
 
@@ -35,6 +36,13 @@ CREATE TABLE IF NOT EXISTS gh_matches (
 );
 CREATE INDEX IF NOT EXISTS gh_matches_p1 ON gh_matches(p1);
 CREATE INDEX IF NOT EXISTS gh_matches_p2 ON gh_matches(p2);
+CREATE TABLE IF NOT EXISTS gh_match_players (
+    code    TEXT NOT NULL,
+    user    INTEGER NOT NULL,
+    seat    INTEGER NOT NULL,
+    PRIMARY KEY (code, user)
+);
+CREATE INDEX IF NOT EXISTS gh_match_players_user ON gh_match_players(user);
 """
 KEEP_FINISHED_SECONDS = 24 * 3600            # لقطات الغرف اللي خلصت تنمسح بعد يوم (السجل يبقى)
 
@@ -83,19 +91,25 @@ class Store:
 
     async def record(self, room: dict) -> None:
         """المباراة خلصت ← سطر بالسجل (INSERT OR IGNORE: ما يتكرر حتى لو انحفظت مرتين)."""
-        p1, p2 = (p["id"] for p in room["players"])
+        ids = [p["id"] for p in room["players"]]
+        p1, p2 = ids[0], ids[1]
         result = room["result"] or {}
         await self.db.execute(
             "INSERT OR IGNORE INTO gh_matches(code, game, p1, p2, winner, reason, moves, started, ended) "
             "VALUES(?,?,?,?,?,?,?,?,?)",
             (room["code"], room["game"], p1, p2, result.get("winner"), result.get("reason", ""),
              int(room["state"].get("moves", 0)), room.get("started"), room.get("ended") or time.time()))
+        await self.db.executemany("INSERT OR IGNORE INTO gh_match_players(code, user, seat) VALUES(?,?,?)",
+                                  [(room["code"], uid, seat) for seat, uid in enumerate(ids)])
         await self.db.commit()
 
     async def stats(self, uid: int) -> dict:
+        # مباريات المرحلة 1 (p1/p2 بس) + مباريات 2.1 وطالع (gh_match_players) — UNION يشيل المكرر
         async with self.db.execute(
-                "SELECT COUNT(*), COALESCE(SUM(winner = ?), 0) FROM gh_matches WHERE p1 = ? OR p2 = ?",
-                (uid, uid, uid)) as cur:
+                "SELECT COUNT(*), COALESCE(SUM(won), 0) FROM ("
+                " SELECT code, winner = ? AS won FROM gh_matches WHERE p1 = ? OR p2 = ?"
+                " UNION SELECT m.code, m.winner = ? FROM gh_match_players p JOIN gh_matches m ON m.code = p.code"
+                " WHERE p.user = ?)", (uid, uid, uid, uid, uid)) as cur:
             played, won = await cur.fetchone()
         return {"played": int(played or 0), "won": int(won or 0)}
 
