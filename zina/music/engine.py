@@ -21,7 +21,9 @@ import secrets
 import shutil
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from aiogram import Bot
@@ -394,7 +396,35 @@ YT_ALT_CLIENTS_COOKIES = (["tv", "web_safari"], ["mweb"], ["android_vr"])   # م
 SC_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"  # بدون مقاطع الـ30 ثانية
 YT_BLOCK_COOLDOWN = 15 * 60       # يوتيوب حظر كل العملاء ← ربع ساعة نروح لساوندكلاود على طول (أسرع)
 YT_STATE = {"blocked_until": float("-inf"), "last_ok": 0.0, "last_error": "", "last_error_at": 0.0,
-            "last_source": ""}
+            "last_source": "", "good_clients": None, "good_until": float("-inf")}
+# R82: سرعة التشغيل
+YT_GOOD_TTL = 6 * 3600            # الطريقة اللي اشتغلت (عملاء يوتيوب) نبدأ فيها 6 ساعات بدل ما نعيد الفاشلة كل مرة
+YT_BUDGET = 25.0                  # بعد 25 ثانية محاولات يوتيوب فاشلة ← ساوندكلاود على طول (قبل: ممكن دقايق)
+YT_FAST = {"socket_timeout": 10, "retries": 1, "extractor_retries": 0}   # البدائل: محاولة سريعة وحدة
+PREPARE_TIMEOUT = 150.0           # «جاري التجهيز» ما يعلق للأبد: بعدها رسالة خطأ واضحة
+# خيوط خاصة بتحميل الأغاني (البحث/التحميل للأعضاء) — ما يزاحمها تجهيز مقاطع الألعاب ولا أي شي ثاني بالبوت
+MUSIC_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="music-dl")
+BACKGROUND_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="music-bg")   # تجهيز مقاطع بالخلفية
+ACTIVE = {"downloads": 0}         # كم تحميل/بحث للأعضاء شغال الحين (الخلفية تنتظر لين يصير صفر)
+
+
+async def run_music(func, *args, **kwargs):
+    """تحميل/بحث لطلب عضو — بخيوط الموسيقى الخاصة."""
+    ACTIVE["downloads"] += 1
+    try:
+        return await asyncio.get_running_loop().run_in_executor(MUSIC_POOL, partial(func, *args, **kwargs))
+    finally:
+        ACTIVE["downloads"] -= 1
+
+
+async def run_background(func, *args, **kwargs):
+    """شغل خلفية (مثل تجهيز مقاطع «اكتشف الأغنية») — خيط واحد بس، وما يلمس خيوط الأعضاء."""
+    return await asyncio.get_running_loop().run_in_executor(BACKGROUND_POOL, partial(func, *args, **kwargs))
+
+
+def music_busy() -> bool:
+    """فيه عضو ينتظر أغنية تتحمل؟"""
+    return ACTIVE["downloads"] > 0
 
 
 def _ydl_opts(**extra) -> dict:
@@ -407,6 +437,7 @@ def _ydl_opts(**extra) -> dict:
         "retries": 3,
         "extractor_retries": 2,
         "noprogress": True,
+        "throttledratelimit": 100 * 1024,   # يوتيوب بطّأ التحميل (أقل من 100KB/ث) ← يجيب رابط جديد بدل ما يزحف
     }
     if has_cookies():
         opts["cookiefile"] = CFG["cookies"]
@@ -615,14 +646,14 @@ async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
     results = await youtube_api_search(query, limit)
     if results is None:
         try:
-            results = await asyncio.to_thread(ytdl_search, query, limit)
+            results = await run_music(ytdl_search, query, limit)
         except Exception as exc:  # noqa: BLE001
             log.warning("بحث yt-dlp فشل (%s) — نجرب SoundCloud", short_error(exc))
             _remember_failure(exc)
             results = []
         if not results:          # R74: يوتيوب ما رجّع شي (حظر/خطأ) ← بحث ساوندكلاود بدل «ما لقيت»
             try:
-                results = await asyncio.to_thread(soundcloud_search, query, limit)
+                results = await run_music(soundcloud_search, query, limit)
             except Exception as exc:  # noqa: BLE001
                 log.warning("بحث SoundCloud فشل: %s", short_error(exc))
                 results = []
@@ -723,6 +754,19 @@ def _error_text(exc: Exception) -> str:
     return "تعذّر تحميل المقطع من المصدر."
 
 
+def _clients_args(clients: list[str] | None) -> dict:
+    return {"extractor_args": {"youtube": {"player_client": clients}}} if clients else {}
+
+
+def _youtube_ok(clients: list[str] | None) -> None:
+    """يوتيوب اشتغل: نحفظ الطريقة عشان الأغاني الجاية تبدأ فيها على طول."""
+    YT_STATE["blocked_until"] = float("-inf")
+    YT_STATE["last_ok"] = time.time()
+    YT_STATE["last_source"] = "YouTube" + (" (" + ",".join(clients) + ")" if clients else "")
+    YT_STATE["good_clients"] = list(clients) if clients else None
+    YT_STATE["good_until"] = time.monotonic() + YT_GOOD_TTL
+
+
 def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, height: int | None = None,
                   max_seconds: int = 0, tag: str = "_v", audio_format: str = "") -> tuple[dict, str]:
     """يحمّل الصوت (أو الفيديو لـ«بث»/«فيد»).
@@ -744,12 +788,14 @@ def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, he
             YT_STATE["last_source"] = "SoundCloud"
             return found
 
+    # R82: نبدأ بالطريقة اللي اشتغلت آخر مرة (قبل: كل أغنية تعيد الطريقة الفاشلة أول، وتنتظرها، وبعدين البدائل)
+    good = YT_STATE.get("good_clients") if youtube and time.monotonic() < YT_STATE.get("good_until", float("-inf")) \
+        else None
+    started = time.monotonic()
     try:
-        result = _download_once(url, **kind)
+        result = _download_once(url, **_clients_args(good), **kind)
         if youtube:
-            YT_STATE["blocked_until"] = float("-inf")
-            YT_STATE["last_ok"] = time.time()
-            YT_STATE["last_source"] = "YouTube"
+            _youtube_ok(good)
         return result
     except MusicError:
         raise
@@ -765,13 +811,16 @@ def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, he
                 return found
         raise MusicError(_error_text(first_error)) from first_error
 
-    for clients in (YT_ALT_CLIENTS_COOKIES if has_cookies() else YT_ALT_CLIENTS):
+    alternatives = [c for c in ([None] if good else []) + list(YT_ALT_CLIENTS_COOKIES if has_cookies() else YT_ALT_CLIENTS)
+                    if c != good]
+    for clients in alternatives:
+        if time.monotonic() - started > YT_BUDGET:      # R82: يوتيوب طوّل ← البديل على طول بدل ما ينتظر العضو دقايق
+            log.info("⏱ محاولات يوتيوب طوّلت (%.0f ثانية) — نروح للبديل", time.monotonic() - started)
+            break
         try:
-            result = _download_once(url, extractor_args={"youtube": {"player_client": clients}}, **kind)
-            YT_STATE["blocked_until"] = float("-inf")
-            YT_STATE["last_ok"] = time.time()
-            YT_STATE["last_source"] = "YouTube (" + ",".join(clients) + ")"
-            log.info("✅ يوتيوب اشتغل بعملاء %s", ",".join(clients))
+            result = _download_once(url, **_clients_args(clients), **YT_FAST, **kind)
+            _youtube_ok(clients)
+            log.info("✅ يوتيوب اشتغل بعملاء %s", ",".join(clients or ["default"]))
             return result
         except MusicError:
             raise
@@ -792,8 +841,45 @@ def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, he
     ) from first_error
 
 
+_PREPARING: dict[str, asyncio.Future] = {}
+
+
 async def prepare(track: Track) -> str:
-    """يتأكد إن الأغنية محمّلة ويرجّع مسارها."""
+    """يتأكد إن الأغنية محمّلة ويرجّع مسارها.
+
+    R82: لو نفس الأغنية تتجهز أصلاً (مثلاً تجهيز مسبق للجاية) ننتظر نفس التحميل بدل ما نحمّلها مرتين.
+    """
+    if track.path and os.path.exists(track.path):
+        return track.path
+    task = _PREPARING.get(track.uid)
+    if task is None:
+        task = asyncio.ensure_future(_prepare(track))
+        _PREPARING[track.uid] = task
+        task.add_done_callback(lambda _t, uid=track.uid: _PREPARING.pop(uid, None))
+    return await asyncio.shield(task)
+
+
+def prefetch_next(st: "ChatState") -> None:
+    """R82: الأغنية الجاية بالقائمة تتجهز بالخلفية وهذي شغالة ← التخطي وانتهاء الأغنية ينقلون على طول."""
+    nxt = st.queue[0] if st.queue else None
+    if nxt is None or (nxt.path and os.path.exists(nxt.path)) or nxt.uid in _PREPARING:
+        return
+
+    async def run() -> None:
+        try:
+            await prepare(nxt)
+        except Exception as exc:  # noqa: BLE001  وقت دورها تنعرض رسالة الخطأ عادي
+            log.info("تجهيز الأغنية الجاية فشل: %s", short_error(exc))
+
+    task = asyncio.ensure_future(run())
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+
+
+_BG_TASKS: set[asyncio.Future] = set()
+
+
+async def _prepare(track: Track) -> str:
     if track.path and os.path.exists(track.path):
         return track.path
     DOWNLOADS_DIR.mkdir(exist_ok=True)
@@ -827,7 +913,7 @@ async def prepare(track: Track) -> str:
         raise MusicError("ما فيه مصدر للأغنية.")
 
     fallback = "" if track.title == track.url else track.title
-    info, path = await asyncio.to_thread(ytdl_download, track.url, fallback, track.video)
+    info, path = await run_music(ytdl_download, track.url, fallback, track.video)
     track.path = path
     if info.get("_source"):
         track.source = info["_source"]
@@ -1498,7 +1584,10 @@ async def ensure_assistant(chat_id: int) -> None:
 
 # ═══════════════════════════ التشغيل ═══════════════════════════
 async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
-    path = await prepare(track)
+    try:   # R82: التخطي/الأغنية الجاية ما يعلقون للأبد على تحميل
+        path = await asyncio.wait_for(prepare(track), PREPARE_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise MusicError("التحميل طوّل وايد، تخطيتها.") from None
     st.ignore_end_until = time.monotonic() + 5
     if track.video:                                 # «بث»: صوت وصورة (لو الملف بدون صورة يكمل صوت بس)
         media = MediaStream(
@@ -1547,6 +1636,7 @@ async def start_track(st: ChatState, track: Track, status: Message | None = None
         return "fatal"
     st.current = track
     st.mark_started(0)
+    prefetch_next(st)
     cancel_auto_leave(st.chat_id)
     record_play(track)
     _stats_bump("music", st.chat_id)
@@ -1709,7 +1799,10 @@ async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
         await ensure_assistant(chat_id)
         if status:
             await edit(chat_id, status.message_id, f"⬇️ جاري تجهيز: <b>{esc(short(track.title, 60))}</b>")
-        await prepare(track)
+        try:
+            await asyncio.wait_for(prepare(track), PREPARE_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise MusicError("التحميل طوّل وايد (مصدر الأغاني بطيء حالياً). جرّب مرة ثانية أو اسم ثاني.") from None
     except MusicError as exc:
         await notify(chat_id, f"❌ {esc(exc)}", status)
         if not st.current:
@@ -1746,6 +1839,7 @@ async def enqueue_many(chat_id: int, tracks: list[Track], status: Message | None
     if st.current:
         async with st.lock:
             st.queue.extend(tracks)
+            prefetch_next(st)
         await notify(chat_id, f"➕ تمت إضافة {len(tracks)} أغنية لقائمة الانتظار.", status)
         await refresh_panel(st)
         return
@@ -1753,6 +1847,8 @@ async def enqueue_many(chat_id: int, tracks: list[Track], status: Message | None
     if len(tracks) > 1:
         async with st.lock:
             st.queue.extend(tracks[1:])
+            if st.current:
+                prefetch_next(st)
         await refresh_panel(st)
 
 
@@ -1827,7 +1923,7 @@ async def deliver_video(chat_id: int, track: Track, reply_to: int | None, status
         if status:
             await edit(chat_id, status.message_id, f"⬇️ جاري تحميل الفيديو: <b>{esc(short(track.title, 60))}</b>")
         fallback = "" if track.title == track.url else track.title
-        info, path = await asyncio.to_thread(download_video_file, track.url, fallback)
+        info, path = await run_music(download_video_file, track.url, fallback)
         track.url = info.get("webpage_url") or track.url
         if not track.title or track.title == track.url:
             track.title = info.get("title") or track.title

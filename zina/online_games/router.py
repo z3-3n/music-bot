@@ -141,7 +141,7 @@ async def _find(game, q: CallbackQuery) -> str:
         return "🎉 لقينا لك خصم!" if other.max_players == 2 else "🎉 دخلت اللعبة!"
 
 
-async def _lobby_action(game, q: CallbackQuery, act: str) -> str | None:
+async def _lobby_action(game, q: CallbackQuery, act: str, arg: str = "") -> str | None:
     uid = q.from_user.id
     if act == "j":
         if game.player(uid):
@@ -181,7 +181,7 @@ async def _lobby_action(game, q: CallbackQuery, act: str) -> str | None:
         game.players.remove(player)
         await game.refresh()
         return "طلعت من اللعبة."
-    return None
+    return await game.on_lobby(q.from_user, act, arg)     # أزرار خاصة باللعبة بغرفة الانتظار
 
 
 @router.callback_query(F.data.startswith("og:"))
@@ -206,7 +206,7 @@ async def game_button(q: CallbackQuery):
                 alert = "اللعبة هذي خلصت."
             elif game.phase == "lobby":
                 game.touched = time.monotonic()
-                alert = await _lobby_action(game, q, act)
+                alert = await _lobby_action(game, q, act, arg)
             else:
                 player = game.player(q.from_user.id)
                 if not player or not player.alive:

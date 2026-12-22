@@ -1,12 +1,13 @@
 """أسماء الألعاب الأونلاين وأوامرها."""
 
 from zina.online_games.duel import ConnectFour, QuizDuel, RockPaperScissors
+from zina.online_games.grid import Match, Mines
 from zina.online_games.party import EliminationRoulette, Spy, WordChain
 from zina.online_games.solo import GuessNumber, SecretWord
 
 SOLO = (GuessNumber, SecretWord)
 DUEL = (RockPaperScissors, ConnectFour, QuizDuel)
-PARTY = (Spy, EliminationRoulette, WordChain)
+PARTY = (Spy, EliminationRoulette, WordChain, Mines, Match)
 KINDS = {cls.kind: cls for cls in (*SOLO, *DUEL, *PARTY)}
 
 # الأمر ← اللعبة (بالقروب تجي بنقطة قدامها من CommandTextMiddleware — نشيلها)
@@ -19,10 +20,13 @@ COMMANDS = {
     "الجاسوس": "spy",
     "روليت الاقصاء": "rr", "روليت الإقصاء": "rr",
     "سلسلة الكلمات": "chain", "سلسله الكلمات": "chain",
+    "الغام": "mines", "ألغام": "mines", "الالغام": "mines", "الألغام": "mines",
+    "المشابه": "match",
 }
 COMMAND_OF = {
     "guess": "خمن الرقم", "word": "كلمة السر", "rps": "حجرة ورقة مقص", "c4": "اربعة بخط",
     "quiz": "تحدي اسئلة", "spy": "الجاسوس", "rr": "روليت الاقصاء", "chain": "سلسلة الكلمات",
+    "mines": "الغام", "match": "المشابه",
 }
 # R80: هذي مو أونلاين (بالمحادثة) ← صارت «ألعاب التحدي» ضمن ألعاب زينا. «العاب اونلاين» = ألعاب المتصفح (web_games)
 MENU_COMMANDS = ("العاب التحدي", "ألعاب التحدي")

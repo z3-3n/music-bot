@@ -131,6 +131,16 @@ class Game:
         """زر خاص باللعبة. يرجّع نص تنبيه (أو None)."""
         return None
 
+    # غرفة الانتظار: أزرار/سطر خاص باللعبة (مثل عدد جولات «المشابه») — الافتراضي ولا شي
+    def lobby_buttons(self) -> list[list[InlineKeyboardButton]]:
+        return []
+
+    def lobby_text(self) -> str:
+        return ""
+
+    async def on_lobby(self, user, act: str, arg: str) -> str | None:
+        return None
+
     def wants_text(self, uid: int, chat_id: int, text: str) -> bool:
         return False
 
@@ -160,6 +170,8 @@ class Game:
                     else f"{self.min_players}–{self.max_players}")
             lines = [head, self.rules, "", f"👥 اللاعبين ({len(self.players)}/{self.max_players}):", names,
                      f"\nيحتاج {need} لاعبين."]
+            if self.lobby_text():
+                lines.append(self.lobby_text())
             if self.public:
                 lines.append("🔎 <b>جاري البحث عن لاعبين من كل القروبات…</b>\n"
                              f"أي أحد بأي قروب أو بالخاص يكتب «{self.command_hint()}» ويضغط 🔎 يدخل معك.")
@@ -167,6 +179,7 @@ class Game:
                                                          else "🔎 دور لاعبين", self.gid, "f")]]
             if self.vs_bot and len(self.players) == 1:
                 rows.append([btn("🤖 ضد زينا", self.gid, "b")])
+            rows += self.lobby_buttons()
             if self.max_players > 2:
                 rows.append([btn("▶️ ابدأ", self.gid, "s")])
             rows.append([btn("❌ إلغاء / خروج", self.gid, "x")])
