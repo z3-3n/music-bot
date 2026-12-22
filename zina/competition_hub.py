@@ -1648,6 +1648,15 @@ async def competition_private_start(message: Message):
         if lines:
             await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
         return
+    from zina.gamehub.play import links as play_links
+
+    if payload.startswith(play_links.START_PREFIX):            # 🎮 ZEENA PLAY: رابط دعوة غرفة (zp_الكود)
+        from zina.gamehub.play.router import handle_join_start as play_join
+
+        await play_join(message, payload)
+        if lines:
+            await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+        return
     if payload.startswith(judgment_game.JOIN_PREFIX):
         await judgment_game.handle_join_start(message, payload)
         if lines:

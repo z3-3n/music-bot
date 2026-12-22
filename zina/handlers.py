@@ -471,6 +471,11 @@ async def start(m: Message):
         [InlineKeyboardButton(text="📚 الأوامر", callback_data="cmdmenu:home")],
         [InlineKeyboardButton(text="➕ إضافة زينا إلى مجموعة", url="https://t.me/" + (await m.bot.get_me()).username + "?startgroup=true")]
     ])
+    if m.chat.type == "private":                   # 🎮 ZEENA PLAY: زر Mini App (بالخاص بس، ولما سيرفر الألعاب شغال)
+        from zina.gamehub.play.router import play_button
+
+        if (games := play_button()) is not None:
+            keyboard.inline_keyboard.append([games])
     await m.answer(
         "🖤 أهلاً بك في <b>زينا | ZEENA</b>\n"
         "بوت إدارة وحماية المجموعات. أضفني إلى مجموعتك، ثم استخدم /commands لدليل الأوامر أو /panel للإعدادات.",

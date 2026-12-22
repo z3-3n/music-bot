@@ -348,6 +348,8 @@ def build_app():
     app.router.add_get("/zp/ws", ws)
     app.router.add_get("/zp/", page)
     app.router.add_post("/zp/auth", check_auth)
+    from zina.gamehub.play import web as play_web       # المرحلة 1: الألعاب تحت /zp/play/ على نفس السيرفر والنفق
+    play_web.setup(app)
     return app
 
 
