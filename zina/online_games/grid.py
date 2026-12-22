@@ -2,11 +2,11 @@
 
 💣 «الغام» — لوحة 8×8 مربعات بيضاء، وفيها 3 ألغام مخفية. زينا تحدد دور كل لاعب (بالقرعة)، وصاحب الدور
    يختار مربع أبيض: لو لغم ← يطلع، ومكانه ما يبين لأحد (المربع يبقى أبيض عشان محد يعرف وين الألغام)،
-   ولو سليم ← يصير 🟩. آخر واحد يبقى هو الفايز.
+   ولو سليم ← يصير 🟩. آخر واحد يبقى هو الفايز. بعد كل اختيار تنحذف اللوحة وتنرسل من جديد (تبقى آخر الشات).
 
 👀 «المشابه» — لوحة 8×8 ايموجيات عشوائية، وزينا تكتب «الأسرع يختار المشابه لـ 🦦» (موجود مرة وحدة بس).
-   أول واحد يضغطه ← زينا تحذف اللوحة وترسل اسمه مع لوحة جديدة. عدد الجولات 10 أو 15 أو 20 (يختاره اللي بدأ
-   اللعبة)، واللي يجمع أكثر يفوز (التعادل ← يفوزون كلهم).
+   كل واحد يقدر يحاول كم مرة يبي. أول واحد يضغطه ← زينا تحذف اللوحة، وترسل اسمه برسالة لحالها، وبعدها لوحة
+   جديدة. عدد الجولات 10 أو 15 أو 20 (يختاره اللي بدأ اللعبة)، واللي يجمع أكثر يفوز (التعادل ← يفوزون كلهم).
 """
 from __future__ import annotations
 
@@ -30,8 +30,56 @@ def grid_rows(gid: int, labels: list[str], act: str, prefix: str = "") -> list[l
             for r in range(SIZE)]
 
 
+class GridGame(Game):
+    """أساس ألعاب اللوحة: بعد كل اختيار تنحذف اللوحة وتنرسل من جديد عشان تبقى آخر شي بالشات."""
+
+    async def _repost(self) -> None:
+        text, markup = self.render()
+        old, self.views = self.views, []
+        for chat_id, message_id in old:
+            await self._delete(chat_id, message_id)
+            sent = await self._send(chat_id, text, markup)
+            if sent:
+                self.views.append((chat_id, sent.message_id))
+
+    async def _announce(self, text: str) -> None:
+        """رسالة لحالها (مو داخل اللوحة) لكل قروب فيه اللعبة."""
+        for chat_id in dict.fromkeys(chat_id for chat_id, _ in self.views):
+            await self._send(chat_id, text, None)
+
+    async def _final(self, winners, line: str) -> None:
+        """النتيجة برسالة جديدة آخر الشات (واللوحة القديمة تنحذف)."""
+        old, self.views = self.views, []
+        await self.finish(winners, line)                 # النقاط والإحصائيات (ما فيه رسائل تتعدل)
+        text, _markup = self.render()
+        for chat_id, message_id in old:
+            await self._delete(chat_id, message_id)
+            sent = await self._send(chat_id, text, None)
+            if sent:
+                self.views.append((chat_id, sent.message_id))
+
+    async def _delete(self, chat_id: int, message_id: int) -> None:
+        try:
+            await self.bot.delete_message(chat_id, message_id)
+        except TelegramAPIError:
+            logger.debug("grid %s: delete failed in %s", self.gid, chat_id)
+
+    async def _send(self, chat_id: int, text: str, markup):
+        for attempt in range(2):
+            try:
+                return await self.bot.send_message(chat_id, text, reply_markup=markup, disable_web_page_preview=True)
+            except TelegramRetryAfter as error:              # حد تلجرام للرسائل بالقروب
+                if attempt:
+                    break
+                await asyncio.sleep(min(float(error.retry_after), 10.0))
+            except TelegramAPIError:
+                logger.debug("grid %s: send failed in %s", self.gid, chat_id, exc_info=True)
+                break
+        return None
+
+
 # ═══════════════════════════ 💣 الغام ═══════════════════════════
-class Mines(Game):
+class Mines(GridGame):
     kind = "mines"
     title = "💣 الغام"
     rules = ("لوحة 8×8 فيها 3 ألغام مخفية. زينا تحدد دور كل واحد، وصاحب الدور يختار مربع أبيض ⬜: "
@@ -103,11 +151,11 @@ class Mines(Game):
             self.log.append(f"{prefix}🟩 {player.mention} نجا")
         alive = self.alive
         if len(alive) == 1:
-            await self.finish(alive, self.log[-1])
+            await self._final(alive, self.log[-1])
             return
         self._next()
         self.deadline = time.monotonic() + self.TURN
-        await self.refresh()
+        await self._repost()
 
     def _next(self) -> None:
         for _ in range(len(self.players)):
@@ -124,13 +172,13 @@ class Mines(Game):
         player.alive = False
         alive = self.alive
         if len(alive) <= 1:
-            await self.finish(alive, f"🏳️ {player.mention} انسحب.")
+            await self._final(alive, f"🏳️ {player.mention} انسحب.")
             return
         if was_turn:
             self._next()
             self.deadline = time.monotonic() + self.TURN
         self.log.append(f"🏳️ {player.mention} انسحب")
-        await self.refresh()
+        await self._repost()
 
 
 # ═══════════════════════════ 👀 المشابه ═══════════════════════════
@@ -142,11 +190,11 @@ EMOJIS = (
 EMOJI_POOL = tuple(dict.fromkeys(ch for ch in EMOJIS if ch not in "\ufe0f"))
 
 
-class Match(Game):
+class Match(GridGame):
     kind = "match"
     title = "👀 المشابه"
     rules = ("لوحة 8×8 ايموجيات، وزينا تقول لكم ايموجي واحد. الأسرع يلقاه ويضغطه ياخذ نقطة، وتجي لوحة جديدة. "
-             "اللي يضغط غلط ينتظر الجولة الجاية. بعد آخر جولة: الأكثر نقاط يفوز.")
+             "تقدر تحاول كم مرة تبي. بعد آخر جولة: الأكثر نقاط يفوز.")
     min_players, max_players = 2, 20
     ROUND_CHOICES = (10, 15, 20)
     ROUND_TIME = 45.0                       # محد لقاه خلال 45 ثانية ← لوحة جديدة بدون نقطة
@@ -179,14 +227,12 @@ class Match(Game):
     def setup(self) -> None:
         self.round = 0
         self.idle = 0
-        self.last = ""
         self._deal()
 
     def _deal(self) -> None:
         self.round += 1
         self.board = random.sample(EMOJI_POOL, CELLS)     # 64 مختلفة ← المشابه موجود مرة وحدة بس
         self.target = random.randrange(CELLS)
-        self.locked: set[int] = set()                     # ضغطوا غلط بهالجولة
         self.deadline = time.monotonic() + self.ROUND_TIME
 
     def scores(self) -> str:
@@ -195,8 +241,6 @@ class Match(Game):
 
     def body(self) -> str:
         lines = []
-        if self.last:
-            lines += [self.last, ""]
         if self.phase == "play":
             lines += [f"🔁 الجولة {self.round}/{self.total}",
                       f"⚡ الأسرع يختار المشابه لـ {self.board[self.target]}"]
@@ -214,13 +258,8 @@ class Match(Game):
             self.idle = 0
         if not round_no.isdigit() or not cell.isdigit() or int(round_no) != self.round:
             return "هالجولة خلصت ⏭"                     # ضغط على لوحة قديمة
-        if user.id in self.locked:
-            return "ضغطت غلط بهالجولة ❌ انتظر اللوحة الجاية"
         if int(cell) != self.target:
-            self.locked.add(user.id)
-            if all(p.id in self.locked for p in self.alive):
-                await self._next_round(f"❌ كلكم ضغطتوا غلط! المشابه كان {self.board[self.target]}")
-            return "❌ غلط! انتظر اللوحة الجاية"
+            return f"❌ غلط! دوّر على {self.board[self.target]} وجرّب مرة ثانية"      # يقدر يحاول كم مرة يبي
         player = self.player(user.id)
         player.score += 1
         await self._next_round(f"✅ {player.mention} اختار المشابه {self.board[self.target]} (+1)")
@@ -235,47 +274,22 @@ class Match(Game):
         await self._next_round(line)
 
     async def _next_round(self, line: str) -> None:
-        self.last = line
+        """اسم اللي لقاها برسالة لحالها، وبعدها اللوحة الجديدة (أو النتيجة) برسالة ثانية."""
+        await self._announce(line)
         if self.round >= self.total:
             top = max((p.score for p in self.alive), default=0)
             winners = [p for p in self.alive if p.score == top] if top > 0 else []
-            self.last = f"{line}\n\n🏁 خلصت الجولات ({self.total})"
-            await self.finish(winners, "🤷 محد جمع نقاط." if not winners else
-                              ("🤝 تعادل!" if len(winners) > 1 else "🎉 مبروك!"))
+            outcome = "🤷 محد جمع نقاط." if not winners else ("🤝 تعادل!" if len(winners) > 1 else "🎉 مبروك!")
+            await self._final(winners, f"🏁 خلصت الجولات ({self.total})\n{outcome}")
             return
         self._deal()
         await self._repost()
-
-    async def _repost(self) -> None:
-        """تحذف اللوحة القديمة وترسل اسم اللي لقاها مع لوحة جديدة (رسالة وحدة ← أقل من حد تلجرام بالقروب)."""
-        text, markup = self.render()
-        old, self.views = self.views, []
-        for chat_id, message_id in old:
-            try:
-                await self.bot.delete_message(chat_id, message_id)
-            except TelegramAPIError:
-                logger.debug("match %s: delete failed in %s", self.gid, chat_id)
-            sent = await self._send(chat_id, text, markup)
-            self.views.append((chat_id, sent.message_id if sent else message_id))
-
-    async def _send(self, chat_id: int, text: str, markup):
-        for attempt in range(2):
-            try:
-                return await self.bot.send_message(chat_id, text, reply_markup=markup, disable_web_page_preview=True)
-            except TelegramRetryAfter as error:              # حد تلجرام للرسائل بالقروب
-                if attempt:
-                    break
-                await asyncio.sleep(min(float(error.retry_after), 10.0))
-            except TelegramAPIError:
-                logger.debug("match %s: send failed in %s", self.gid, chat_id, exc_info=True)
-                break
-        return None
 
     async def on_leave(self, player):
         player.alive = False
         alive = self.alive
         if len(alive) <= 1:
-            await self.finish(alive, f"🏳️ {player.mention} انسحب.")
+            await self._final(alive, f"🏳️ {player.mention} انسحب.")
             return
-        self.last = f"🏳️ {player.mention} انسحب"
-        await self.refresh()
+        await self._announce(f"🏳️ {player.mention} انسحب")
+        await self._repost()

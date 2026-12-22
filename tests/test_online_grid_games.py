@@ -21,6 +21,10 @@ def keyboard(call):
     return [[b.text for b in row] for row in call.reply_markup.inline_keyboard]
 
 
+def deleted_ids(calls):
+    return [c.message_id for c in calls if isinstance(c, M.DeleteMessage)]
+
+
 def load_tests(loader, tests, pattern):
     """نشغّل اختبارات هالملف بس (بدون ما تتكرر اختبارات الكلاس الأساسي اللي نورث منه الأدوات)."""
     return unittest.TestSuite(GridGamesTests(name) for name in sorted(vars(GridGamesTests))
@@ -47,16 +51,23 @@ class GridGamesTests(base.OnlineGamesTests):
         self.assertEqual(game.current.id, ALI.id)
         await self.press(SARA, f"og:{game.gid}:c:10", mid)
         self.assertIn("مو دورك", self.alerts()[-1])
+        before = len(self.sent())
         await self.press(ALI, f"og:{game.gid}:c:10", mid)           # سليم ← 🟩
-        board = keyboard(self.edits(GROUP.id)[-1])
+        self.assertEqual(deleted_ids(self.calls)[-1], mid)           # اللوحة القديمة انحذفت
+        new = self.sent()[before:]
+        self.assertEqual(len(new), 1)                                # وانرسلت من جديد آخر الشات
+        board = keyboard(new[0])
         self.assertEqual(board[1][2], "🟩")
+        self.assertEqual(len(game.views), 1)
+        self.assertNotEqual(game.views[0][1], mid)                   # اللوحة الجديدة صارت هي المعتمدة
+        mid = game.views[0][1]
         self.assertEqual(game.current.id, SARA.id)
         await self.press(SARA, f"og:{game.gid}:c:10", mid)
         self.assertIn("مفتوح", self.alerts()[-1])
         await self.press(SARA, f"og:{game.gid}:c:0", mid)           # لغم ← تطلع، والمكان يبقى ⬜
         self.assertFalse(game.player(SARA.id).alive)
-        text = self.edits(GROUP.id)[-1].text
-        board = keyboard(self.edits(GROUP.id)[-1])
+        text = self.sent()[-1].text
+        board = keyboard(self.sent()[-1])
         self.assertEqual(board[0][0], "⬜")
         self.assertNotIn("💣", "".join("".join(r) for r in board))
         self.assertEqual(text.count("💣"), 1)                        # بس بعنوان اللعبة
@@ -69,9 +80,10 @@ class GridGamesTests(base.OnlineGamesTests):
         await self.press(ALI, f"og:{game.gid}:c:0", mid)            # نفس اللغم اللي انداس ما زال لغم
         self.assertEqual(game.phase, "over")
         self.assertIn("tg://user?id=603", game.result)
-        final = self.edits(GROUP.id)[-1].text
-        self.assertEqual(final.count("💣"), 1 + 3)                   # بعد النهاية بس تنكشف الألغام الثلاثة
-        self.assertIsNone(self.edits(GROUP.id)[-1].reply_markup)
+        final = self.sent()[-1]                                      # النتيجة رسالة جديدة آخر الشات
+        self.assertEqual(final.text.count("💣"), 1 + 3)              # بعد النهاية بس تنكشف الألغام الثلاثة
+        self.assertIsNone(final.reply_markup)
+        self.assertIn("الفايز", final.text)
         self.assertEqual(await one("SELECT wins FROM online_game_stats WHERE user_id=? AND kind='mines'",
                                    (OMAR.id,)), (1,))
 
@@ -139,34 +151,40 @@ class GridGamesTests(base.OnlineGamesTests):
         self.assertEqual(game.phase, "play")
         self.assertEqual(len(game.board), CELLS)
         self.assertEqual(len(set(game.board)), CELLS)                # المشابه موجود مرة وحدة بس
-        text = self.edits(GROUP.id)[-1].text
+        text = self.edits(GROUP.id)[-1].text                         # أول لوحة = تعديل رسالة الانتظار
         self.assertIn(f"الأسرع يختار المشابه لـ {game.board[game.target]}", text)
         self.assertIn("الجولة 1/15", text)
 
     async def test_match_round_delete_and_repost(self):
         game = await self.start_match()
         _chat, mid = game.views[0]
-        await self.press(SARA, f"og:{game.gid}:c:1.{self.cell(game, False)}", mid)   # غلط ← تنقفل الجولة لها
-        self.assertIn("غلط", self.alerts()[-1])
-        await self.press(SARA, f"og:{game.gid}:c:1.{game.target}", mid)
-        self.assertIn("انتظر", self.alerts()[-1])
-        self.assertEqual(game.player(SARA.id).score, 0)
+        for n in range(3):                                           # يقدر يحاول كم مرة يبي
+            await self.press(SARA, f"og:{game.gid}:c:1.{(game.target + 1 + n) % CELLS}", mid)
+            self.assertIn("غلط", self.alerts()[-1])
+        self.assertEqual(game.round, 1)
+        await self.press(SARA, f"og:{game.gid}:c:1.{game.target}", mid)   # بعد الغلط لقته ← نقطة
+        self.assertEqual(game.player(SARA.id).score, 1)
+        mid = game.views[0][1]
         before = len(self.sent())
         target = game.board[game.target]
-        await self.press(ALI, f"og:{game.gid}:c:1.{game.target}", mid)
+        await self.press(ALI, f"og:{game.gid}:c:2.{game.target}", mid)
         self.assertEqual(game.player(ALI.id).score, 1)
-        self.assertEqual(game.round, 2)
+        self.assertEqual(game.round, 3)
         deleted = [c for c in self.calls if isinstance(c, M.DeleteMessage)]
         self.assertEqual((deleted[-1].chat_id, deleted[-1].message_id), (GROUP.id, mid))
         new = self.sent()[before:]
-        self.assertEqual(len(new), 1)
+        self.assertEqual(len(new), 2)                                # اسم الفايز لحاله ← وبعدها اللوحة
         self.assertIn(f"tg://user?id={ALI.id}", new[0].text)
         self.assertIn(f"اختار المشابه {target}", new[0].text)
-        self.assertIn("الجولة 2/10", new[0].text)
+        self.assertIsNone(new[0].reply_markup)
+        self.assertNotIn("الجولة", new[0].text)
+        self.assertNotIn("اختار المشابه", new[1].text)               # اللوحة ما فيها سطر الفايز
+        self.assertIn("الجولة 3/10", new[1].text)
+        self.assertIsNotNone(new[1].reply_markup)
         self.assertNotEqual(game.views[0][1], mid)                   # اللوحة الجديدة صارت هي المعتمدة
-        await self.press(SARA, f"og:{game.gid}:c:1.{game.target}", mid)   # ضغط على اللوحة القديمة
+        await self.press(SARA, f"og:{game.gid}:c:1.{game.target}", mid)   # ضغط على لوحة قديمة
         self.assertIn("خلصت", self.alerts()[-1])
-        self.assertEqual(game.player(SARA.id).score, 0)
+        self.assertEqual(game.player(SARA.id).score, 1)               # ما زادت
 
     async def test_match_full_game_winner_and_points(self):
         game = await self.start_match()
@@ -176,20 +194,23 @@ class GridGamesTests(base.OnlineGamesTests):
         self.assertEqual(game.phase, "over")
         self.assertEqual((game.player(ALI.id).score, game.player(SARA.id).score), (6, 4))
         self.assertIn(f"tg://user?id={ALI.id}", game.result)
-        self.assertIn("خلصت الجولات (10)", self.edits(GROUP.id)[-1].text)
+        final = self.sent()[-1]
+        self.assertIn("خلصت الجولات (10)", final.text)
+        self.assertIsNone(final.reply_markup)
+        self.assertIn("اختار المشابه", self.sent()[-2].text)         # آخر فايز بجولة ← رسالة لحالها قبل النتيجة
         self.assertEqual(await one("SELECT wins FROM online_game_stats WHERE user_id=? AND kind='match'",
                                    (ALI.id,)), (1,))
 
-    async def test_match_tie_all_wrong_and_idle(self):
+    async def test_match_timeout_and_idle(self):
         game = await self.start_match()
-        for user in (ALI, SARA):                                     # الكل غلط ← لوحة جديدة بدون نقطة
-            await self.press(user, f"og:{game.gid}:c:1.{self.cell(game, False)}", game.views[0][1])
+        await core.sweep(time.monotonic() + Match.ROUND_TIME + 1)    # محد لقاه ← لوحة جديدة بدون نقطة
         self.assertEqual(game.round, 2)
-        self.assertIn("كلكم ضغطتوا غلط", game.last)
-        for _ in range(Match.MAX_IDLE):                              # محد يلعب ← تقف
+        self.assertIn("محد لقى المشابه", self.sent()[-2].text)
+        for _ in range(Match.MAX_IDLE - 1):                          # محد يلعب ← تقف
             await core.sweep(time.monotonic() + Match.ROUND_TIME + 1)
         self.assertEqual(game.phase, "over")
-        self.assertIn("محد يلعب", self.edits(GROUP.id)[-1].text)
+        self.assertIn("محد يلعب", self.sent()[-2].text)
+        self.assertIn("محد جمع نقاط", self.sent()[-1].text)
         self.assertIn("محد جمع نقاط", game.result)
 
     async def test_match_tie_both_win(self):
