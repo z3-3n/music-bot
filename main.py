@@ -92,6 +92,7 @@ from zina.like_gifts import router as like_gifts_router
 from zina.like_gifts import seed_owner_likes
 from zina.updater import router as updater_router
 from zina.gamehub.router import router as gamehub_router
+from zina.gamehub.play.router import router as gamehub_play_router
 from zina.developer_profile import router as developer_profile_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
@@ -198,6 +199,7 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(like_gifts_router)
     dp.include_router(updater_router)
     dp.include_router(gamehub_router)              # 🎮 ZEENA PLAY المرحلة 0: فحص الاستضافة والنفق (مطور البوت بالخاص)
+    dp.include_router(gamehub_play_router)         # 🎮 ZEENA PLAY المرحلة 1: يحفظ البوت لروابط الدعوة وتنبيه بداية المباراة
     # «تغير يوزر المطور» (لمالك البوت بس) — مين يطلع بأمر «المطور»
     dp.include_router(developer_profile_router)
     dp.include_router(social_router)

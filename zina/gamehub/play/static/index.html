@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>ZEENA PLAY</title>
+<link rel="stylesheet" href="s/app.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<div id="net" class="net hidden">🔌 انقطع الاتصال — نحاول نرجعك…</div>
+<main id="app">
+  <section id="loading" class="screen center">
+    <div class="logo">🎮</div>
+    <h1>ZEENA PLAY</h1>
+    <p id="loading-text" class="muted">⏳ جاري الدخول…</p>
+  </section>
+
+  <section id="home" class="screen hidden">
+    <header class="me">
+      <div id="me-avatar" class="avatar">؟</div>
+      <div class="me-info">
+        <div id="me-name" class="me-name"></div>
+        <div id="me-stats" class="muted small"></div>
+      </div>
+      <div class="brand">ZEENA<br>PLAY</div>
+    </header>
+    <h2>🎮 الألعاب</h2>
+    <div id="games" class="games"></div>
+    <div class="card join">
+      <div class="join-title">عندك كود غرفة؟</div>
+      <div class="join-row">
+        <input id="code-input" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="مثال: K7Q2MX" dir="ltr">
+        <button id="code-btn" class="btn">دخول</button>
+      </div>
+    </div>
+    <div class="card how">
+      <div class="join-title">كيف تتحدى صديقك؟</div>
+      <ol>
+        <li>اختر لعبة ← تنفتح لك غرفة بكود.</li>
+        <li>اضغط «📤 أرسل الدعوة» واختر صديقك.</li>
+        <li>أول ما يدخل تبدأ المباراة مباشرة.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="waiting" class="screen hidden center">
+    <div id="wait-emoji" class="logo"></div>
+    <h2 id="wait-title"></h2>
+    <p class="muted">كود الغرفة</p>
+    <div id="wait-code" class="code" dir="ltr"></div>
+    <div class="spinner"></div>
+    <p class="muted">ننتظر خصمك يدخل…</p>
+    <button id="share-btn" class="btn wide">📤 أرسل الدعوة</button>
+    <button id="copy-btn" class="btn wide ghost">📋 نسخ رابط الدعوة</button>
+    <button id="cancel-btn" class="btn wide danger ghost">❌ إلغاء الغرفة</button>
+    <p class="muted small">الغرفة تنلغي لحالها إذا ما دخل أحد خلال 30 دقيقة.</p>
+  </section>
+
+  <section id="game" class="screen hidden">
+    <div class="players">
+      <div id="p0" class="player"><span class="dot"></span><span class="pname"></span><span class="pstate muted small"></span></div>
+      <div class="vs">VS</div>
+      <div id="p1" class="player"><span class="dot"></span><span class="pname"></span><span class="pstate muted small"></span></div>
+    </div>
+    <div id="turn" class="turn"></div>
+    <div id="board" class="board" dir="ltr"></div>
+    <div class="game-actions">
+      <span id="game-code" class="muted small" dir="ltr"></span>
+      <button id="resign-btn" class="btn ghost danger small-btn">🏳️ انسحاب</button>
+    </div>
+  </section>
+
+  <div id="result" class="overlay hidden">
+    <div class="result-card">
+      <div id="result-emoji" class="big"></div>
+      <h2 id="result-title"></h2>
+      <p id="result-reason" class="muted"></p>
+      <p id="result-score" class="score"></p>
+      <button id="again-btn" class="btn wide">🔁 لعبة جديدة</button>
+      <button id="home-btn" class="btn wide ghost">🏠 الرئيسية</button>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+</main>
+<script src="s/app.js"></script>
+</body>
+</html>

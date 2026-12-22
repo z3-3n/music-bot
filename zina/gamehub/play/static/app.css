@@ -1,0 +1,103 @@
+:root{
+  --bg:var(--tg-theme-bg-color,#12131f);--bg2:var(--tg-theme-secondary-bg-color,#1b1d2e);
+  --text:var(--tg-theme-text-color,#f2f3f8);--muted:var(--tg-theme-hint-color,#9aa0b8);
+  --accent:var(--tg-theme-button-color,#7b5cff);--accent-text:var(--tg-theme-button-text-color,#fff);
+  --danger:var(--tg-theme-destructive-text-color,#ff5c7a);
+  --p0:#ff4d6d;--p1:#ffc93c;--sq0:#ff4d6d;--sq1:#3cb4ff;--radius:16px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);
+  font-family:-apple-system,"Segoe UI",Tahoma,"Noto Sans Arabic",Roboto,sans-serif;font-size:16px}
+main{max-width:520px;margin:0 auto;padding:14px 14px calc(18px + env(safe-area-inset-bottom))}
+h1{margin:6px 0;font-size:1.6em;letter-spacing:1px}
+h2{margin:18px 0 10px;font-size:1.15em}
+.hidden{display:none!important}
+.center{text-align:center}
+.muted{color:var(--muted)}
+.small{font-size:.82em}
+.screen{animation:fade .18s ease}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.logo{font-size:3.2em;margin-top:30px}
+.card{background:var(--bg2);border-radius:var(--radius);padding:14px;margin-top:14px}
+
+.me{display:flex;align-items:center;gap:12px;background:var(--bg2);border-radius:var(--radius);padding:12px}
+.avatar{width:48px;height:48px;border-radius:50%;background:var(--accent);color:var(--accent-text);
+  display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.3em;flex:none}
+.me-info{flex:1;min-width:0}
+.me-name{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brand{font-weight:800;font-size:.7em;line-height:1.1;color:var(--accent);text-align:center;letter-spacing:1px}
+
+.games{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.game-card{background:var(--bg2);border:0;border-radius:var(--radius);padding:14px 10px;color:var(--text);
+  text-align:center;font:inherit;cursor:pointer;position:relative;transition:transform .1s}
+.game-card:active{transform:scale(.97)}
+.game-card .ge{font-size:2.1em}
+.game-card .gt{font-weight:700;margin-top:4px}
+.game-card .gb{font-size:.74em;color:var(--muted);margin-top:4px;min-height:2.4em}
+.badge{display:inline-block;margin-top:8px;font-size:.72em;padding:3px 10px;border-radius:20px;
+  background:rgba(60,200,120,.18);color:#3cc878}
+.game-card.soon{opacity:.55;cursor:default}
+.game-card.soon .badge{background:rgba(150,150,170,.18);color:var(--muted)}
+
+.join-title{font-weight:700;margin-bottom:10px}
+.join-row{display:flex;gap:8px}
+.join-row input{flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px solid rgba(150,150,170,.3);
+  border-radius:12px;padding:12px;font-size:1.1em;letter-spacing:3px;text-transform:uppercase;text-align:center}
+.how ol{margin:0;padding-inline-start:20px;color:var(--muted);line-height:1.9;font-size:.92em}
+
+.btn{background:var(--accent);color:var(--accent-text);border:0;border-radius:12px;padding:12px 18px;
+  font:inherit;font-weight:700;cursor:pointer}
+.btn:active{opacity:.8}
+.btn:disabled{opacity:.45}
+.btn.wide{display:block;width:100%;margin-top:10px}
+.btn.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+.btn.danger{color:var(--danger);border-color:var(--danger)}
+.small-btn{padding:8px 14px;font-size:.9em}
+
+.code{font-size:2.3em;font-weight:800;letter-spacing:8px;margin:4px 0 10px;font-family:ui-monospace,Menlo,monospace}
+.spinner{width:34px;height:34px;border-radius:50%;border:4px solid rgba(150,150,170,.25);border-top-color:var(--accent);
+  margin:14px auto 4px;animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.players{display:flex;align-items:center;gap:8px}
+.player{flex:1;min-width:0;background:var(--bg2);border-radius:14px;padding:10px;display:flex;flex-direction:column;
+  align-items:center;gap:3px;border:2px solid transparent;transition:border-color .2s}
+.player.active{border-color:var(--accent)}
+.player .dot{width:16px;height:16px;border-radius:50%}
+.player .pname{font-weight:700;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vs{font-weight:800;color:var(--muted);font-size:.85em}
+.turn{text-align:center;margin:12px 0;font-weight:700;min-height:1.4em}
+.turn.mine{color:#3cc878}
+.game-actions{display:flex;justify-content:space-between;align-items:center;margin-top:12px}
+
+/* كونكت فور */
+.c4{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;background:#2b4bd8;padding:7px;border-radius:16px;
+  touch-action:manipulation}
+.c4-cell{aspect-ratio:1;border-radius:50%;background:var(--bg);cursor:pointer;position:relative}
+.c4-cell.s0{background:var(--p0)}
+.c4-cell.s1{background:var(--p1)}
+.c4-cell.last{animation:drop .25s ease-out}
+.c4-cell.win{box-shadow:0 0 0 3px #fff inset}
+@keyframes drop{from{transform:translateY(-40px);opacity:.3}to{transform:none;opacity:1}}
+.c4.locked .c4-cell{cursor:default}
+
+/* سكوير */
+.sq{width:100%;height:auto;display:block;background:var(--bg2);border-radius:16px;touch-action:manipulation}
+.sq .hit{stroke:transparent;stroke-width:22;stroke-linecap:round;cursor:pointer}
+.sq .ln{stroke:rgba(150,150,170,.22);stroke-width:6;stroke-linecap:round;pointer-events:none}
+.sq .ln.s0{stroke:var(--sq0)}
+.sq .ln.s1{stroke:var(--sq1)}
+.sq .ln.last{stroke-width:8}
+.sq .box{opacity:.32}
+.sq .box.s0{fill:var(--sq0)}
+.sq .box.s1{fill:var(--sq1)}
+.sq .pt{fill:var(--text)}
+.sq.locked .hit{cursor:default}
+.score{font-size:1.4em;font-weight:800}
+
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:20px;z-index:20}
+.result-card{background:var(--bg);border-radius:20px;padding:22px;width:100%;max-width:380px;text-align:center;animation:fade .2s}
+.big{font-size:4em}
+.net{position:fixed;top:0;left:0;right:0;background:#c0392b;color:#fff;text-align:center;padding:6px;font-size:.85em;z-index:30}
+.toast{position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+  background:rgba(20,20,30,.92);color:#fff;padding:10px 16px;border-radius:12px;font-size:.9em;z-index:40;max-width:90%}
