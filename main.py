@@ -93,6 +93,7 @@ from zina.like_gifts import seed_owner_likes
 from zina.updater import router as updater_router
 from zina.gamehub.router import router as gamehub_router
 from zina.gamehub.play.router import router as gamehub_play_router
+from zina.kingdom.router import router as kingdom_router
 from zina.developer_profile import router as developer_profile_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
@@ -219,6 +220,7 @@ def build_dispatcher() -> Dispatcher:
     dp.include_router(call_all_router)
     # 🎮 R66 الألعاب الأونلاين: أوامرها مطابقة بالضبط، والنص بس من صاحب الدور بلعبة شغالة
     dp.include_router(online_games_router)
+    dp.include_router(kingdom_router)              # 🏰 ZEENA KINGDOM: «المملكة» ← زر اللعبة (مشروع مستقل)
     # 🌐 R80 الألعاب الأونلاين بالمتصفح («العاب اونلاين»، «ارسم وخمن») — أوامر مطابقة بالضبط
     dp.include_router(web_games_router)
     dp.include_router(group_controls_router)

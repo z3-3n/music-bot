@@ -65,7 +65,8 @@ class OnlineGamesTests(DispatcherHarness):
         self.assertIn("ألعاب التحدي", menu.text)
         datas = [b.callback_data for row in menu.reply_markup.inline_keyboard for b in row]
         self.assertEqual(datas, ["ogm:guess", "ogm:word", "ogm:rps", "ogm:c4", "ogm:quiz",
-                                 "ogm:spy", "ogm:rr", "ogm:chain", "ogm:mines", "ogm:match"])
+                                 "ogm:spy", "ogm:rr", "ogm:chain", "ogm:mines", "ogm:match",
+                                 "ogm:treasure", "ogm:order", "ogm:memory", "ogm:odd", "ogm:color", "ogm:potato"])
         await self.press(ALI, "ogm:c4", 1)
         self.assertEqual(self.newest_game().kind, "c4")
 

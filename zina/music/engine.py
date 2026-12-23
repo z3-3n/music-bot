@@ -302,6 +302,9 @@ class Track:
     tg_message_id: int = 0
     video: bool = False      # «بث»: صوت وصورة بالمكالمة
     uid: str = field(default_factory=lambda: secrets.token_hex(4))
+    stream_url: str = ""     # R83: رابط الصوت المباشر (يشتغل بالمكالمة على طول بدون تحميل الملف كامل)
+    stream_headers: dict = field(default_factory=dict)
+    stream_at: float = 0.0
 
     @property
     def key(self) -> str:
@@ -437,7 +440,6 @@ def _ydl_opts(**extra) -> dict:
         "retries": 3,
         "extractor_retries": 2,
         "noprogress": True,
-        "throttledratelimit": 100 * 1024,   # يوتيوب بطّأ التحميل (أقل من 100KB/ث) ← يجيب رابط جديد بدل ما يزحف
     }
     if has_cookies():
         opts["cookiefile"] = CFG["cookies"]
@@ -633,6 +635,18 @@ async def youtube_api_search(query: str, limit: int) -> list[dict] | None:
         return None
 
 
+def search_track(query: str) -> "Track":
+    """R83: «شغل اسم» بدون خطوة بحث لحالها: نتيجة محفوظة من قبل ← على طول، وإلا ytsearch1 (بحث + رابط الصوت بطلب واحد)."""
+    query = " ".join((query or "").split())[:200]
+    now = time.monotonic()
+    for (key, _limit), (at, results) in reversed(_SEARCH_CACHE.items()):
+        if key == query.casefold() and results and now - at < SEARCH_CACHE_TTL:
+            r = results[0]
+            return Track(title=r.get("title") or query, url=r["url"], duration=int(r.get("duration") or 0),
+                         performer=r.get("channel") or "")
+    return Track(title=query, url=SEARCH_PREFIX + query)
+
+
 async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
     """البحث المستخدم بكل الأوامر: كاش ← YouTube API ← yt-dlp."""
     query = " ".join((query or "").split())
@@ -767,23 +781,15 @@ def _youtube_ok(clients: list[str] | None) -> None:
     YT_STATE["good_until"] = time.monotonic() + YT_GOOD_TTL
 
 
-def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, height: int | None = None,
-                  max_seconds: int = 0, tag: str = "_v", audio_format: str = "") -> tuple[dict, str]:
-    """يحمّل الصوت (أو الفيديو لـ«بث»/«فيد»).
+def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False,
+                  budget: float = YT_BUDGET, **kind):
+    """R74/R82: الطريقة اللي اشتغلت ← العادي ← عملاء يوتيوب ثانيين (بحد زمني) ← ساوندكلاود (للصوت).
 
-    R74: أي فشل من يوتيوب (مو بس رسائل الحظر المعروفة) ← عملاء يوتيوب ثانيين ← ساوندكلاود (للصوت).
-    ولو يوتيوب حاظر كل العملاء، ربع ساعة نروح لساوندكلاود على طول بدل ما ننتظر كل المحاولات.
+    once(url, **opts) يحمّل أو يجيب الرابط المباشر بس؛ soundcloud(query) نفس الشي من ساوندكلاود.
     """
-    kind = {"fmt": video_format(height), "tag": tag, "merge_output_format": "mp4"} if video else {}
-    if audio_format and not video:
-        kind = {"fmt": audio_format, "tag": "_clip"}  # R79: مقاطع الألعاب: صوت خفيف (أسرع) وملف مستقل
-    if max_seconds:
-        kind["max_seconds"] = max_seconds
     youtube = _is_youtube(url)
-    query = fallback_query or ("" if URL_RE.match(url) else url)
-
     if youtube and not video and query and youtube_blocked():
-        found = soundcloud_download(query)
+        found = soundcloud(query)
         if found:
             YT_STATE["last_source"] = "SoundCloud"
             return found
@@ -793,7 +799,7 @@ def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, he
         else None
     started = time.monotonic()
     try:
-        result = _download_once(url, **_clients_args(good), **kind)
+        result = once(url, **_clients_args(good), **kind)
         if youtube:
             _youtube_ok(good)
         return result
@@ -806,7 +812,7 @@ def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, he
 
     if not youtube or _is_gone(first_error):
         if youtube and not video and query:
-            found = soundcloud_download(query)        # مقطع يوتيوب مو متاح ← نفس الأغنية من ساوندكلاود
+            found = soundcloud(query)                 # مقطع يوتيوب مو متاح ← نفس الأغنية من ساوندكلاود
             if found:
                 return found
         raise MusicError(_error_text(first_error)) from first_error
@@ -814,11 +820,11 @@ def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, he
     alternatives = [c for c in ([None] if good else []) + list(YT_ALT_CLIENTS_COOKIES if has_cookies() else YT_ALT_CLIENTS)
                     if c != good]
     for clients in alternatives:
-        if time.monotonic() - started > YT_BUDGET:      # R82: يوتيوب طوّل ← البديل على طول بدل ما ينتظر العضو دقايق
+        if time.monotonic() - started > budget:         # R82: يوتيوب طوّل ← البديل على طول بدل ما ينتظر العضو دقايق
             log.info("⏱ محاولات يوتيوب طوّلت (%.0f ثانية) — نروح للبديل", time.monotonic() - started)
             break
         try:
-            result = _download_once(url, **_clients_args(clients), **YT_FAST, **kind)
+            result = once(url, **_clients_args(clients), **YT_FAST, **kind)
             _youtube_ok(clients)
             log.info("✅ يوتيوب اشتغل بعملاء %s", ",".join(clients or ["default"]))
             return result
@@ -831,7 +837,7 @@ def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, he
         raise MusicError("يوتيوب حاظر السيرفر حالياً وما قدرت أجيب الفيديو. جرّب <code>شغل</code> للصوت بس.") from first_error
     if query:
         log.info("🔁 يوتيوب ما اشتغل — جاري البحث في SoundCloud عن: %s", query)
-        found = soundcloud_download(query)
+        found = soundcloud(query)
         if found:
             YT_STATE["last_source"] = "SoundCloud"
             return found
@@ -839,6 +845,143 @@ def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, he
         "يوتيوب حاظر السيرفر حالياً وما لقيت الأغنية في SoundCloud. "
         "جرّب اسم ثاني، والمطور يقدر يكتب <code>فحص التحميل</code>."
     ) from first_error
+
+
+def _query_of(url: str, fallback_query: str) -> str:
+    if fallback_query:
+        return fallback_query
+    if url.startswith(SEARCH_PREFIX):
+        return url[len(SEARCH_PREFIX):]
+    return "" if URL_RE.match(url) else url
+
+
+def ytdl_download(url: str, fallback_query: str = "", video: bool = False, *, height: int | None = None,
+                  max_seconds: int = 0, tag: str = "_v", audio_format: str = "") -> tuple[dict, str]:
+    """يحمّل الملف كامل (للخاص، «بث»/«فيد»، ومقاطع الألعاب، واحتياط لو الرابط المباشر ما اشتغل)."""
+    kind = {"fmt": video_format(height), "tag": tag, "merge_output_format": "mp4"} if video else {}
+    if audio_format and not video:
+        kind = {"fmt": audio_format, "tag": "_clip"}  # R79: مقاطع الألعاب: صوت خفيف (أسرع) وملف مستقل
+    if max_seconds:
+        kind["max_seconds"] = max_seconds
+    return _source_chain(url, _query_of(url, fallback_query), lambda u, **kw: _download_once(u, **kw),
+                         lambda q: soundcloud_download(q), video=video, **kind)
+
+
+# ═══════════════════════════ R83: التشغيل المباشر (بدون تحميل الملف كامل) ═══════════════════════════
+SEARCH_PREFIX = "ytsearch1:"      # «شغل اسم»: بحث + رابط الصوت بطلب واحد (قبل: بحث، وبعدين تحميل الأغنية كاملة)
+LIVE_FORMAT = "bestaudio[ext=m4a]/bestaudio/best"
+STREAM_TTL = 3 * 3600             # روابط يوتيوب المباشرة تنتهي بعد ساعات ← نجددها لو قدمت
+STREAM_BUDGET = 10.0              # محاولات يوتيوب للرابط المباشر: بعد 10 ثواني ← ساوندكلاود
+STREAM_TIMEOUT = 25.0             # الرابط المباشر ما جا ← نرجع للتحميل العادي
+
+
+def _extract_once(url: str, fmt: str = LIVE_FORMAT, max_seconds: int = 0, **extra) -> dict:
+    """رابط الصوت المباشر بس (بدون تحميل)."""
+    if _is_soundcloud(url):
+        fmt = SC_FORMAT
+    with YoutubeDL(_ydl_opts(format=fmt, default_search="ytsearch", skip_download=True, **extra)) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if not info:
+        raise MusicError("ما لقيت المقطع.")
+    if info.get("entries") is not None:
+        entries = [e for e in info["entries"] if e]
+        if not entries:
+            raise MusicError("ما لقيت نتائج.")
+        info = entries[0]
+    if info.get("is_live"):
+        raise MusicError("البث المباشر غير مدعوم.")
+    duration = int(info.get("duration") or 0)
+    limit = CFG["max_duration"]
+    if limit and duration > limit:
+        raise MusicError(f"مدة المقطع ({fmt_time(duration)}) أطول من الحد المسموح ({fmt_time(limit)}).")
+    if not info.get("url"):
+        raise RuntimeError("no direct audio url")
+    return info
+
+
+def soundcloud_stream_info(query: str) -> dict | None:
+    """بديل يوتيوب للتشغيل المباشر: رابط الأغنية من ساوندكلاود."""
+    query = re.sub(r"[\(\[].*?[\)\]]", " ", query or "")
+    query = re.sub(r"(?i)\b(official|video|audio|lyrics|clip|hd|4k|mv)\b|فيديو|كليب|حصري|اوديو", " ", query)
+    query = " ".join(query.split())[:100]
+    if not query:
+        return None
+    for item in soundcloud_search(query, 5):
+        try:
+            info = _extract_once(item["url"], SC_FORMAT)
+        except MusicError:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            log.debug("SoundCloud stream skipped: %s", exc)
+            continue
+        info["_source"] = "SoundCloud"
+        return info
+    return None
+
+
+def ytdl_stream_info(url: str, fallback_query: str = "") -> dict:
+    """رابط الصوت المباشر بنفس ترتيب البدائل (الطريقة الشغالة ← البدائل ← ساوندكلاود)، بحد زمني أقصر."""
+    return _source_chain(url, _query_of(url, fallback_query), lambda u, **kw: _extract_once(u, **kw),
+                         lambda q: soundcloud_stream_info(q), budget=STREAM_BUDGET)
+
+
+def _apply_info(track: "Track", info: dict) -> None:
+    searched = track.url.startswith(("ytsearch", "scsearch"))
+    if info.get("_source"):
+        track.source = info["_source"]
+        track.title = info.get("title") or track.title
+        track.duration = int(info.get("duration") or 0) or track.duration
+        track.performer = info.get("uploader") or track.performer
+    track.url = info.get("webpage_url") or track.url
+    if searched or not track.title or track.title == track.url:
+        track.title = info.get("title") or track.title
+        track.duration = int(info.get("duration") or 0) or track.duration
+        track.performer = info.get("uploader") or info.get("channel") or track.performer
+    track.duration = track.duration or int(info.get("duration") or 0)
+    track.performer = track.performer or info.get("uploader") or info.get("channel") or ""
+
+
+def streamable(track: "Track") -> bool:
+    """يوتيوب/ساوندكلاود صوت بالمكالمة ← رابط مباشر. ملفات تلجرام و«بث» (فيديو) ← تحميل مثل قبل."""
+    return bool(track.url) and not track.video and not track.file_id and not (track.path and os.path.exists(track.path))
+
+
+def stream_fresh(track: "Track") -> bool:
+    return bool(track.stream_url) and time.monotonic() - track.stream_at < STREAM_TTL
+
+
+async def resolve_stream(track: "Track") -> None:
+    """يجيب رابط الصوت المباشر (مرة وحدة لكل أغنية حتى لو انطلب من مكانين بنفس الوقت)."""
+    if stream_fresh(track):
+        return
+    key = "s:" + track.uid
+    task = _PREPARING.get(key)
+    if task is None:
+        async def run() -> None:
+            fallback = "" if track.title == track.url else track.title
+            info = await run_music(ytdl_stream_info, track.url, fallback)
+            _apply_info(track, info)
+            track.stream_url = info["url"]
+            track.stream_headers = {str(k): str(v) for k, v in (info.get("http_headers") or {}).items()}
+            track.stream_at = time.monotonic()
+
+        task = asyncio.ensure_future(run())
+        _PREPARING[key] = task
+        task.add_done_callback(lambda _t: _PREPARING.pop(key, None))
+    await asyncio.shield(task)
+
+
+async def make_ready(track: "Track") -> None:
+    """جاهزة للتشغيل: رابط مباشر (أسرع بكثير) ولو ما اشتغل ← تحميل الملف مثل قبل."""
+    if streamable(track):
+        try:
+            await asyncio.wait_for(resolve_stream(track), STREAM_TIMEOUT)
+            return
+        except MusicError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.info("🎵 الرابط المباشر ما اشتغل (%s) — نحمّل الملف", short_error(exc) if str(exc) else "timeout")
+    await prepare(track)
 
 
 _PREPARING: dict[str, asyncio.Future] = {}
@@ -862,12 +1005,13 @@ async def prepare(track: Track) -> str:
 def prefetch_next(st: "ChatState") -> None:
     """R82: الأغنية الجاية بالقائمة تتجهز بالخلفية وهذي شغالة ← التخطي وانتهاء الأغنية ينقلون على طول."""
     nxt = st.queue[0] if st.queue else None
-    if nxt is None or (nxt.path and os.path.exists(nxt.path)) or nxt.uid in _PREPARING:
+    if nxt is None or (nxt.path and os.path.exists(nxt.path)) or stream_fresh(nxt) \
+            or nxt.uid in _PREPARING or "s:" + nxt.uid in _PREPARING:
         return
 
     async def run() -> None:
         try:
-            await prepare(nxt)
+            await make_ready(nxt)
         except Exception as exc:  # noqa: BLE001  وقت دورها تنعرض رسالة الخطأ عادي
             log.info("تجهيز الأغنية الجاية فشل: %s", short_error(exc))
 
@@ -877,6 +1021,15 @@ def prefetch_next(st: "ChatState") -> None:
 
 
 _BG_TASKS: set[asyncio.Future] = set()
+
+
+async def cancel_background() -> None:
+    """يوقف تجهيز الأغاني الجاية بالخلفية (عند الإيقاف وبالاختبارات)."""
+    tasks = list(_BG_TASKS)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _prepare(track: Track) -> str:
@@ -915,16 +1068,7 @@ async def _prepare(track: Track) -> str:
     fallback = "" if track.title == track.url else track.title
     info, path = await run_music(ytdl_download, track.url, fallback, track.video)
     track.path = path
-    if info.get("_source"):
-        track.source = info["_source"]
-        track.title = info.get("title") or track.title
-        track.duration = int(info.get("duration") or 0) or track.duration
-        track.performer = info.get("uploader") or track.performer
-    track.url = info.get("webpage_url") or track.url
-    if not track.title or track.title == track.url:
-        track.title = info.get("title") or track.title
-    track.duration = track.duration or int(info.get("duration") or 0)
-    track.performer = track.performer or info.get("uploader") or info.get("channel") or ""
+    _apply_info(track, info)
     return track.path
 
 
@@ -1583,8 +1727,37 @@ async def ensure_assistant(chat_id: int) -> None:
 
 
 # ═══════════════════════════ التشغيل ═══════════════════════════
+def _call_problem(exc: Exception) -> bool:
+    """مشكلة بالمكالمة نفسها (مو بمصدر الأغنية) ← ما ينفع نجرب التحميل."""
+    text = str(exc)
+    return isinstance(exc, NoActiveGroupCall) or "CHAT_ADMIN_REQUIRED" in text or "GROUPCALL_FORBIDDEN" in text
+
+
 async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
     try:   # R82: التخطي/الأغنية الجاية ما يعلقون للأبد على تحميل
+        await asyncio.wait_for(make_ready(track), PREPARE_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise MusicError("التحميل طوّل وايد، تخطيتها.") from None
+    ffmpeg_seek = f"-ss {int(seek)}" if seek > 0 else None
+    if streamable(track) and stream_fresh(track):
+        # R83: الصوت يشتغل من الرابط المباشر على طول (ffmpeg يقرأ وهو يشغّل) بدل ما ننتظر الأغنية تتحمل كاملة
+        st.ignore_end_until = time.monotonic() + 5
+        try:
+            await CALLS.play(st.chat_id, MediaStream(
+                track.stream_url,
+                audio_parameters=AudioQuality.HIGH,
+                video_flags=MediaStream.Flags.IGNORE,
+                headers=track.stream_headers or None,
+                ffmpeg_parameters=ffmpeg_seek,
+            ), GroupCallConfig(auto_start=True))
+            st.ignore_end_until = time.monotonic() + 1.5
+            return
+        except Exception as exc:  # noqa: BLE001
+            if _call_problem(exc):
+                raise
+            log.warning("🎵 التشغيل من الرابط المباشر فشل (%s) — نحمّل الملف", short_error(exc) or type(exc).__name__)
+            track.stream_url = ""
+    try:
         path = await asyncio.wait_for(prepare(track), PREPARE_TIMEOUT)
     except asyncio.TimeoutError:
         raise MusicError("التحميل طوّل وايد، تخطيتها.") from None
@@ -1595,14 +1768,14 @@ async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
             audio_parameters=AudioQuality.HIGH,
             video_parameters=video_quality(),
             video_flags=MediaStream.Flags.AUTO_DETECT,
-            ffmpeg_parameters=f"-ss {int(seek)}" if seek > 0 else None,
+            ffmpeg_parameters=ffmpeg_seek,
         )
     else:
         media = MediaStream(
             path,
             audio_parameters=AudioQuality.HIGH,
             video_flags=MediaStream.Flags.IGNORE,
-            ffmpeg_parameters=f"-ss {int(seek)}" if seek > 0 else None,
+            ffmpeg_parameters=ffmpeg_seek,
         )
     await CALLS.play(st.chat_id, media, GroupCallConfig(auto_start=True))
     st.ignore_end_until = time.monotonic() + 1.5
@@ -1795,12 +1968,15 @@ async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
     """يشغّل فوراً لو ما فيه تشغيل، أو يضيف لقائمة الانتظار."""
     st = get_state(chat_id)
     cancel_auto_leave(chat_id)  # طلب جديد: لا يطلع المساعد أثناء التحميل
+    ready = asyncio.ensure_future(asyncio.wait_for(make_ready(track), PREPARE_TIMEOUT))   # R83: بنفس وقت المساعد
     try:
-        await ensure_assistant(chat_id)
-        if status:
-            await edit(chat_id, status.message_id, f"⬇️ جاري تجهيز: <b>{esc(short(track.title, 60))}</b>")
         try:
-            await asyncio.wait_for(prepare(track), PREPARE_TIMEOUT)
+            await ensure_assistant(chat_id)
+        except BaseException:
+            ready.cancel()
+            raise
+        try:
+            await ready
         except asyncio.TimeoutError:
             raise MusicError("التحميل طوّل وايد (مصدر الأغاني بطيء حالياً). جرّب مرة ثانية أو اسم ثاني.") from None
     except MusicError as exc:
@@ -2240,6 +2416,7 @@ async def stop_music() -> None:
         _WATCHDOG.cancel()
     for chat_id in list(_LEAVE_TASKS):
         cancel_auto_leave(chat_id)
+    await cancel_background()
     try:
         from zina.music import voice_guard
 

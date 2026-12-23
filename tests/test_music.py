@@ -138,7 +138,7 @@ class DispatcherRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_bare_play_word_reaches_music(self):
         await self.feed("شغل فيروز")
         self.assertEqual(self.spawned, ["_play_flow"])
-        self.assertEqual(self.replies, ["🔎 جاري البحث ..."])
+        self.assertEqual(self.replies, ["🎵 جاري التشغيل ..."])     # R83: بدون خطوة بحث لحالها
 
     async def test_play_only_at_start_or_after_bot_name(self):
         for text in ("شغل فيروز", "تشغيل فيروز", "زينا شغل فيروز", "زينا تشغيل فيروز",
@@ -412,12 +412,15 @@ class EngineAsyncTests(unittest.IsolatedAsyncioTestCase):
             patch.object(E, "edit", new=AsyncMock(return_value=True)),
             patch.object(E, "delete", new=AsyncMock()),
             patch.object(E, "prepare", new=AsyncMock(return_value="/tmp/x.m4a")),
+            # R83: الرابط المباشر يتجرب أول؛ هنا نختبر طريق الملف ← بدون إنترنت
+            patch.object(E, "resolve_stream", new=AsyncMock(side_effect=RuntimeError("offline"))),
         ]
         for p in self.patches:
             p.start()
         self.st = E.get_state(-5)
 
     async def asyncTearDown(self):
+        await E.cancel_background()          # R83: تجهيز الجاية بالخلفية يوقف قبل ما نشيل الـpatch
         for p in reversed(self.patches):
             p.stop()
         E.STATES.pop(-5, None)

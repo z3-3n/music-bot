@@ -78,8 +78,9 @@ class StickyClientTests(Reset):
         self.assertEqual(info["_source"], "SoundCloud")
         sc.assert_called_once()
 
-    def test_throttle_option(self):
-        self.assertEqual(E._ydl_opts()["throttledratelimit"], 100 * 1024)
+    def test_no_throttle_reextract(self):
+        # R83: انشال (على سيرفر بطيء كان ممكن يعيد استخراج الرابط مرة ورا مرة)
+        self.assertNotIn("throttledratelimit", E._ydl_opts())
 
 
 class PoolAndPrepareTests(unittest.IsolatedAsyncioTestCase):
@@ -118,7 +119,9 @@ class PoolAndPrepareTests(unittest.IsolatedAsyncioTestCase):
         st = E.ChatState(-1)
         nxt = E.Track(title="n", url="https://youtu.be/n")
         st.queue.append(nxt)
-        with patch.object(E, "_prepare", new=AsyncMock(return_value="/tmp/n")) as prep:
+        # الرابط المباشر يفشل (بدون نت حقيقي بالاختبار) ← ينزل للتحميل العادي
+        with patch.object(E, "_prepare", new=AsyncMock(return_value="/tmp/n")) as prep, \
+                patch.object(E, "resolve_stream", new=AsyncMock(side_effect=RuntimeError("no stream"))):
             E.prefetch_next(st)
             await asyncio.sleep(0)
             await asyncio.gather(*E._BG_TASKS)
