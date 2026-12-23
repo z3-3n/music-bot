@@ -32,6 +32,7 @@ class AutoLeaveTests(unittest.IsolatedAsyncioTestCase):
             patch.object(E, "edit", new=AsyncMock(return_value=True)),
             patch.object(E, "delete", new=AsyncMock()),
             patch.object(E, "prepare", new=AsyncMock(return_value="/tmp/x.m4a")),
+            patch.object(E, "resolve_stream", new=AsyncMock(side_effect=RuntimeError("offline"))),   # R83: طريق الملف
             patch.object(E, "record_play", new=lambda track: None),
             patch.object(E, "ensure_assistant", new=AsyncMock()),
         ]
@@ -43,6 +44,7 @@ class AutoLeaveTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         for chat_id in list(E._LEAVE_TASKS):
             E.cancel_auto_leave(chat_id)
+        await E.cancel_background()          # R83
         for p in reversed(self.patches):
             p.stop()
         E.STATES.pop(-7, None)

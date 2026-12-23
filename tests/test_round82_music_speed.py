@@ -78,8 +78,9 @@ class StickyClientTests(Reset):
         self.assertEqual(info["_source"], "SoundCloud")
         sc.assert_called_once()
 
-    def test_throttle_option(self):
-        self.assertEqual(E._ydl_opts()["throttledratelimit"], 100 * 1024)
+    def test_no_throttle_reextract(self):
+        # R83: انشال (على سيرفر بطيء كان ممكن يعيد استخراج الرابط مرة ورا مرة)
+        self.assertNotIn("throttledratelimit", E._ydl_opts())
 
 
 class PoolAndPrepareTests(unittest.IsolatedAsyncioTestCase):

@@ -346,7 +346,7 @@ async def music_play(message: Message, music_args: str, music_bare: bool, music_
         return
     if track is not None and video:
         track.video = True
-    status = await message.reply("📺 جاري البحث عن المقطع ..." if video else "🔎 جاري البحث ...")
+    status = await message.reply("📺 جاري البحث عن المقطع ..." if video else "🎵 جاري التشغيل ...")
     spawn(_play_flow(message, track, query, status, video=video))
 
 
@@ -357,17 +357,8 @@ async def _play_flow(message: Message, track, query: str, status: Message, video
         if url:
             track = E.Track(title=url, url=url)
         else:
-            try:
-                results = await E.search_youtube(query, 1)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("بحث: %s", exc)
-                results = []
-            if not results:
-                await E.edit(message.chat.id, status.message_id,
-                             f"❌ ما لقيت شي باسم: <b>{E.esc(E.short(query, 60))}</b>")
-                return
-            r = results[0]
-            track = E.Track(title=r["title"], url=r["url"], duration=r["duration"], performer=r["channel"])
+            # R83: بدون خطوة بحث لحالها — البحث ورابط الصوت بطلب واحد وقت التجهيز (أسرع بكثير)
+            track = E.search_track(query)
         track.video = video and not is_private(message)   # بالخاص يوصل كملف صوتي زي «شغل»
         track.requester = E.user_name(requester)
         track.requester_id = requester.id
