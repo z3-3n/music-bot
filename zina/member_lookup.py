@@ -1,6 +1,7 @@
 """أوامر «عن عضو ثاني» — بالرد على رسالته أو بيوزره (أو آيديه).
 
 رده · رتبته · تفاعله/تفاعلي · اسمه · لقبه · نبذته · نقاطه · سمعته · رصيده
+(لقبه = لقب المشرف بالقروب، أو وسام العضو العادي)
 
 العضو ينذكر دايماً باسمه كرابط لحسابه — مش @يوزر ولا آيدي.
 """
@@ -148,10 +149,47 @@ async def _name(m: Message, target: User):
     await m.reply(f"👤 اسم {member_link(target.id, user.full_name)}: <b>{html.escape(value)}</b>")
 
 
-async def _last_name(m: Message, target: User):
-    user = await _fresh_user(m, target)
-    value = user.last_name or "لا يوجد لقب مسجل"
-    await m.reply(f"👤 لقب {member_link(target.id, user.full_name)}: <b>{html.escape(value)}</b>")
+async def title_info(m: Message, target: User):
+    """(الحالة، اللقب/الوسام، العضو) — لقب المشرف/المالك (custom_title) أو وسام العضو العادي (tag — Bot API 9.5).
+    aiogram الحالية تقرا الحقول الجديدة كحقول إضافية، فنقراها بـgetattr.
+    احتياط: الرسالة اللي ردّيت عليها فيها sender_tag (وسام/لقب مرسلها) لو ما قدرنا نجيب العضو."""
+    try:
+        member = await m.bot.get_chat_member(m.chat.id, target.id)
+    except TelegramAPIError:
+        member = None
+    replied = m.reply_to_message
+    sender_tag = None
+    if replied and replied.from_user and replied.from_user.id == target.id:
+        sender_tag = getattr(replied, "sender_tag", None)
+    status = getattr(member, "status", None)
+    if status in ("creator", "administrator"):
+        return status, getattr(member, "custom_title", None) or sender_tag, member
+    if status in ("left", "kicked"):
+        return status, None, member
+    return status, getattr(member, "tag", None) or sender_tag, member
+
+
+async def _title(m: Message, target: User, you: bool = False):
+    """«لقبه» (you=False) و«لقبي» (you=True)."""
+    status, value, member = await title_info(m, target)
+    link = member_link(target.id, member.user.full_name if member else target.full_name)
+    shown = f"<b>{html.escape(value)}</b>" if value else ""
+    if status in ("creator", "administrator"):
+        role = "المالك" if status == "creator" else "المشرف"
+        word = "مالك القروب" if status == "creator" else "مشرف"
+        if you:
+            text = f"🏷 لقبك بالقروب: {shown}" if value else f"🛡 أنت {word} بس ما عندك لقب."
+        else:
+            text = f"🏷 لقب {role} {link}: {shown}" if value else f"🛡 {link} {word} بس ما عنده لقب."
+    elif status in ("left", "kicked"):
+        text = f"{link} مو موجود بالقروب."
+    elif value:
+        text = f"🎖 وسامك: {shown}" if you else f"🎖 وسام {link}: {shown}"
+    elif member is None:
+        text = "ما قدرت أعرف لقبك الحين 🤷‍♀️" if you else f"ما قدرت أعرف لقب {link} الحين 🤷‍♀️"
+    else:
+        text = "👤 أنت عضو وما عندك وسام." if you else f"👤 {link} عضو وما عنده وسام."
+    await m.reply(text)
 
 
 async def _bio(m: Message, target: User):
@@ -185,7 +223,7 @@ HANDLERS = {
     "رده": _reply,
     "رتبته": _rank, "صلاحياته": _rank,
     "تفاعله": _interaction, "تفاعلي": _interaction,
-    "اسمه": _name, "لقبه": _last_name,
+    "اسمه": _name, "لقبه": _title,
     "نبذته": _bio, "بايوه": _bio,
     "نقاطه": _points, "سمعته": _reputation, "رصيده": _balance,
 }

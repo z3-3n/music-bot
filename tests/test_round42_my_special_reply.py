@@ -66,6 +66,21 @@ class MySpecialReplyTests(DispatcherHarness):
             await self.say(other, "سمسم")
         self.assertTrue(self.got_card(owner), self.calls)
 
+    async def test_saving_has_no_toggle_buttons(self):
+        """«اضف ردي» و«اضف ردي مميز» يحفظون وبس — بدون أزرار «تفعيل ردي» و«ردي بالصورة»."""
+        for command, word in (("اضف ردي", "سمسم"), ("اضف ردي مميز", "عبود")):
+            owner = self.member()
+            await self.say(owner, command)
+            self.calls.clear()
+            await self.say(owner, word)
+            saved = [c for c in self.calls if isinstance(c, M.SendMessage) and "تم حفظ ردك" in c.text]
+            self.assertEqual(len(saved), 1, command)
+            self.assertIsNone(saved[0].reply_markup, command)
+            self.assertIn(word, saved[0].text)
+        self.calls.clear()
+        await self.say(owner, "إعدادات ردي")                       # الإعدادات لسا موجودة لمن يبغاها
+        self.assertTrue([c for c in self.calls if isinstance(c, M.SendMessage) and c.reply_markup])
+
     async def test_listed_in_zeena_features(self):
         self.assertIn("f_myspecial", await cm.current_features())
         text, _markup = await cm.node_view("f_myspecial", 1, 0, GROUP.id)

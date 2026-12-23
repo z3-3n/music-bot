@@ -134,7 +134,9 @@ class PoolAndPrepareTests(unittest.IsolatedAsyncioTestCase):
         async def slow(_track):
             await asyncio.sleep(5)
 
-        with patch.object(E, "PREPARE_TIMEOUT", 0.05), patch.object(E, "_prepare", new=slow):
+        # الرابط المباشر بعد يعلق (بدون نت حقيقي: كان يخلّي خيط yt-dlp شغال بعد الاختبار ويغيّر حالة اللي بعده)
+        with patch.object(E, "PREPARE_TIMEOUT", 0.05), patch.object(E, "_prepare", new=slow), \
+                patch.object(E, "resolve_stream", new=slow):
             with self.assertRaises(E.MusicError):
                 await E.stream(st, track)
 
