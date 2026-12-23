@@ -69,10 +69,10 @@ class ArcadeTests(base.OnlineGamesTests):
 
     # ─────────── 🎁 الكنز ───────────
     def test_treasure_heat(self):
-        self.assertEqual(Treasure.heat(9, 0)[0], "🟥")       # قطري جنبه
-        self.assertEqual(Treasure.heat(2, 0)[0], "🟧")
-        self.assertEqual(Treasure.heat(3, 0)[0], "🟨")
-        self.assertEqual(Treasure.heat(63, 0)[0], "🟦")
+        self.assertEqual(Treasure.heat(9, 0)[0], "🟩")       # قطري جنبه ← أخضر
+        self.assertEqual(Treasure.heat(2, 0)[0], "🟨")
+        self.assertEqual(Treasure.heat(3, 0)[0], "🟧")
+        self.assertEqual(Treasure.heat(63, 0)[0], "🟥")      # بعيد ← أحمر
 
     async def test_treasure_turns_hints_and_win(self):
         game = await self.start("الكنز", ALI, SARA)
@@ -83,7 +83,7 @@ class ArcadeTests(base.OnlineGamesTests):
         old = self.mid(game)
         await self.press(ALI, f"og:{game.gid}:c:9", old)
         self.assertIn(old, [c.message_id for c in self.calls if isinstance(c, M.DeleteMessage)])   # انعادت آخر الشات
-        self.assertEqual(keyboard(self.sent()[-1])[1][1], "🟥")
+        self.assertEqual(keyboard(self.sent()[-1])[1][1], "🟩")
         self.assertIn("الكنز جنبه", self.sent()[-1].text)
         self.assertEqual(game.current.id, SARA.id)
         await self.press(SARA, f"og:{game.gid}:c:9", self.mid(game))
@@ -123,9 +123,29 @@ class ArcadeTests(base.OnlineGamesTests):
         self.assertIn("خلّص الأرقام", self.sent()[before].text)
         self.assertEqual(game.progress, {})                     # جولة جديدة من الصفر
 
-    async def test_order_rounds_choice(self):
-        game = await self.start("رتب الارقام", ALI, SARA, opt="n:5")
-        self.assertEqual(game.total, 5)
+    async def test_order_three_rounds_each_reposted(self):
+        game, mid = await self.open(ALI, "رتب الارقام")
+        lobby = keyboard(self.sent()[-1])
+        self.assertFalse(any("جولة" in t for row in lobby for t in row))    # بدون اختيار
+        self.assertIn("3 جولات", self.sent()[-1].text)
+        await self.press(SARA, f"og:{game.gid}:j", mid)
+        await self.press(ALI, f"og:{game.gid}:n:7", mid)
+        await self.press(ALI, f"og:{game.gid}:s", mid)
+        self.assertEqual(game.total, 3)
+        for round_no in (1, 2, 3):
+            old = self.mid(game)
+            before = len(self.sent())
+            cell = {int(v): i for i, v in enumerate(game.board)}
+            for n in range(1, 17):
+                await self.press(SARA, f"og:{game.gid}:c:{round_no}.{cell[n]}", old)
+            self.assertIn(old, [c.message_id for c in self.calls if isinstance(c, M.DeleteMessage)])
+            new = self.sent()[before:]
+            self.assertEqual(len(new), 2)                       # الفايز لحاله ← وبعدها اللوحة/النتيجة تحت
+            if round_no < 3:
+                self.assertIn(f"الجولة {round_no + 1}/3", new[1].text)
+                self.assertIsNotNone(new[1].reply_markup)
+        self.assertEqual(game.phase, "over")
+        self.assertIn("خلصت الجولات (3)", game.result)
 
     # ─────────── 🧠 الذاكرة ───────────
     async def test_memory_pairs_and_turns(self):
@@ -137,12 +157,19 @@ class ArcadeTests(base.OnlineGamesTests):
         await self.press(ALI, f"og:{game.gid}:c:0", self.mid(game))
         await self.press(ALI, f"og:{game.gid}:c:0", self.mid(game))
         self.assertIn("مقلوبة", self.alerts()[-1])
+        first = self.mid(game)
+        sent_before = len(self.sent())
         await self.press(ALI, f"og:{game.gid}:c:1", self.mid(game))        # زوج ← نقطة ويكمل
         self.assertEqual((game.player(ALI.id).score, game.current.id), (1, ALI.id))
+        self.assertEqual((self.mid(game), len(self.sent())), (first, sent_before))   # نفس اللاعب ← نفس الرسالة
         await self.press(ALI, f"og:{game.gid}:c:2", self.mid(game))
         await self.press(ALI, f"og:{game.gid}:c:4", self.mid(game))        # غلط ← تنقلب والدور لسارة
         self.assertEqual(game.flipped, [])
         self.assertEqual(game.current.id, SARA.id)
+        self.assertIn(first, [c.message_id for c in self.calls if isinstance(c, M.DeleteMessage)])  # القديمة انمسحت
+        self.assertEqual(len(self.sent()), sent_before + 1)                  # وانرسلت من جديد تحت
+        self.assertNotEqual(self.mid(game), first)
+        self.assertIn(f"الدور على <a href=\"tg://user?id={SARA.id}\"", self.sent()[-1].text)
         self.assertEqual(keyboard(self.sent()[-1])[0][:3], ["0", "0", "❔"])
         for a in range(2, 20, 2):
             await self.press(SARA, f"og:{game.gid}:c:{a}", self.mid(game))
@@ -177,6 +204,17 @@ class ArcadeTests(base.OnlineGamesTests):
         self.assertEqual(game.player(SARA.id).score, 1)
         self.assertIn(f"لقى المختلف {odd}", self.sent()[-2].text)
         self.assertEqual(game.round, 2)
+
+    async def test_color_and_odd_rounds_seven_to_ten(self):
+        for command in ("اللون", "وين المختلف"):
+            game, mid = await self.open(ALI, command)
+            self.assertIn(["✅ 7 جولة", "8 جولة", "9 جولة", "10 جولة"], keyboard(self.sent()[-1]))
+            self.assertEqual(game.total, 7)
+            await self.press(ALI, f"og:{game.gid}:n:20", mid)
+            self.assertEqual(game.total, 7)
+            await self.press(ALI, f"og:{game.gid}:n:10", mid)
+            self.assertEqual(game.total, 10)
+            core.reset()
 
     def test_lookalikes_single_codepoints(self):
         for pair in LOOKALIKES:
