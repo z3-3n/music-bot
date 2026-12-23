@@ -16,14 +16,4 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Run core tests
-        run: |
-          python -m unittest discover -s tests -v > /tmp/t.log 2>&1 && exit 0
-          tail -5 /tmp/t.log
-          python - <<'PY'
-          import re
-          log = open('/tmp/t.log', encoding='utf-8', errors='replace').read()
-          for b in re.split(r'\n={50,}\n', log)[1:12]:
-              msg = b.strip()[-3500:].replace('%', '%25').replace('\r', '').replace('\n', '%0A')
-              print('::error::' + msg)
-          PY
-          exit 1
+        run: python -m unittest discover -s tests -v

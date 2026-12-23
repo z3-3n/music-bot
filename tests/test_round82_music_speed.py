@@ -119,7 +119,9 @@ class PoolAndPrepareTests(unittest.IsolatedAsyncioTestCase):
         st = E.ChatState(-1)
         nxt = E.Track(title="n", url="https://youtu.be/n")
         st.queue.append(nxt)
-        with patch.object(E, "_prepare", new=AsyncMock(return_value="/tmp/n")) as prep:
+        # الرابط المباشر يفشل (بدون نت حقيقي بالاختبار) ← ينزل للتحميل العادي
+        with patch.object(E, "_prepare", new=AsyncMock(return_value="/tmp/n")) as prep, \
+                patch.object(E, "resolve_stream", new=AsyncMock(side_effect=RuntimeError("no stream"))):
             E.prefetch_next(st)
             await asyncio.sleep(0)
             await asyncio.gather(*E._BG_TASKS)
