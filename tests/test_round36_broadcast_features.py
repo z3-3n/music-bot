@@ -105,7 +105,7 @@ class FeatureRemovalTests(Base):
         self.assertIn("🗑 انشالت من ميزات زينا", self.alerts())
         self.assertNotIn("naya", await cm.current_features())
         _t, markup = await cm.node_view("feat", OWNER_ID, 0, GROUP.id)
-        self.assertNotIn(cm.NODES["naya"].label, [b.text for b in _buttons(markup)])
+        self.assertNotIn(cm.NODES["fc_naya"].label, [b.text for b in _buttons(markup)])   # قسم نايا اختفى
         await self.press(self.owner, f"cmdmenu:{OWNER_ID}:pt:naya:0", chat=GROUP)  # يرجعها من «اختيار ميزات زينا»
         self.assertIn("naya", await cm.current_features())
         member = self.member()

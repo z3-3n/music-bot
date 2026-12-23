@@ -313,7 +313,7 @@ NODES: dict[str, Node] = {
 💡 تأكدت إنه يسرق؟ <code>منع زينا</code> + آيدي القروب ← تعتذر وتطلع، وكل ما ضافها تطلع.""", pickable=False),
 
     # ═══════════════════════════ ✨ ميزات بوت زينا ═══════════════════════════
-    "feat": Node("✨ ميزات بوت زينا ✨", "✨ <b>ميزات بوت زينا</b>\nإضافات ما تلقاها بأي بوت ثاني:",
+    "feat": Node("✨ ميزات بوت زينا ✨", "✨ <b>ميزات بوت زينا</b>\nإضافات ما تلقاها بأي بوت ثاني — كل قسم بزر:",
                  ("f_contests", "naya", "f_music_panel", "f_favs", "f_top", "f_ai", "g_question", "wh", "f_log",
                   "f_likes", "f_myspecial", "f_hisspecial", "f_vstream", "f_video", "f_botstats", "f_promote"),
                  style=GREEN, pickable=False),
@@ -429,10 +429,47 @@ LEGACY_SECTIONS = {
     "profile": "g_member", "economy": "g_bank", "media": "g_music", "developers": "dev",
 }
 DEV_NODES = {"dev", "d_panel", "d_global", "d_bcast", "d_owner", "d_watch"}
+
+# ═══════════ ترتيب «ميزات بوت زينا» بأقسام ═══════════
+# كل ميزة (الأساسية + اللي يختارها المطور من «اختيار ميزات زينا») تروح لقسمها حسب هالجدول.
+# الميزة اللي هي مجموعة أزرار (نايا، إضافات الهمسة) تنفتح أزرارها داخل القسم مباشرة.
+# أي ميزة مو بالجدول ← «🧩 ميزات ثانية».
+FEATURE_CATEGORIES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    ("fc_naya", "🌸 نايا", "كل شي يخص نايا:",
+     ("naya", "n_about", "n_cmds", "n_call", "n_panel", "n_status", "x_owner")),
+    ("fc_wh", "💌 الهمسات", "كل ميزات الهمسة:",
+     ("g_whisper", "m_whisper", "wh", "w_confirm", "w_edit", "w_lock", "w_delete", "w_all", "w_user")),
+    ("fc_music", "🎵 الموسيقى والتحميل والبث", "الأغاني والمكالمة والتحميل:",
+     ("g_music", "f_music_panel", "f_favs", "f_vstream", "f_video", "x_audio")),
+    ("fc_games", "🎮 الألعاب والمسابقات", "الألعاب والمسابقات والتصويت:",
+     ("f_contests", "g_question", "g_online", "g_games", "g_judge", "g_xo", "g_fun", "g_ranks", "g_football",
+      "x_football", "x_contests", "m_contests")),
+    ("fc_replies", "💬 الردود", "ردك وردود الأعضاء:",
+     ("f_myspecial", "f_hisspecial", "x_replies")),
+    ("fc_ai", "🤖 الذكاء الاصطناعي", "الذكاء الاصطناعي:", ("f_ai",)),
+    ("fc_top", "🏅 التوب والإعجابات والنقاط", "التوب والإعجابات والبنك:",
+     ("f_top", "f_likes", "g_bank", "m_points")),
+    ("fc_members", "👤 الأعضاء والرتب", "معلومات الأعضاء والرتب:",
+     ("g_member", "a_info", "m_ranks", "f_promote")),
+    ("fc_admin", "🛡 الحماية والإدارة والسجل", "الحماية والإدارة وقروب السجل:",
+     ("f_log", "p_locks", "p_cmdlock", "p_guard", "p_words", "p_clean", "p_alerts", "p_welcome", "p_exempt",
+      "a_msgs", "a_tags", "m_toggles", "m_settings", "o_ban", "o_banned", "o_clean", "x_lists", "x_basic",
+      "shortcuts")),
+    ("fc_dev", "🧑‍💻 للمطورين", "لفريق التطوير:", ("f_botstats",)),
+    ("fc_more", "🧩 ميزات ثانية", "ميزات ثانية:", ("g_service", "m_misc")),
+)
+CATEGORY_OF = {key: cat for cat, _label, _intro, keys in FEATURE_CATEGORIES for key in keys}
+OTHER_CATEGORY = "fc_more"
+for _cat, _label, _intro, _keys in FEATURE_CATEGORIES:
+    NODES[_cat] = Node(_label, f"✨ <b>{_label.split(' ', 1)[1]}</b>\n{_intro}",
+                       style=GREEN if _cat == "fc_naya" else BLUE, pickable=False)
+
 _PARENTS: dict[str, str] = {}
 for _key, _node in NODES.items():
     for _child in _node.children:
         _PARENTS.setdefault(_child, _key)          # المشترك (مثل لعبة السؤال) ← الرجوع حسب من وين انفتح
+for _cat, *_rest in FEATURE_CATEGORIES:
+    _PARENTS[_cat] = "feat"
 
 
 def _cb(owner_id: int, action: str) -> str:
@@ -516,6 +553,23 @@ async def featured_nodes() -> list[str]:
     except Exception:  # noqa: BLE001
         return []
     return [row[0] for row in rows if row[0] in NODES]
+
+
+async def feature_categories() -> list[tuple[str, list[str]]]:
+    """الأقسام اللي فيها ميزات الحين بالترتيب، ولكل قسم أزراره (المجموعات تنفتح لأزرارها)."""
+    items: list[str] = []
+    for key in await current_features():
+        node = NODES[key]
+        expanded = node.children if node.children and not node.pickable else (key,)
+        items += [k for k in expanded if k not in items]
+    out = []
+    for cat, _label, _intro, keys in FEATURE_CATEGORIES:
+        mine = [k for k in keys if k in items]
+        if cat == OTHER_CATEGORY:
+            mine += [k for k in items if k not in CATEGORY_OF and k not in mine]
+        if mine:
+            out.append((cat, mine))
+    return out
 
 
 def pickable_nodes() -> list[str]:
@@ -642,7 +696,8 @@ def _music_preview(owner_id: int) -> list[list[InlineKeyboardButton]]:
 async def node_view(key: str, owner_id: int, page: int, chat_id: int | None,
                     parent: str | None = None) -> tuple[str, InlineKeyboardMarkup]:
     node = NODES[key]
-    if parent not in NODES or key not in NODES[parent].children and parent != "feat":
+    if parent not in NODES or key not in NODES[parent].children and parent != "feat" \
+            and not parent.startswith("fc_"):
         parent = _PARENTS.get(key)
     via = f":{parent}" if parent else ""
     rows: list[list[InlineKeyboardButton]] = []
@@ -655,8 +710,15 @@ async def node_view(key: str, owner_id: int, page: int, chat_id: int | None,
     pages = _pages(text)
     page = max(0, min(page, len(pages) - 1))
     body = pages[page]
-    if key == "feat":
-        children = await current_features()
+    if key == "feat" or key.startswith("fc_"):
+        categories = await feature_categories()
+        if key == "feat":                       # أزرار الأقسام (القسم اللي فيه ميزة وحدة يفتحها مباشرة)
+            for cat, items in categories:
+                target = items[0] if len(items) == 1 else cat
+                rows.append([button(NODES[cat].label, _cb(owner_id, f"n:{target}:0:feat"), NODES[cat].style)])
+            children = []
+        else:
+            children = dict(categories).get(key, [])
     else:
         children = list(node.children)
     for c in children:                                                   # R80: كل زر بسطر لحاله
