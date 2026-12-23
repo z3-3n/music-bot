@@ -104,7 +104,7 @@ class GridGamesTests(base.OnlineGamesTests):
         game = Mines(self.bot, core.Player(ALI.id, "Ali", GROUP.id))
         game.players += [core.Player(SARA.id, "Sara", GROUP.id), core.Player(OMAR.id, "Omar", GROUP.id)]
         game.setup()
-        self.assertEqual(len(game.mines), 3)
+        self.assertEqual(len(game.mines), 13)                         # خُمس اللوحة (الافتراضي)
         self.assertTrue(all(0 <= m < CELLS for m in game.mines))
         game.views = []
         for _ in range(CELLS * 3):                                   # الكل يتأخر لين تنتهي
@@ -113,6 +113,19 @@ class GridGamesTests(base.OnlineGamesTests):
             await game.on_timeout()
         self.assertEqual(game.phase, "over")
         self.assertEqual(len(game.alive), 1)
+
+    async def test_mines_count_choice(self):
+        game, mid = await self.open(ALI, "الغام")
+        self.assertIn(["✅ 💣 13 (الخُمس)", "💣 16 (الربع)"], keyboard(self.sent()[-1]))
+        await self.press(SARA, f"og:{game.gid}:j", mid)
+        await self.press(SARA, f"og:{game.gid}:m:16", mid)
+        self.assertIn("بس اللي بدأ", self.alerts()[-1])
+        await self.press(ALI, f"og:{game.gid}:m:3", mid)              # رقم مو من الخيارات
+        self.assertEqual(game.mine_count, 13)
+        await self.press(ALI, f"og:{game.gid}:m:16", mid)
+        self.assertIn("16 لغم", self.edits(GROUP.id)[-1].text)
+        await self.press(ALI, f"og:{game.gid}:s", mid)
+        self.assertEqual(len(game.mines), 16)
 
     async def test_mines_aliases(self):
         for command in ("ألغام", "الالغام"):

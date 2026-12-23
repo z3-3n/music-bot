@@ -1,6 +1,6 @@
 """ألعاب لوحة 8×8 بأزرار داخل القروب (ضمن «ألعاب التحدي» الجماعية):
 
-💣 «الغام» — لوحة 8×8 مربعات بيضاء، وفيها 3 ألغام مخفية. زينا تحدد دور كل لاعب (بالقرعة)، وصاحب الدور
+💣 «الغام» — لوحة 8×8 مربعات بيضاء، وفيها 13 أو 16 لغم مخفي (خُمس أو ربع اللوحة — يختاره اللي بدأ اللعبة). زينا تحدد دور كل لاعب (بالقرعة)، وصاحب الدور
    يختار مربع أبيض: لو لغم ← يطلع، ومكانه ما يبين لأحد (المربع يبقى أبيض عشان محد يعرف وين الألغام)،
    ولو سليم ← يصير 🟩. آخر واحد يبقى هو الفايز. بعد كل اختيار تنحذف اللوحة وتنرسل من جديد (تبقى آخر الشات).
 
@@ -25,9 +25,9 @@ SIZE = 8                                   # 8×8 = 64 زر (حد تلجرام 1
 CELLS = SIZE * SIZE
 
 
-def grid_rows(gid: int, labels: list[str], act: str, prefix: str = "") -> list[list]:
-    return [[btn(labels[r * SIZE + c], gid, act, f"{prefix}{r * SIZE + c}") for c in range(SIZE)]
-            for r in range(SIZE)]
+def grid_rows(gid: int, labels: list[str], act: str, prefix: str = "", cols: int = SIZE) -> list[list]:
+    return [[btn(labels[i], gid, act, f"{prefix}{i}") for i in range(r, min(r + cols, len(labels)))]
+            for r in range(0, len(labels), cols)]
 
 
 class GridGame(Game):
@@ -82,16 +82,43 @@ class GridGame(Game):
 class Mines(GridGame):
     kind = "mines"
     title = "💣 الغام"
-    rules = ("لوحة 8×8 فيها 3 ألغام مخفية. زينا تحدد دور كل واحد، وصاحب الدور يختار مربع أبيض ⬜: "
-             "السليم يصير 🟩، واللي يدوس لغم يطلع (ومكانه ما يبين). آخر واحد يبقى يفوز.")
     min_players, max_players = 2, 10
-    MINES = 3
+    MINE_CHOICES = (round(CELLS / 5), CELLS // 4)   # 13 (خُمس اللوحة) أو 16 (ربعها) — قبل كانت 3 بس
+    MINE_NAMES = {round(CELLS / 5): "الخُمس", CELLS // 4: "الربع"}
     TURN = 30.0                            # تأخر ← ينضغط عنه مربع عشوائي (مثل «روليت الإقصاء»)
+
+    def __init__(self, bot, owner):
+        super().__init__(bot, owner)
+        self.mine_count = self.MINE_CHOICES[0]
+
+    @property
+    def rules(self) -> str:
+        return (f"لوحة 8×8 فيها {self.mine_count} لغم مخفي. زينا تحدد دور كل واحد، وصاحب الدور يختار مربع أبيض ⬜: "
+                "السليم يصير 🟩، واللي يدوس لغم يطلع (ومكانه ما يبين). آخر واحد يبقى يفوز.")
+
+    # ─── غرفة الانتظار: عدد الألغام (للي بدأ اللعبة) ───
+    def lobby_buttons(self):
+        return [[btn(("✅ " if n == self.mine_count else "") + f"💣 {n} ({self.MINE_NAMES[n]})", self.gid, "m", str(n))
+                 for n in self.MINE_CHOICES]]
+
+    def lobby_text(self) -> str:
+        return f"💣 عدد الألغام: <b>{self.mine_count}</b> من {CELLS} مربع (اللي بدأ اللعبة يغيّره من الأزرار)"
+
+    async def on_lobby(self, user, act, arg):
+        if act != "m":
+            return None
+        if user.id != self.owner_id:
+            return "بس اللي بدأ اللعبة يختار عدد الألغام 🙂"
+        if not arg.isdigit() or int(arg) not in self.MINE_CHOICES:
+            return None
+        self.mine_count = int(arg)
+        await self.refresh()
+        return f"✅ {self.mine_count} لغم"
 
     def setup(self) -> None:
         random.shuffle(self.players)       # القرعة: ترتيب الأدوار
         self.turn = 0
-        self.mines = set(random.sample(range(CELLS), self.MINES))
+        self.mines = set(random.sample(range(CELLS), self.mine_count))
         self.safe: set[int] = set()        # مربعات سليمة انفتحت (🟩)
         self.log: list[str] = []
         self.deadline = time.monotonic() + self.TURN
@@ -242,32 +269,53 @@ class Match(GridGame):
     def body(self) -> str:
         lines = []
         if self.phase == "play":
-            lines += [f"🔁 الجولة {self.round}/{self.total}",
-                      f"⚡ الأسرع يختار المشابه لـ {self.board[self.target]}"]
+            lines += [f"🔁 الجولة {self.round}/{self.total}", self.ask_line()]
         lines += ["", f"🏅 النقاط: {self.scores()}"]
         return "\n".join(lines)
 
-    def buttons(self):
-        return grid_rows(self.gid, list(self.board), "c", f"{self.round}.")
+    # ─── نصوص الجولة (الألعاب المشابهة مثل «وين المختلف» و«اللون» تغيّرها بس) ───
+    COLS = SIZE
 
-    async def on_action(self, user, act, arg):
-        if act != "c":
-            return None
+    def ask_line(self) -> str:
+        return f"⚡ الأسرع يختار المشابه لـ {self.board[self.target]}"
+
+    def wrong_text(self) -> str:
+        return f"❌ غلط! دوّر على {self.board[self.target]} وجرّب مرة ثانية"
+
+    def found_line(self, player) -> str:
+        return f"✅ {player.mention} اختار المشابه {self.board[self.target]} (+1)"
+
+    def miss_line(self) -> str:
+        return f"⌛ محد لقى المشابه {self.board[self.target]}"
+
+    def buttons(self):
+        return grid_rows(self.gid, list(self.board), "c", f"{self.round}.", self.COLS)
+
+    def _cell_of(self, arg: str) -> int | None:
+        """رقم المربع من زر هالجولة (None ← لوحة قديمة)."""
         round_no, _, cell = arg.partition(".")
         if round_no == str(self.round):
             self.idle = 0
         if not round_no.isdigit() or not cell.isdigit() or int(round_no) != self.round:
+            return None
+        return int(cell)
+
+    async def on_action(self, user, act, arg):
+        if act != "c":
+            return None
+        cell = self._cell_of(arg)
+        if cell is None:
             return "هالجولة خلصت ⏭"                     # ضغط على لوحة قديمة
-        if int(cell) != self.target:
-            return f"❌ غلط! دوّر على {self.board[self.target]} وجرّب مرة ثانية"      # يقدر يحاول كم مرة يبي
+        if cell != self.target:
+            return self.wrong_text()                    # يقدر يحاول كم مرة يبي
         player = self.player(user.id)
         player.score += 1
-        await self._next_round(f"✅ {player.mention} اختار المشابه {self.board[self.target]} (+1)")
+        await self._next_round(self.found_line(player))
         return "✅ صح! +1"
 
     async def on_timeout(self):
         self.idle += 1
-        line = f"⌛ محد لقى المشابه {self.board[self.target]}"
+        line = self.miss_line()
         if self.idle >= self.MAX_IDLE:
             self.total = self.round                     # يوقف هنا ويحسب النتيجة
             line += "\n💤 محد يلعب — وقفت اللعبة"
