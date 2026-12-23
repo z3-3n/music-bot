@@ -92,7 +92,9 @@ class VideoEngineTests(unittest.IsolatedAsyncioTestCase):
         fake_media.Flags = E.MediaStream.Flags
 
         st = SimpleNamespace(chat_id=-100123, ignore_end_until=0)
+        # الرابط المباشر يفشل ← تحميل (مموّه) — بدون طلبات نت حقيقية من الاختبار
         with patch.object(E, "prepare", new=AsyncMock(return_value="/tmp/x.mp4")), \
+                patch.object(E, "resolve_stream", new=AsyncMock(side_effect=RuntimeError("no stream"))), \
                 patch.object(E, "CALLS", calls), patch.object(E, "MediaStream", new=fake_media), \
                 patch.object(E, "GroupCallConfig", new=MagicMock()):
             await E.stream(st, track)

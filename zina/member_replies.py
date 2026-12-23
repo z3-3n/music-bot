@@ -228,11 +228,10 @@ async def save_member_reply_keyword(message: Message):
             f"كلمة الاستدعاء: {html.escape(keyword)}"
         )
         return
-    enabled, with_photo = await _personal_settings(message.chat.id, message.from_user.id)
+    # يحفظ وبس — بدون أزرار التفعيل (الإعدادات موجودة بأمر «إعدادات ردي» لمن يبغاها)
     await message.reply(
         f"{custom_emoji('✅', 2)} تم حفظ ردك{' المميز ✨' if special else ''} بنجاح. كلمة الاستدعاء: {html.escape(keyword)}"
-        + ("\nيشتغل حتى لو أحد كتبها داخل كلامه." if special else ""),
-        reply_markup=_personal_reply_keyboard(message.chat.id, message.from_user.id, enabled, with_photo),
+        + ("\nيشتغل حتى لو أحد كتبها داخل كلامه." if special else "")
     )
 
 

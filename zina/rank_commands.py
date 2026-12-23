@@ -197,12 +197,133 @@ async def my_name(m: Message):
         return
     user = m.from_user
     if "لقبي" in (m.text or ""):
-        value = user.last_name or "لا يوجد لقب مسجل"
-        label = "اللقب"
+        # لقبك بالقروب (لو مشرف) أو وسامك (لو عضو) — نفس «لقبه» بس عنك أنت
+        if m.chat.type == "private":
+            await m.reply("لقبك يبان داخل القروب — اكتب «لقبي» هناك 👀")
+            return
+        from zina.member_lookup import _title
+
+        await _title(m, user, you=True)
+        return
+    value = user.first_name or "غير معروف"
+    await m.reply(f"👤 الاسم: <b>{html.escape(value)}</b>")
+
+
+# ═══════════ «موقعي»: بطاقة العضو بالقروب + صلاحياته المفتوحة والمقفلة ═══════════
+YES, NO = "〖  نعم 〗", "〖  لا 〗"
+ADMIN_RIGHTS = (
+    ("can_change_info", "تغيير المعلومات"),
+    ("can_pin_messages", "تثبيت الرسائل"),
+    ("can_invite_users", "اضافه مستخدمين"),
+    ("can_delete_messages", "مسح الرسائل"),
+    ("can_restrict_members", "حظر المستخدمين"),
+    ("can_promote_members", "اضافه المشرفين"),
+    ("can_manage_video_chats", "ادارة المكالمات"),
+    ("can_manage_topics", "ادارة المواضيع"),
+    ("can_post_stories", "نشر القصص"),
+    ("can_edit_stories", "تعديل القصص"),
+    ("can_delete_stories", "حذف القصص"),
+    ("can_manage_tags", "ادارة الاوسمة"),
+    ("is_anonymous", "مشرف مخفي"),
+)
+MEMBER_RIGHTS = (
+    ("can_send_messages", "ارسال الرسائل"),
+    ("can_send_photos", "ارسال الصور"),
+    ("can_send_videos", "ارسال الفيديو"),
+    ("can_send_audios", "ارسال الصوتيات"),
+    ("can_send_voice_notes", "البصمات الصوتية"),
+    ("can_send_video_notes", "رسائل الفيديو الدائرية"),
+    ("can_send_documents", "ارسال الملفات"),
+    ("can_send_other_messages", "الملصقات والمتحركات"),
+    ("can_send_polls", "الاستفتاءات"),
+    ("can_add_web_page_previews", "معاينة الروابط"),
+    ("can_invite_users", "اضافه مستخدمين"),
+    ("can_pin_messages", "تثبيت الرسائل"),
+    ("can_change_info", "تغيير المعلومات"),
+    ("can_manage_topics", "انشاء المواضيع"),
+    ("can_edit_tag", "تعديل وسامه"),
+)
+GROUP_STATUS = {"creator": "مالك المجموعه", "administrator": "مشرف المجموعه", "member": "عضو",
+                "restricted": "مقيّد", "left": "مو موجود بالمجموعه", "kicked": "محظور"}
+# تفاعل الشخص بالقروب حسب عدد رسائله: (أقل من، الوصف)
+ACTIVITY_LEVELS = ((1, "ما بدأ"), (100, "ضعيف"), (1000, "متوسط"), (5000, "نشيط"))
+ACTIVITY_TOP = "متفاعل جداً 🔥"
+OPTIONAL_RIGHTS = {"can_manage_topics", "can_manage_tags", "can_edit_tag"}   # تنعرض بس لو تلجرام رجّعها
+
+
+def activity_level(messages: int) -> str:
+    for limit, label in ACTIVITY_LEVELS:
+        if messages < limit:
+            return label
+    return ACTIVITY_TOP
+
+
+def _rights_lines(source, rights) -> list[str]:
+    lines = []
+    for field, label in rights:
+        value = getattr(source, field, None)
+        if value is None and field in OPTIONAL_RIGHTS:
+            continue                    # مواضيع بقروب مو منتدى / أوسمة بنسخة تلجرام قديمة
+        lines.append(f"• {label} : {YES if value else NO}")
+    return lines
+
+
+@router.message(F.text.in_({".موقعي", "موقعي"}))
+async def my_position(m: Message):
+    if not m.from_user:
+        return
+    if m.chat.type == "private":
+        await m.reply("هذا الأمر يعمل داخل المجموعة.")
+        return
+    await send_position_card(m, m.from_user)
+
+
+async def send_position_card(m: Message, user):
+    from zina.roles import rank_label
+
+    chat_id = m.chat.id
+    try:
+        member = await m.bot.get_chat_member(chat_id, user.id)
+    except TelegramAPIError:
+        member = None
+    status = getattr(member, "status", None)
+    stats = await one("SELECT messages FROM stats WHERE chat_id=? AND user_id=?", (chat_id, user.id))
+    messages = int(stats[0]) if stats and stats[0] else 0
+    edits = await one("SELECT COUNT(*) FROM audit WHERE chat_id=? AND actor=?", (chat_id, user.id))
+    lines = [
+        f"• ايديك : <code>{user.id}</code>",
+        f"• معرفك : {'@' + html.escape(user.username) if user.username else 'ما عندك معرف'}",
+        f"• رتبتك : {html.escape(await rank_label(m.bot, chat_id, user.id))}",
+        f"• رتبتك بالمجموعه : {GROUP_STATUS.get(status, 'غير معروفة')}",
+        f"• رسائلك : {messages:,}",
+        f"• تعديلاتك : {int(edits[0]) if edits else 0:,}",
+        f"• تفاعلك : {activity_level(messages)}",
+        "• صلاحيات المستخدم :",
+        "━━━━━━━━━━━━",
+    ]
+    if status == "creator":
+        lines.append(f"• مالك المجموعه — كل الصلاحيات مفتوحة : {YES}")
+    elif status == "administrator":
+        lines += _rights_lines(member, ADMIN_RIGHTS)
+    elif status == "restricted":
+        lines += _rights_lines(member, MEMBER_RIGHTS)
+        until = getattr(member, "until_date", None)
+        if until and 1971 <= until.year < 2100:          # 0 = تقييد دائم
+            lines.append(f"• التقييد لين : {until.strftime('%Y-%m-%d %H:%M')} UTC")
+    elif status == "member":
+        try:
+            chat = await m.bot.get_chat(chat_id)
+            permissions = chat.permissions
+        except TelegramAPIError:
+            permissions = None
+        if permissions is None:
+            lines.append("• ما قدرت أجيب صلاحيات الأعضاء الحين")
+        else:
+            lines += _rights_lines(permissions, MEMBER_RIGHTS)
     else:
-        value = user.first_name or "غير معروف"
-        label = "الاسم"
-    await m.reply(f"👤 {label}: <b>{html.escape(value)}</b>")
+        lines.append("• ما فيه صلاحيات (مو موجود بالمجموعه)" if status in ("left", "kicked")
+                     else "• ما قدرت أجيب صلاحياتك الحين")
+    await m.reply("\n".join(lines))
 
 @router.message(F.text.regexp(r"^\.?كشف(?:\s|$)"))              # «كشفت السالفة» مو أمر
 async def inspect_member(m: Message):
