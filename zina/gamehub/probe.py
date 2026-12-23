@@ -350,6 +350,8 @@ def build_app():
     app.router.add_post("/zp/auth", check_auth)
     from zina.gamehub.play import web as play_web       # المرحلة 1: الألعاب تحت /zp/play/ على نفس السيرفر والنفق
     play_web.setup(app)
+    from zina.kingdom import web as kingdom_web         # 🏰 ZEENA KINGDOM تحت /zk/ (مستقلة: قاعدتها ومنطقها لحالها)
+    kingdom_web.setup(app)
     return app
 
 

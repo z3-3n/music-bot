@@ -1,0 +1,128 @@
+"""واجهة ZEENA KINGDOM على سيرفر النفق نفسه (probe.build_app) — مسارات /zk/ بس، مستقلة عن /zp/play/:
+
+  GET  /zk/              صفحة الـMini App
+  GET  /zk/s/<ملف>        app.js / app.css (قائمة ثابتة)
+  POST /zk/api/<عملية>    JSON. الهوية من هيدر X-Init-Data (initData تلجرام) — تتحقق بكل طلب (HMAC)
+
+ما فيه اتصال مفتوح لكل لاعب: كل عملية طلب قصير ← أخف على رام الاستضافة، ويرجع تلقائياً بعد انقطاع النت.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+from zina.gamehub import auth
+from zina.kingdom import config as C
+from zina.kingdom.service import KINGDOM, KingdomError
+
+log = logging.getLogger("zina.kingdom.web")
+
+STATIC = Path(__file__).resolve().parent / "static"
+FILES = {"app.js": "application/javascript", "app.css": "text/css"}
+
+# العملية ← (تعدّل؟، الدالة)
+ACTIONS = {
+    "me": (False, lambda user, body: _me(user)),
+    "catalog": (False, lambda user, body: KINGDOM.catalog()),
+    "map": (False, lambda user, body: KINGDOM.map_data()),
+    "info": (False, lambda user, body: KINGDOM.public_info(body.get("id"))),
+    "check_name": (False, lambda user, body: KINGDOM.check_name(body.get("name"))),
+    "suggest": (False, lambda user, body: KINGDOM.suggest_spot()),
+    "create": (True, lambda user, body: KINGDOM.create(user, body)),
+    "seen": (True, lambda user, body: KINGDOM.mark_seen(user["id"], body.get("section"))),
+}
+
+
+async def _me(user: dict) -> dict:
+    return await KINGDOM.login(user)
+
+
+def _limits():
+    from zina.gamehub.probe import SlidingLimit
+
+    return {"ip": SlidingLimit(C.API_PER_MIN_IP), "user": SlidingLimit(C.API_PER_MIN_USER),
+            "write": SlidingLimit(C.API_WRITES_PER_MIN_USER)}
+
+
+LIMITS = _limits()
+
+
+def _csp() -> str:
+    return ("default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'")
+
+
+async def _cleanup(_app) -> None:
+    await KINGDOM.close()
+
+
+def setup(app) -> None:
+    from aiohttp import web
+
+    no_store = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+
+    def reply(payload: dict, status: int = 200):
+        return web.json_response(payload, status=status, headers=no_store,
+                                 dumps=lambda d: json.dumps(d, ensure_ascii=False, separators=(",", ":")))
+
+    async def index(_request):
+        return web.FileResponse(STATIC / "index.html", headers={
+            "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache",
+            "Content-Security-Policy": _csp(), "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+
+    async def static(request):
+        name = request.match_info["name"]
+        if name not in FILES:
+            raise web.HTTPNotFound()
+        return web.FileResponse(STATIC / name, headers={
+            "Content-Type": f"{FILES[name]}; charset=utf-8", "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff"})
+
+    async def api(request):
+        from zina.config import BOT_TOKEN
+        from zina.gamehub.probe import client_ip
+
+        action = request.match_info["action"]
+        if action not in ACTIONS:
+            return reply({"ok": False, "reason": "not_found"}, 404)
+        if not LIMITS["ip"].allow(client_ip(request)):
+            return reply({"ok": False, "reason": "rate"}, 429)
+        if (request.content_length or 0) > C.MAX_BODY:
+            return reply({"ok": False, "reason": "too_big"}, 413)
+        try:
+            info = auth.verify_init_data(request.headers.get("X-Init-Data", ""), BOT_TOKEN)
+        except auth.InitDataError as exc:
+            return reply({"ok": False, "reason": "auth_expired" if exc.reason == "expired" else "auth"}, 401)
+        user = info["user"]
+        if user.get("is_bot"):
+            return reply({"ok": False, "reason": "auth"}, 401)
+        writes, handler = ACTIONS[action]
+        key = str(user["id"])
+        if not LIMITS["user"].allow(key) or (writes and not LIMITS["write"].allow(key)):
+            return reply({"ok": False, "reason": "rate"}, 429)
+        raw = await request.content.read(C.MAX_BODY + 1)
+        if len(raw) > C.MAX_BODY:
+            return reply({"ok": False, "reason": "too_big"}, 413)
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return reply({"ok": False, "reason": "bad_request"}, 400)
+        try:
+            await KINGDOM.open()
+            if action != "me":                          # المحظور ما يسوي شي (me نفسها ترجع السبب)
+                await KINGDOM.ensure_allowed(user["id"])
+            result = await handler(user, body)
+        except KingdomError as exc:
+            return reply({"ok": False, "reason": exc.reason, **exc.extra}, 403 if exc.reason == "banned" else 400)
+        except Exception:  # noqa: BLE001
+            log.exception("kingdom api %s failed", action)
+            return reply({"ok": False, "reason": "server"}, 500)
+        return reply({"ok": True, **result})
+
+    app.router.add_get("/zk/", index)
+    app.router.add_get("/zk/s/{name}", static)
+    app.router.add_post("/zk/api/{action}", api)
+    app.on_cleanup.append(_cleanup)

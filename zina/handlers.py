@@ -476,6 +476,10 @@ async def start(m: Message):
 
         if (games := play_button()) is not None:
             keyboard.inline_keyboard.append([games])
+        from zina.kingdom.router import kingdom_button
+
+        if (kingdom := kingdom_button()) is not None:  # 🏰 ZEENA KINGDOM
+            keyboard.inline_keyboard.append([kingdom])
     await m.answer(
         "🖤 أهلاً بك في <b>زينا | ZEENA</b>\n"
         "بوت إدارة وحماية المجموعات. أضفني إلى مجموعتك، ثم استخدم /commands لدليل الأوامر أو /panel للإعدادات.",

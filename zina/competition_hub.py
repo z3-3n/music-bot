@@ -1657,6 +1657,13 @@ async def competition_private_start(message: Message):
         if lines:
             await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
         return
+    from zina.kingdom import router as kingdom_router
+
+    if payload == kingdom_router.START_PAYLOAD:                # 🏰 ZEENA KINGDOM: من زر القروب
+        await kingdom_router.send_entry(message)
+        if lines:
+            await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+        return
     if payload.startswith(judgment_game.JOIN_PREFIX):
         await judgment_game.handle_join_start(message, payload)
         if lines:
