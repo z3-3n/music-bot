@@ -164,6 +164,18 @@ class FavListsTests(unittest.IsolatedAsyncioTestCase):
         await R.music_callback(cq(f"mu:fr:55:{oud['id']}:1"), bot=None)
         self.assertEqual(E.fav_lists(55), [])
 
+    async def test_favorite_lists_are_independent_per_member(self):
+        _s, oud = E.fav_create_list(55, "عود")
+        _s, quran = E.fav_create_list(66, "قرآن")
+        E.fav_add(55, track("عود 1"), oud["id"])
+        E.fav_add(66, track("آية"), quran["id"])
+        self.assertEqual([x["name"] for x in E.fav_lists(55)], ["عود"])
+        self.assertEqual([x["name"] for x in E.fav_lists(66)], ["قرآن"])
+        self.assertEqual([x["title"] for x in E.fav_list(55, oud["id"])], ["عود 1"])
+        self.assertEqual([x["title"] for x in E.fav_list(66, quran["id"])], ["آية"])
+        self.assertEqual(E.fav_list(55, quran["id"]), [])
+        self.assertEqual(E.fav_list(66, oud["id"]), [])
+
     async def test_other_members_cannot_use_my_lists(self):
         _s, oud = E.fav_create_list(55, "عود")
         await R.music_callback(cq(f"mu:fr:55:{oud['id']}:1", user_id=66), bot=None)
