@@ -494,8 +494,10 @@ def _mark_youtube_blocked():
 
 def _is_global_youtube_block(exc):
     message = str(exc).lower()
+    # HTTP 403 وحده لا يعني حظراً عاماً: قد يكون رفضاً خاصاً بمقطع أو عميل.
+    # نوقف المحاولات فقط عند إشارات التحقق من البوت أو تحديد المعدل الواضحة.
     return any(marker in message for marker in (
-        "sign in to confirm", "not a bot", "http error 403", "http error 429", "too many requests"
+        "sign in to confirm", "not a bot", "http error 429", "too many requests"
     ))
 
 
@@ -738,9 +740,8 @@ async def youtube_api_search(query: str, limit: int) -> list[dict] | None:
 def search_track(query: str) -> "Track":
     """R83: «شغل اسم» بدون خطوة بحث لحالها: نتيجة محفوظة من قبل ← على طول، وإلا ytsearch1 (بحث + رابط الصوت بطلب واحد)."""
     query = " ".join((query or "").split())[:200]
-    cached = _cached_source(query)
-    if cached:
-        return Track(title=query, url=cached["url"], source=cached.get("source", ""))
+    # ذاكرة المصدر تُستخدم داخل _source_chain عند التجهيز، لا هنا:
+    # هذا يحافظ على نتائج البحث (العنوان/المدة) ويمنع تجاوز كاش نتائج البحث.
     now = time.monotonic()
     for (key, _limit), (at, results) in reversed(_SEARCH_CACHE.items()):
         if key == query.casefold() and results and now - at < SEARCH_CACHE_TTL:
@@ -953,6 +954,9 @@ def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False
             log.info("المصدر المحفوظ لم يعد متاحاً: %s", short_error(exc, 160))
             _SOURCE_MEMORY["sources"].pop(_source_key(query), None)
             _save_source_memory()
+            if youtube and _is_global_youtube_block(exc):
+                _remember_failure(exc)
+                _mark_youtube_blocked()
 
     if youtube and not video and query and youtube_blocked():
         found = soundcloud(query)
