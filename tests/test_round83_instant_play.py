@@ -92,7 +92,7 @@ class ExtractTests(Reset):
         def once(url, **kw):
             seen.append(((kw.get("extractor_args") or {}).get("youtube") or {}).get("player_client"))
             return info()
-        with patch.object(E, "_extract_once", new=once):
+        with patch.object(E, "_extract_once", new=once), patch.object(E, "fast_available", return_value=False):
             self.assertEqual(E.ytdl_stream_info("ytsearch1:فيروز")["url"], DIRECT)
         self.assertEqual(seen, [["android_vr"]])
 
