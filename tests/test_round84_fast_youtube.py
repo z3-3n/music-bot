@@ -55,19 +55,29 @@ class FastModeTests(Reset):
         self.assertEqual(E.YT_STATE["last_source"], "YouTube (سريع)")
         self.assertIsNone(E.YT_STATE["good_clients"])
 
-    def test_fast_failure_falls_back_to_normal_with_full_retries(self):
-        with patch.object(E, "_extract_once", new=self.once(ok=lambda o: not is_fast(o))):
+    def test_fast_failure_tries_jsless_client_then_normal(self):
+        def clients(o):
+            return (o.get("extractor_args") or {}).get("youtube", {}).get("player_client")
+
+        with patch.object(E, "_extract_once", new=self.once(ok=lambda o: clients(o) is None)), \
+                patch.object(E, "has_cookies", return_value=False):
             E.ytdl_stream_info("https://youtu.be/abc", "x")
-        self.assertEqual([is_fast(o) for o in self.seen], [True, False])
-        self.assertEqual(self.seen[1].get("extractor_args"), None)        # العادي (yt-dlp الافتراضي)
-        self.assertNotIn("retries", self.seen[1])                         # العادي بمحاولاته الكاملة
+        self.assertEqual([clients(o) for o in self.seen], [["visionos"], ["ios_producer"], None])   # deno آخر شي
+        self.assertNotIn("retries", self.seen[1])                         # أول محاولة بعد السريعة: كاملة
         self.assertFalse(E.youtube_blocked())
+
+    def test_jsless_fallback_works_without_deno(self):
+        with patch.object(E, "_extract_once", new=self.once(ok=lambda o: not is_fast(o))), \
+                patch.object(E, "has_cookies", return_value=False):
+            E.ytdl_stream_info("https://youtu.be/abc", "x")
+        self.assertEqual(len(self.seen), 2)
+        self.assertEqual(E.YT_STATE["good_clients"], ["ios_producer"])   # الأغنية الجاية تبدأ فيه بعد السريعة
 
     def test_fast_gone_error_does_not_skip_normal(self):
         # «للأطفال» مثلاً: السريعة تقول مو متاح، والعادي يشغّله ← ما نروح لساوندكلاود على طول
         with patch.object(E, "_extract_once", new=self.once(ok=lambda o: not is_fast(o),
                                                              error="ERROR: Video unavailable")), \
-                patch.object(E, "soundcloud_stream_info") as sc:
+                patch.object(E, "soundcloud_stream_info") as sc, patch.object(E, "has_cookies", return_value=False):
             E.ytdl_stream_info("https://youtu.be/abc", "x")
         sc.assert_not_called()
         self.assertEqual(len(self.seen), 2)

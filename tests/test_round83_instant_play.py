@@ -209,10 +209,16 @@ class AsyncStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t.title, "فيروز - صباح")
         self.prepare.assert_not_awaited()
 
-    async def test_slow_direct_url_falls_back_to_download(self):
+    async def test_slow_direct_url_never_starts_second_download(self):
+        # R84: قبل: بعد 25 ثانية يبدأ تحميل ثاني والأول بعده شغال (عمليتين deno تتزاحم). الحين ننتظر نفس الطلب
         async def never(*a):
             await asyncio.sleep(60)
-        with patch.object(E, "run_music", new=never), patch.object(E, "STREAM_TIMEOUT", 0.05):
+        with patch.object(E, "run_music", new=never), self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(E.make_ready(E.Track(title="x", url="https://youtu.be/a")), 0.1)
+        self.prepare.assert_not_awaited()
+
+    async def test_missing_direct_url_falls_back_to_download(self):
+        with patch.object(E, "run_music", new=AsyncMock(side_effect=RuntimeError("no direct audio url"))):
             await E.make_ready(E.Track(title="x", url="https://youtu.be/a"))
         self.prepare.assert_awaited_once()
 

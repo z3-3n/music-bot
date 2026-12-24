@@ -46,11 +46,11 @@ class DownloadFallbackTests(Reset):
         return once, calls
 
     def test_unknown_youtube_error_tries_other_clients(self):
-        once, calls = self.fake_once("ERROR: something new from youtube", ok_for=["ios_producer"])
+        once, calls = self.fake_once("ERROR: something new from youtube", ok_for=["tv"])
         with patch.object(E, "_download_once", new=once), patch.object(E, "has_cookies", return_value=False):
             info, _ = E.ytdl_download("https://youtu.be/a", "x")
         self.assertEqual(info["title"], "ok")
-        self.assertEqual(calls, [None, ["ios_producer"]])
+        self.assertEqual(calls, [["ios_producer"], None, ["tv"]])
         self.assertFalse(E.youtube_blocked())
 
     def test_all_blocked_goes_to_soundcloud_then_skips_youtube(self):
