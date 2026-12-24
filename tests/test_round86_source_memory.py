@@ -83,6 +83,11 @@ class SourceMemoryTests(unittest.TestCase):
         self.assertEqual(calls, ["https://soundcloud.com/a/song"])
         self.assertEqual(result["webpage_url"], "https://soundcloud.com/a/song")
 
+    def test_http_403_and_age_gate_are_not_global_bot_blocks(self):
+        self.assertFalse(E._is_global_youtube_block(RuntimeError("HTTP Error 403: Forbidden")))
+        self.assertFalse(E._is_global_youtube_block(RuntimeError("Sign in to confirm your age")))
+        self.assertTrue(E._is_global_youtube_block(RuntimeError("Sign in to confirm you're not a bot")))
+
     def test_explicit_youtube_bot_block_stops_client_fallbacks(self):
         with patch.object(E, "SOURCE_MEMORY_FILE", self.path), \
                 patch.object(E, "fast_available", return_value=True):
