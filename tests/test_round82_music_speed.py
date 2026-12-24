@@ -12,6 +12,10 @@ from zina.social.events import song
 class Reset(unittest.TestCase):
     def setUp(self):
         self.saved = dict(E.YT_STATE)
+        self.saved_sources = dict(E._SOURCE_MEMORY["sources"])
+        self.saved_block = E._SOURCE_MEMORY.get("youtube_blocked_until", 0.0)
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["youtube_blocked_until"] = 0.0
         E.YT_STATE.update(blocked_until=float("-inf"), good_clients=None, good_until=float("-inf"))
         self.fast = patch.object(E, "fast_available", return_value=False)   # R84: السريعة لها اختباراتها
         self.fast.start()
@@ -21,6 +25,9 @@ class Reset(unittest.TestCase):
     def tearDown(self):
         self.cookies.stop()
         self.fast.stop()
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["sources"].update(self.saved_sources)
+        E._SOURCE_MEMORY["youtube_blocked_until"] = self.saved_block
         E.YT_STATE.clear()
         E.YT_STATE.update(self.saved)
 
