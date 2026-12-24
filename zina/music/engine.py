@@ -935,7 +935,11 @@ def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False
     cached = _cached_source(query) if query else None
     if cached and (cached.get("source") != "YouTube" or not youtube_blocked()):
         try:
-            result = once(cached["url"], **_clients_args(None), **kind)
+            cached_mode = None
+            if cached.get("source") == "YouTube":
+                cached_mode = YT_STATE.get("good_clients") or (FAST_MODE if not video and fast_available() else None)
+            result = once(cached["url"], **_clients_args(cached_mode),
+                          **(YT_FAST if cached_mode == FAST_MODE else {}), **kind)
             _remember_source(query, result, cached["url"], cached.get("source", ""))
             return result
         except Exception as exc:
