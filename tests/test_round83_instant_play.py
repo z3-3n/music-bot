@@ -39,12 +39,19 @@ class FakeYDL:
 class Reset(unittest.TestCase):
     def setUp(self):
         self.saved = dict(E.YT_STATE)
+        self.saved_sources = dict(E._SOURCE_MEMORY["sources"])
+        self.saved_block = E._SOURCE_MEMORY.get("youtube_blocked_until", 0.0)
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["youtube_blocked_until"] = 0.0
         E.YT_STATE.update(blocked_until=float("-inf"), good_clients=None, good_until=float("-inf"))
         self.cookies = patch.object(E, "has_cookies", return_value=False)   # R85: بدون أثر لملف كوكيز بالجهاز
         self.cookies.start()
 
     def tearDown(self):
         self.cookies.stop()
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["sources"].update(self.saved_sources)
+        E._SOURCE_MEMORY["youtube_blocked_until"] = self.saved_block
         E.YT_STATE.clear()
         E.YT_STATE.update(self.saved)
 
@@ -109,8 +116,18 @@ class ExtractTests(Reset):
 
 
 class SearchTrackTests(unittest.TestCase):
+    def setUp(self):
+        self.saved_sources = dict(E._SOURCE_MEMORY["sources"])
+        self.saved_block = E._SOURCE_MEMORY.get("youtube_blocked_until", 0.0)
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["youtube_blocked_until"] = 0.0
+        E._SEARCH_CACHE.clear()
+
     def tearDown(self):
         E._SEARCH_CACHE.clear()
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["sources"].update(self.saved_sources)
+        E._SOURCE_MEMORY["youtube_blocked_until"] = self.saved_block
 
     def test_no_separate_search(self):
         t = E.search_track("  فيروز   صباح ")
@@ -249,6 +266,19 @@ class AsyncStreamTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PlayFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.saved_sources = dict(E._SOURCE_MEMORY["sources"])
+        self.saved_block = E._SOURCE_MEMORY.get("youtube_blocked_until", 0.0)
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["youtube_blocked_until"] = 0.0
+        E._SEARCH_CACHE.clear()
+
+    async def asyncTearDown(self):
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["sources"].update(self.saved_sources)
+        E._SOURCE_MEMORY["youtube_blocked_until"] = self.saved_block
+        E._SEARCH_CACHE.clear()
+
     async def test_play_name_has_no_search_step(self):
         from zina.music import commands as C
         msg = MagicMock()
