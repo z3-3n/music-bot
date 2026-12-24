@@ -34,6 +34,15 @@ class Reset(unittest.TestCase):
 
 
 class DownloadFallbackTests(Reset):
+    def setUp(self):
+        super().setUp()
+        self.cookies = patch.object(E, "has_cookies", return_value=False)   # R85: بدون أثر لملف كوكيز بالجهاز
+        self.cookies.start()
+
+    def tearDown(self):
+        self.cookies.stop()
+        super().tearDown()
+
     def fake_once(self, fail_with, ok_for=None):
         calls = []
 
@@ -79,7 +88,7 @@ class DownloadFallbackTests(Reset):
         with patch.object(E, "_download_once", new=once), \
              patch.object(E, "soundcloud_download", return_value=({"title": "s"}, "/tmp/s")) as sc:
             E.ytdl_download("https://youtu.be/a", "اسم")
-        self.assertEqual(calls, [None])
+        self.assertEqual(calls, [["ios_producer"], None])               # R85: «مو متاح» نصدقه من العادي بس
         sc.assert_called_once_with("اسم")
         with patch.object(E, "_download_once", new=once), patch.object(E, "soundcloud_download") as sc:
             with self.assertRaises(E.MusicError):

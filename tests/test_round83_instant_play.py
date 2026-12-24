@@ -40,8 +40,11 @@ class Reset(unittest.TestCase):
     def setUp(self):
         self.saved = dict(E.YT_STATE)
         E.YT_STATE.update(blocked_until=float("-inf"), good_clients=None, good_until=float("-inf"))
+        self.cookies = patch.object(E, "has_cookies", return_value=False)   # R85: بدون أثر لملف كوكيز بالجهاز
+        self.cookies.start()
 
     def tearDown(self):
+        self.cookies.stop()
         E.YT_STATE.clear()
         E.YT_STATE.update(self.saved)
 

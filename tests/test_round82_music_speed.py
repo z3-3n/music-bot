@@ -15,8 +15,11 @@ class Reset(unittest.TestCase):
         E.YT_STATE.update(blocked_until=float("-inf"), good_clients=None, good_until=float("-inf"))
         self.fast = patch.object(E, "fast_available", return_value=False)   # R84: السريعة لها اختباراتها
         self.fast.start()
+        self.cookies = patch.object(E, "has_cookies", return_value=False)   # R85: بدون أثر لملف كوكيز بالجهاز
+        self.cookies.start()
 
     def tearDown(self):
+        self.cookies.stop()
         self.fast.stop()
         E.YT_STATE.clear()
         E.YT_STATE.update(self.saved)
@@ -45,7 +48,7 @@ class StickyClientTests(Reset):
             self.assertEqual(extras[2]["extractor_retries"], 0)
             calls.clear()
             E.ytdl_download("https://youtu.be/b", "song")
-        self.assertEqual(calls, [["ios_producer"], ["tv"]])          # الأغنية الثانية: الشغالة قبل العادي
+        self.assertEqual(calls, [["tv"]])                            # الأغنية الثانية: على طول بالطريقة الشغالة
         self.assertEqual(E.YT_STATE["last_source"], "YouTube (tv)")
 
     def test_sticky_failure_falls_back_to_default_then_others(self):
@@ -54,7 +57,7 @@ class StickyClientTests(Reset):
         with patch.object(E, "_download_once", new=fake_once(None, calls)), \
                 patch.object(E, "has_cookies", return_value=False):
             E.ytdl_download("https://youtu.be/a", "song")
-        self.assertEqual(calls, [["ios_producer"], ["android_vr"], None])
+        self.assertEqual(calls, [["android_vr"], ["ios_producer"], None])
         self.assertIsNone(E.YT_STATE["good_clients"])
 
     def test_sticky_expires(self):
@@ -62,7 +65,7 @@ class StickyClientTests(Reset):
         calls = []
         with patch.object(E, "_download_once", new=fake_once(None, calls)):
             E.ytdl_download("https://youtu.be/a", "song")
-        self.assertEqual(calls, [None])
+        self.assertEqual(calls, [["ios_producer"], None])            # R85: بدون deno أول
 
     def test_time_budget_goes_to_soundcloud_fast(self):
         calls = []
