@@ -21,15 +21,22 @@ def info(**kw):
 class Reset(unittest.TestCase):
     def setUp(self):
         self.saved = dict(E.YT_STATE)
+        self.saved_sources = dict(E._SOURCE_MEMORY["sources"])
+        self.saved_block = E._SOURCE_MEMORY.get("youtube_blocked_until", 0.0)
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["youtube_blocked_until"] = 0.0
         E.YT_STATE.update(blocked_until=float("-inf"), good_clients=None, good_until=float("-inf"),
                           fast_fails=0, fast_off_until=float("-inf"))
         self.seen = []
 
     def tearDown(self):
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["sources"].update(self.saved_sources)
+        E._SOURCE_MEMORY["youtube_blocked_until"] = self.saved_block
         E.YT_STATE.clear()
         E.YT_STATE.update(self.saved)
 
-    def once(self, ok=lambda opts: True, error="ERROR: Sign in to confirm you're not a bot"):
+    def once(self, ok=lambda opts: True, error="ERROR: timed out"):
         def run(url, **opts):
             self.seen.append(opts)
             if ok(opts):
