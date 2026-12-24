@@ -104,6 +104,41 @@ class MenuStructureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cmdmenu:7:n:fun", [b.callback_data for b in _buttons(from_fun)])
         self.assertIn("cmdmenu:7:n:feat", [b.callback_data for b in _buttons(from_feat)])
 
+    async def test_features_are_grouped_by_category(self):
+        picked = ["g_whisper", "m_whisper", "g_music", "p_locks", "g_games", "g_service"]
+        with patch.object(cm, "hidden_builtin", new=AsyncMock(return_value=set())), \
+                patch.object(cm, "featured_nodes", new=AsyncMock(return_value=picked)):
+            _t, markup = await cm.node_view("feat", 7, 0, -100)
+            top = [(b.text, b.callback_data) for b in _buttons(markup)]
+            self.assertEqual([t for t, _c in top[:5]], ["🌸 نايا", "💌 الهمسات", "🎵 الموسيقى والتحميل والبث",
+                                                        "🎮 الألعاب والمسابقات", "💬 الردود"])
+            self.assertIn(("🤖 الذكاء الاصطناعي", "cmdmenu:7:n:f_ai:0:feat"), top)   # قسم بميزة وحدة يفتحها مباشرة
+            self.assertFalse([t for t, _c in top if t in (cm.NODES["w_lock"].label, cm.NODES["f_video"].label)])
+            groups = dict(await cm.feature_categories())
+            self.assertEqual(groups["fc_wh"], ["g_whisper", "m_whisper", "w_confirm", "w_edit", "w_lock", "w_delete",
+                                               "w_all", "w_user"])                   # كل الهمسات بزر الهمسات
+            self.assertEqual(groups["fc_naya"], ["n_about", "n_cmds", "n_call", "n_panel", "n_status"])
+            self.assertEqual(groups["fc_music"], ["g_music", "f_music_panel", "f_favs", "f_vstream", "f_video"])
+            self.assertIn("p_locks", groups["fc_admin"])
+            self.assertIn("g_games", groups["fc_games"])
+            _t, markup = await cm.node_view("fc_wh", 7, 0, -100, "feat")
+            callbacks = [b.callback_data for b in _buttons(markup)]
+            self.assertIn("cmdmenu:7:n:w_lock:0:fc_wh", callbacks)
+            self.assertIn("cmdmenu:7:n:feat", callbacks)                               # رجوع للأقسام
+            _t, markup = await cm.node_view("w_lock", 7, 0, -100, "fc_wh")
+            self.assertIn("cmdmenu:7:n:fc_wh", [b.callback_data for b in _buttons(markup)])
+            _t, markup = await cm.node_view("n_panel", 7, 0, -100, "fc_naya")
+            self.assertIn("zina:7:social", [b.callback_data for b in _buttons(markup)])  # لوحة نايا تشتغل من القسم
+
+    def test_every_pickable_feature_has_a_category(self):
+        for key in cm.pickable_nodes() + list(cm.NODES["feat"].children):
+            node = cm.NODES[key]
+            for item in (node.children if node.children and not node.pickable else (key,)):
+                self.assertIn(item, cm.CATEGORY_OF, item)
+        for cat, _label, _intro, keys in cm.FEATURE_CATEGORIES:
+            self.assertTrue(all(k in cm.NODES for k in keys), cat)
+            self.assertLessEqual(len(f"cmdmenu:6453478028:n:{max(keys, key=len)}:0:{cat}".encode()), 64)
+
     async def test_music_panel_preview_buttons_do_nothing(self):
         _t, markup = await cm.node_view("f_music_panel", 7, 0, -100)
         preview = [b for b in _buttons(markup) if b.text in {"⏭ تخطي", "❤️ مفضلة", "⏸ ايقاف مؤقت"}]
@@ -194,8 +229,10 @@ class MenuFlowTests(DispatcherHarness):
         self.assertIn("✅ انضاف لميزات زينا", [c.text for c in self.calls if isinstance(c, M.AnswerCallbackQuery)])
         key = first.callback_data.split(":")[3]
         await self.press(OWNER, f"cmdmenu:{OWNER_ID}:n:feat")
-        labels = [b.text for b in _buttons(self.last_markup().reply_markup)]
-        self.assertIn(cm.NODES[key].label, labels)
+        category = cm.CATEGORY_OF.get(key, cm.OTHER_CATEGORY)                    # تروح لقسمها
+        self.assertIn(cm.NODES[category].label, [b.text for b in _buttons(self.last_markup().reply_markup)])
+        await self.press(OWNER, f"cmdmenu:{OWNER_ID}:n:{category}:0:feat")
+        self.assertIn(cm.NODES[key].label, [b.text for b in _buttons(self.last_markup().reply_markup)])
         member = self.member()
         await self.say(member, "اختيار ميزات زينا")
         self.assertEqual(self.replies(), ["⛔ «اختيار ميزات زينا» لمطور البوت الأساسي بس."])

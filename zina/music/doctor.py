@@ -144,17 +144,27 @@ def _remove_probe_files() -> None:
         pass
 
 
-def _try_download(url: str, fmt: str, clients: list[str] | None = None) -> tuple[bool, str]:
-    extra = {"extractor_args": {"youtube": {"player_client": clients}}} if clients else {}
+def _try_download(url: str, fmt: str, clients=None) -> tuple[bool, str]:
+    extra = E._clients_args(clients)
     started = time.monotonic()
     try:
         info, path = E._download_once(url, fmt, tag=PROBE_TAG, **extra)
         size = os.path.getsize(path) // 1024
-        return True, f"{size} KB بـ{time.monotonic() - started:.0f} ثانية"
+        return True, f"{size} KB بـ{time.monotonic() - started:.1f} ثانية"
     except Exception as exc:  # noqa: BLE001
         return False, E.short_error(exc, 140)
     finally:
         _remove_probe_files()
+
+
+def _time_link(mode) -> str:
+    """وقت جلب رابط الصوت المباشر بس (اللي يستخدمه التشغيل بالمكالمة)."""
+    started = time.monotonic()
+    try:
+        E._extract_once(TEST_VIDEO, **E._clients_args(mode))
+        return f"{time.monotonic() - started:.1f} ث"
+    except Exception as exc:  # noqa: BLE001
+        return "فشل (" + E.short_error(exc, 60) + ")"
 
 
 def diagnose_sync() -> list[str]:
@@ -171,20 +181,25 @@ def diagnose_sync() -> list[str]:
     ]
     # 1) البحث
     try:
+        started = time.monotonic()
         found = E.ytdl_search(TEST_QUERY, 1)
-        lines.append(f"{'✅' if found else '⚠️'} بحث يوتيوب: " + ("شغال" if found else "ما رجّع نتائج"))
+        lines.append(f"{'✅' if found else '⚠️'} بحث يوتيوب: " + ("شغال" if found else "ما رجّع نتائج")
+                     + f" ({time.monotonic() - started:.1f} ث)")
     except Exception as exc:  # noqa: BLE001
         found = []
         lines.append(f"❌ بحث يوتيوب: {E.short_error(exc, 140)}")
     # 2) التحميل من يوتيوب: العادي ثم البدائل لين واحد يشتغل
     yt_ok, yt_errors = False, []
-    attempts = [("العادي", None)] + [(",".join(c), c) for c in
-                                      (E.YT_ALT_CLIENTS_COOKIES if E.has_cookies() else E.YT_ALT_CLIENTS)]
+    # R84: السريعة (بدون deno) أول — نفس ترتيب التشغيل
+    attempts = [("⚡ السريع", E.FAST_MODE), ("العادي", None)] + [(",".join(c), c) for c in E.alt_clients()]
     for label, clients in attempts:
         ok, detail = _try_download(TEST_VIDEO, "worstaudio/worst", clients)
         lines.append(f"{'✅' if ok else '❌'} تحميل يوتيوب ({label}): {detail}")
         if ok:
             yt_ok = True
+            if clients == E.FAST_MODE:          # للمقارنة: كم ياخذ العادي (رابط الصوت بس بدون تحميل)
+                lines.append("⏱ رابط الصوت للمقارنة: " + " • ".join(
+                    f"{name} {_time_link(mode)}" for name, mode in (("السريع", E.FAST_MODE), ("العادي", None))))
             break
         yt_errors.append(detail)
     # 3) ساوندكلاود
@@ -201,6 +216,12 @@ def diagnose_sync() -> list[str]:
     elif not any("ساوندكلاود" in line for line in lines):
         lines.append("⚠️ بحث ساوندكلاود: ما رجّع نتائج")
 
+    if E.PLAY_TIMES:
+        lines += ["", "⏱ آخر التشغيلات بالمكالمة (من طلب الأغنية لين بدأت):"]
+        for item in list(E.PLAY_TIMES)[::-1]:
+            total = item["prepare"] + item["call"]
+            lines.append(f"• {total:.1f} ث = تجهيز {item['prepare']:.1f} + دخول المكالمة {item['call']:.1f}"
+                         f" ({'رابط مباشر' if item['direct'] else 'ملف'}{' • ' + item['source'] if item['source'] else ''})")
     if E.YT_STATE.get("last_error"):
         ago = int((time.time() - E.YT_STATE["last_error_at"]) // 60)
         lines += ["", f"🧾 آخر خطأ تحميل (قبل {ago} دقيقة): {E.YT_STATE['last_error']}"]

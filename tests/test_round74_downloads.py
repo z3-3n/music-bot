@@ -24,8 +24,11 @@ class Reset(unittest.TestCase):
     def setUp(self):
         self.saved = dict(E.YT_STATE)
         E.YT_STATE["blocked_until"] = float("-inf")
+        self.fast = patch.object(E, "fast_available", return_value=False)   # R84: هنا نختبر البدائل بعد السريعة
+        self.fast.start()
 
     def tearDown(self):
+        self.fast.stop()
         E.YT_STATE.clear()
         E.YT_STATE.update(self.saved)
 
@@ -43,11 +46,11 @@ class DownloadFallbackTests(Reset):
         return once, calls
 
     def test_unknown_youtube_error_tries_other_clients(self):
-        once, calls = self.fake_once("ERROR: something new from youtube", ok_for=["android_vr"])
+        once, calls = self.fake_once("ERROR: something new from youtube", ok_for=["ios_producer"])
         with patch.object(E, "_download_once", new=once), patch.object(E, "has_cookies", return_value=False):
             info, _ = E.ytdl_download("https://youtu.be/a", "x")
         self.assertEqual(info["title"], "ok")
-        self.assertEqual(calls, [None, ["android_vr"]])
+        self.assertEqual(calls, [None, ["ios_producer"]])
         self.assertFalse(E.youtube_blocked())
 
     def test_all_blocked_goes_to_soundcloud_then_skips_youtube(self):
@@ -57,7 +60,7 @@ class DownloadFallbackTests(Reset):
              patch.object(E, "has_cookies", return_value=False):
             info, _ = E.ytdl_download("https://youtu.be/a", "اغنية")
             self.assertEqual(info["_source"], "SoundCloud")
-            self.assertEqual(len(calls), 1 + len(E.YT_ALT_CLIENTS))
+            self.assertEqual(len(calls), 1 + len(E.alt_clients()))
             self.assertTrue(E.youtube_blocked())
             calls.clear()
             info, _ = E.ytdl_download("https://youtu.be/b", "ثانية")      # ربع ساعة: ساوندكلاود على طول
@@ -66,10 +69,10 @@ class DownloadFallbackTests(Reset):
         self.assertIn("Sign in", E.YT_STATE["last_error"])
 
     def test_cookies_use_cookie_clients(self):
-        once, calls = self.fake_once("HTTP Error 403", ok_for=["tv", "web_safari"])
+        once, calls = self.fake_once("HTTP Error 403", ok_for=["tv"])
         with patch.object(E, "_download_once", new=once), patch.object(E, "has_cookies", return_value=True):
             E.ytdl_download("https://youtu.be/a", "x")
-        self.assertEqual(calls, [None, ["tv", "web_safari"]])
+        self.assertEqual(calls, [None, ["tv"]])
 
     def test_gone_video_skips_clients_but_tries_soundcloud(self):
         once, calls = self.fake_once("ERROR: [youtube] a: Video unavailable")

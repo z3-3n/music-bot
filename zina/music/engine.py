@@ -20,7 +20,7 @@ import re
 import secrets
 import shutil
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
@@ -305,6 +305,7 @@ class Track:
     stream_url: str = ""     # R83: رابط الصوت المباشر (يشتغل بالمكالمة على طول بدون تحميل الملف كامل)
     stream_headers: dict = field(default_factory=dict)
     stream_at: float = 0.0
+    timing: tuple = ()       # R84: (التجهيز، التشغيل بالمكالمة) بالثواني — لـ«فحص التحميل»
 
     @property
     def key(self) -> str:
@@ -393,13 +394,20 @@ YT_BLOCK_MARKERS = ("Sign in to confirm", "not a bot", "confirm your age", "HTTP
 # R74: «Video unavailable/Private» = المقطع نفسه مو موجود (مو حظر) — ما نضيع وقت بعملاء يوتيوب الثانيين
 YT_GONE_MARKERS = ("Private video", "Video unavailable", "This video has been removed", "account associated",
                    "copyright claim", "is not available in your country")
-# عملاء ما يحتاجون PO Token حسب ويكي yt-dlp: android_vr و web_embedded (المقاطع القابلة للتضمين)
-YT_ALT_CLIENTS = (["android_vr"], ["web_embedded", "tv_simply"], ["web_safari", "mweb"])
-YT_ALT_CLIENTS_COOKIES = (["tv", "web_safari"], ["mweb"], ["android_vr"])   # مع cookies.txt
+# R84: البدائل حسب yt-dlp 2026.12: android_vr صار مرفوض (403 من 2026.08) و web_embedded/tv_simply/web_safari/mweb
+# تحتاج PO Token (صيغها تنشال ← محاولات ضايعة). اللي ما تحتاج PO Token: tv و tv_downgraded و tv_samsung و ios_producer
+YT_ALT_CLIENTS = (["ios_producer"], ["tv"], ["tv_downgraded"])
+YT_ALT_CLIENTS_COOKIES = (["tv"], ["tv_samsung"])   # مع cookies.txt (عملاء يقبلون الكوكيز)
+# R84: الطريقة السريعة: عميل visionos ما يحتاج سكربت يوتيوب (بدون deno ولا تحميل ملف المشغّل) وطلب واحد بدل عميلين.
+# الافتراضي (tv_samsung + visionos) يشغّل deno لكل أغنية لحل تحدي يوتيوب ← ثواني زيادة على سيرفر ضعيف.
+FAST_MODE = "fast"
+FAST_FAILS_LIMIT = 2              # فشلت مرتين ورا بعض ← نوقفها فترة ونبدأ بالعادي
+FAST_COOLDOWN = 20 * 60
 SC_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"  # بدون مقاطع الـ30 ثانية
 YT_BLOCK_COOLDOWN = 15 * 60       # يوتيوب حظر كل العملاء ← ربع ساعة نروح لساوندكلاود على طول (أسرع)
 YT_STATE = {"blocked_until": float("-inf"), "last_ok": 0.0, "last_error": "", "last_error_at": 0.0,
-            "last_source": "", "good_clients": None, "good_until": float("-inf")}
+            "last_source": "", "good_clients": None, "good_until": float("-inf"),
+            "fast_fails": 0, "fast_off_until": float("-inf")}
 # R82: سرعة التشغيل
 YT_GOOD_TTL = 6 * 3600            # الطريقة اللي اشتغلت (عملاء يوتيوب) نبدأ فيها 6 ساعات بدل ما نعيد الفاشلة كل مرة
 YT_BUDGET = 25.0                  # بعد 25 ثانية محاولات يوتيوب فاشلة ← ساوندكلاود على طول (قبل: ممكن دقايق)
@@ -768,16 +776,58 @@ def _error_text(exc: Exception) -> str:
     return "تعذّر تحميل المقطع من المصدر."
 
 
-def _clients_args(clients: list[str] | None) -> dict:
+def _known_clients() -> set[str] | None:
+    try:
+        from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
+        return set(INNERTUBE_CLIENTS)
+    except Exception:  # noqa: BLE001  نسخة ثانية من yt-dlp ← بدون فلترة
+        return None
+
+
+def alt_clients() -> list[list[str]]:
+    """البدائل اللي موجودة بنسخة yt-dlp المثبتة (العميل المحذوف يخلي yt-dlp يرفض الطلب كله)."""
+    known = _known_clients()
+    pool = YT_ALT_CLIENTS_COOKIES if has_cookies() else YT_ALT_CLIENTS
+    return [list(c) for c in pool if known is None or all(x in known for x in c)]
+
+
+def _clients_args(clients) -> dict:
+    if clients == FAST_MODE:
+        # بدون كوكيز: yt-dlp يشيل العملاء اللي ما تقبل الكوكيز (visionos منهم) لو انرسلت
+        return {"extractor_args": {"youtube": {"player_client": ["visionos"], "player_skip": ["configs", "js"]}},
+                "cookiefile": None}
     return {"extractor_args": {"youtube": {"player_client": clients}}} if clients else {}
 
 
-def _youtube_ok(clients: list[str] | None) -> None:
+def _mode_label(clients) -> str:
+    if clients == FAST_MODE:
+        return "سريع"
+    return ",".join(clients) if clients else ""
+
+
+def fast_available() -> bool:
+    return time.monotonic() >= YT_STATE.get("fast_off_until", float("-inf"))
+
+
+def _fast_failed() -> None:
+    YT_STATE["fast_fails"] = YT_STATE.get("fast_fails", 0) + 1
+    if YT_STATE["fast_fails"] >= FAST_FAILS_LIMIT:
+        YT_STATE["fast_fails"] = 0
+        YT_STATE["fast_off_until"] = time.monotonic() + FAST_COOLDOWN
+        log.info("⚡ الطريقة السريعة فشلت مرتين — نبدأ بالعادي %d دقيقة", FAST_COOLDOWN // 60)
+
+
+def _youtube_ok(clients) -> None:
     """يوتيوب اشتغل: نحفظ الطريقة عشان الأغاني الجاية تبدأ فيها على طول."""
+    label = _mode_label(clients)
     YT_STATE["blocked_until"] = float("-inf")
     YT_STATE["last_ok"] = time.time()
-    YT_STATE["last_source"] = "YouTube" + (" (" + ",".join(clients) + ")" if clients else "")
-    YT_STATE["good_clients"] = list(clients) if clients else None
+    YT_STATE["last_source"] = "YouTube" + (f" ({label})" if label else "")
+    if clients == FAST_MODE:
+        YT_STATE["fast_fails"] = 0
+        YT_STATE["good_clients"] = None          # السريعة تنجرب أول دايماً (ما تحتاج حفظ)
+    else:
+        YT_STATE["good_clients"] = list(clients) if clients else None
     YT_STATE["good_until"] = time.monotonic() + YT_GOOD_TTL
 
 
@@ -794,44 +844,54 @@ def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False
             YT_STATE["last_source"] = "SoundCloud"
             return found
 
-    # R82: نبدأ بالطريقة اللي اشتغلت آخر مرة (قبل: كل أغنية تعيد الطريقة الفاشلة أول، وتنتظرها، وبعدين البدائل)
+    # R82: نبدأ بالطريقة اللي اشتغلت آخر مرة. R84: وقبلها الطريقة السريعة (بدون deno) للصوت
     good = YT_STATE.get("good_clients") if youtube and time.monotonic() < YT_STATE.get("good_until", float("-inf")) \
         else None
+    modes: list = []
+    if youtube:
+        candidates = ([FAST_MODE] if not video and fast_available() else []) + ([good] if good else []) + [None] \
+            + alt_clients()
+        for mode in candidates:
+            if mode not in modes:
+                modes.append(mode)
+    else:
+        modes = [None]
     started = time.monotonic()
-    try:
-        result = once(url, **_clients_args(good), **kind)
-        if youtube:
-            _youtube_ok(good)
-        return result
-    except MusicError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        first_error = exc
-        _remember_failure(exc)
-        log.warning("yt-dlp: %s", short_error(exc, 300))
-
-    if not youtube or _is_gone(first_error):
-        if youtube and not video and query:
-            found = soundcloud(query)                 # مقطع يوتيوب مو متاح ← نفس الأغنية من ساوندكلاود
-            if found:
-                return found
-        raise MusicError(_error_text(first_error)) from first_error
-
-    alternatives = [c for c in ([None] if good else []) + list(YT_ALT_CLIENTS_COOKIES if has_cookies() else YT_ALT_CLIENTS)
-                    if c != good]
-    for clients in alternatives:
-        if time.monotonic() - started > budget:         # R82: يوتيوب طوّل ← البديل على طول بدل ما ينتظر العضو دقايق
+    first_error: Exception | None = None
+    for index, mode in enumerate(modes):
+        if index and time.monotonic() - started > budget:   # R82: يوتيوب طوّل ← البديل على طول
             log.info("⏱ محاولات يوتيوب طوّلت (%.0f ثانية) — نروح للبديل", time.monotonic() - started)
             break
+        quick = mode == FAST_MODE or first_error is not None     # السريعة والبدائل: محاولة وحدة قصيرة
         try:
-            result = once(url, **_clients_args(clients), **YT_FAST, **kind)
-            _youtube_ok(clients)
-            log.info("✅ يوتيوب اشتغل بعملاء %s", ",".join(clients or ["default"]))
+            result = once(url, **_clients_args(mode), **(YT_FAST if quick else {}), **kind)
+            if youtube:
+                _youtube_ok(mode)
+                if index:
+                    log.info("✅ يوتيوب اشتغل بطريقة %s", _mode_label(mode) or "default")
             return result
         except MusicError:
             raise
         except Exception as exc:  # noqa: BLE001
-            log.debug("YouTube clients %s failed: %s", clients, short_error(exc, 200))
+            if mode == FAST_MODE:
+                _fast_failed()                    # ما نحكم على المقطع من السريعة (مثلاً «للأطفال») ← نكمل للعادي
+                log.info("⚡ الطريقة السريعة ما اشتغلت: %s", short_error(exc, 200))
+                started = time.monotonic()        # وقت العادي يبدأ من هنا (ما ننحسب عليه وقت السريعة)
+                continue
+            if first_error is None:
+                first_error = exc
+                _remember_failure(exc)
+                log.warning("yt-dlp: %s", short_error(exc, 300))
+                if not youtube or _is_gone(exc):
+                    if youtube and not video and query:
+                        found = soundcloud(query)     # مقطع يوتيوب مو متاح ← نفس الأغنية من ساوندكلاود
+                        if found:
+                            return found
+                    raise MusicError(_error_text(exc)) from exc
+            else:
+                log.debug("YouTube clients %s failed: %s", mode, short_error(exc, 200))
+    if first_error is None:
+        first_error = RuntimeError("youtube attempts timed out")
     YT_STATE["blocked_until"] = time.monotonic() + YT_BLOCK_COOLDOWN
     if video:
         raise MusicError("يوتيوب حاظر السيرفر حالياً وما قدرت أجيب الفيديو. جرّب <code>شغل</code> للصوت بس.") from first_error
@@ -1733,11 +1793,26 @@ def _call_problem(exc: Exception) -> bool:
     return isinstance(exc, NoActiveGroupCall) or "CHAT_ADMIN_REQUIRED" in text or "GROUPCALL_FORBIDDEN" in text
 
 
+PLAY_TIMES: "deque[dict]" = deque(maxlen=5)    # R84: أوقات آخر التشغيلات (بدون أسماء ولا أرقام أعضاء)
+
+
+def note_timing(track: Track, prepare_secs: float | None = None) -> None:
+    prep, call = (track.timing + (0.0, 0.0))[:2]
+    PLAY_TIMES.append({"prepare": round(prepare_secs if prepare_secs is not None else prep, 1),
+                       "call": round(call, 1), "source": track.source or YT_STATE.get("last_source") or "",
+                       "direct": bool(track.stream_url), "at": time.time()})
+    log.info("⏱ تشغيل: التجهيز %.1f ث • المكالمة %.1f ث • %s", PLAY_TIMES[-1]["prepare"], PLAY_TIMES[-1]["call"],
+             "رابط مباشر" if track.stream_url else "ملف")
+
+
 async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
+    began = time.monotonic()
     try:   # R82: التخطي/الأغنية الجاية ما يعلقون للأبد على تحميل
         await asyncio.wait_for(make_ready(track), PREPARE_TIMEOUT)
     except asyncio.TimeoutError:
         raise MusicError("التحميل طوّل وايد، تخطيتها.") from None
+    ready_at = time.monotonic()
+    track.timing = (ready_at - began, 0.0)
     ffmpeg_seek = f"-ss {int(seek)}" if seek > 0 else None
     if streamable(track) and stream_fresh(track):
         # R83: الصوت يشتغل من الرابط المباشر على طول (ffmpeg يقرأ وهو يشغّل) بدل ما ننتظر الأغنية تتحمل كاملة
@@ -1751,6 +1826,7 @@ async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
                 ffmpeg_parameters=ffmpeg_seek,
             ), GroupCallConfig(auto_start=True))
             st.ignore_end_until = time.monotonic() + 1.5
+            track.timing = (ready_at - began, time.monotonic() - ready_at)
             return
         except Exception as exc:  # noqa: BLE001
             if _call_problem(exc):
@@ -1779,9 +1855,11 @@ async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
         )
     await CALLS.play(st.chat_id, media, GroupCallConfig(auto_start=True))
     st.ignore_end_until = time.monotonic() + 1.5
+    track.timing = (ready_at - began, time.monotonic() - ready_at)
 
 
-async def start_track(st: ChatState, track: Track, status: Message | None = None) -> str:
+async def start_track(st: ChatState, track: Track, status: Message | None = None,
+                      waited: float | None = None) -> str:
     """يرجّع: ok / skip (مشكلة بالأغنية) / fatal (مشكلة بالمكالمة)."""
     try:
         await stream(st, track)
@@ -1809,6 +1887,7 @@ async def start_track(st: ChatState, track: Track, status: Message | None = None
         return "fatal"
     st.current = track
     st.mark_started(0)
+    note_timing(track, waited)
     prefetch_next(st)
     cancel_auto_leave(st.chat_id)
     record_play(track)
@@ -1968,6 +2047,7 @@ async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
     """يشغّل فوراً لو ما فيه تشغيل، أو يضيف لقائمة الانتظار."""
     st = get_state(chat_id)
     cancel_auto_leave(chat_id)  # طلب جديد: لا يطلع المساعد أثناء التحميل
+    began = time.monotonic()
     ready = asyncio.ensure_future(asyncio.wait_for(make_ready(track), PREPARE_TIMEOUT))   # R83: بنفس وقت المساعد
     try:
         try:
@@ -2003,7 +2083,7 @@ async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
             await notify(chat_id, text, status, track_markup(track))
             await refresh_panel(st)
             return
-        if await start_track(st, track, status) != "ok":
+        if await start_track(st, track, status, waited=time.monotonic() - began) != "ok":
             cleanup_track(track)
             schedule_auto_leave(chat_id)
 

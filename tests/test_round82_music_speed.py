@@ -13,8 +13,11 @@ class Reset(unittest.TestCase):
     def setUp(self):
         self.saved = dict(E.YT_STATE)
         E.YT_STATE.update(blocked_until=float("-inf"), good_clients=None, good_until=float("-inf"))
+        self.fast = patch.object(E, "fast_available", return_value=False)   # R84: السريعة لها اختباراتها
+        self.fast.start()
 
     def tearDown(self):
+        self.fast.stop()
         E.YT_STATE.clear()
         E.YT_STATE.update(self.saved)
 
@@ -34,16 +37,16 @@ def fake_once(ok_for, calls, extras=None, fail="ERROR: something new from youtub
 class StickyClientTests(Reset):
     def test_working_clients_are_tried_first_next_time(self):
         calls, extras = [], []
-        with patch.object(E, "_download_once", new=fake_once(["android_vr"], calls, extras)), \
+        with patch.object(E, "_download_once", new=fake_once(["ios_producer"], calls, extras)), \
                 patch.object(E, "has_cookies", return_value=False):
             E.ytdl_download("https://youtu.be/a", "song")
-            self.assertEqual(calls, [None, ["android_vr"]])
+            self.assertEqual(calls, [None, ["ios_producer"]])
             self.assertEqual(extras[1]["retries"], 1)                 # البدائل: محاولة سريعة
             self.assertEqual(extras[1]["extractor_retries"], 0)
             calls.clear()
             E.ytdl_download("https://youtu.be/b", "song")
-        self.assertEqual(calls, [["android_vr"]])                    # الأغنية الثانية: على طول بالطريقة الشغالة
-        self.assertEqual(E.YT_STATE["last_source"], "YouTube (android_vr)")
+        self.assertEqual(calls, [["ios_producer"]])                  # الأغنية الثانية: على طول بالطريقة الشغالة
+        self.assertEqual(E.YT_STATE["last_source"], "YouTube (ios_producer)")
 
     def test_sticky_failure_falls_back_to_default_then_others(self):
         E.YT_STATE.update(good_clients=["android_vr"], good_until=time.monotonic() + 100)
