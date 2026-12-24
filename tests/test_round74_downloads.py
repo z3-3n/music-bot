@@ -23,12 +23,19 @@ COOKIES = (b"# Netscape HTTP Cookie File\n"
 class Reset(unittest.TestCase):
     def setUp(self):
         self.saved = dict(E.YT_STATE)
+        self.saved_sources = dict(E._SOURCE_MEMORY["sources"])
+        self.saved_block = E._SOURCE_MEMORY.get("youtube_blocked_until", 0.0)
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["youtube_blocked_until"] = 0.0
         E.YT_STATE["blocked_until"] = float("-inf")
         self.fast = patch.object(E, "fast_available", return_value=False)   # R84: هنا نختبر البدائل بعد السريعة
         self.fast.start()
 
     def tearDown(self):
         self.fast.stop()
+        E._SOURCE_MEMORY["sources"].clear()
+        E._SOURCE_MEMORY["sources"].update(self.saved_sources)
+        E._SOURCE_MEMORY["youtube_blocked_until"] = self.saved_block
         E.YT_STATE.clear()
         E.YT_STATE.update(self.saved)
 
@@ -69,7 +76,7 @@ class DownloadFallbackTests(Reset):
              patch.object(E, "has_cookies", return_value=False):
             info, _ = E.ytdl_download("https://youtu.be/a", "اغنية")
             self.assertEqual(info["_source"], "SoundCloud")
-            self.assertEqual(len(calls), 1 + len(E.alt_clients()))
+            self.assertEqual(len(calls), 1)  # الحظر العام يوقف بقية عملاء YouTube
             self.assertTrue(E.youtube_blocked())
             calls.clear()
             info, _ = E.ytdl_download("https://youtu.be/b", "ثانية")      # ربع ساعة: ساوندكلاود على طول
@@ -175,7 +182,10 @@ class CookiesTests(Reset):
 
     def test_verdicts(self):
         self.assertIn("شغال", doctor.verdict(True, False, [], True))
-        self.assertIn("كوكيز", doctor.verdict(False, True, ["Sign in to confirm"], True))
+        verdict = doctor.verdict(False, True, ["Sign in to confirm"], True)
+        self.assertIn("ساوندكلاود", verdict)
+        self.assertNotIn("كوكيز", verdict)
+        self.assertIn("إيقاف", verdict)
         self.assertIn("ساوندكلاود", doctor.verdict(False, True, ["Sign in to confirm"], True))
         self.assertIn("إنترنت", doctor.verdict(False, False, ["x"], False))
 
@@ -205,24 +215,10 @@ class CommandTests(DispatcherHarness):
                                                              file_name="cookies.txt", file_size=300))
         await self.dp.feed_update(self.bot, Update(update_id=next(self.ids), message=message))
 
-    async def test_cookies_upload_private_only(self):
-        path = os.path.join(tempfile.mkdtemp(), "cookies.txt")
-        private = Chat(id=OWNER_ID, type="private", first_name="Dev")
-        group = Chat(id=-100778, type="supergroup", title="g")
-        with patch.dict(E.CFG, {"cookies": path}), \
-             patch.object(doctor, "read_document", new=AsyncMock(return_value=COOKIES)):
-            await self.document(self.owner, group, "كوكيز")
-            self.assertFalse(os.path.exists(path))
-            self.assertTrue(any(isinstance(c, M.DeleteMessage) for c in self.calls))
-            self.assertTrue(any("بالخاص" in r for r in self.replies()))
-            self.calls.clear()
-            await self.document(self.member(), private, "كوكيز")          # عضو عادي: ولا شي
-            self.assertFalse(os.path.exists(path))
-            await self.document(self.owner, private, "كوكيز")
-            self.assertTrue(os.path.exists(path))
-            self.assertTrue(any("انحفظ ملف الكوكيز" in r for r in self.replies()), self.replies())
-            await self.say_private(self.owner, "حذف الكوكيز")
-            self.assertFalse(os.path.exists(path))
+    def test_telegram_cookie_handlers_are_removed(self):
+        self.assertFalse(hasattr(C, "cookies_upload"))
+        self.assertFalse(hasattr(C, "cookies_upload_reply"))
+        self.assertFalse(hasattr(C, "cookies_delete"))
 
 
 if __name__ == "__main__":
