@@ -44,7 +44,7 @@ RESOURCES = (
 RESOURCE_KEYS = tuple(key for key, _e, _n in RESOURCES)
 START_RESOURCES = {"gold": 500, "wood": 400, "stone": 300, "food": 600, "iron": 100, "gems": 5}
 
-# ─────────── المباني (المستويات والتكلفة والوقت بالمرحلة 2) ───────────
+# ─────────── المباني ───────────
 BUILDINGS = (
     ("castle", "🏰", "القلعة الرئيسية", "مركز المملكة ومستوى تقدمها"),
     ("house", "🏠", "المنازل", "تزيد عدد السكان"),
@@ -60,6 +60,47 @@ BUILDINGS = (
 )
 BUILDING_KEYS = tuple(key for key, *_rest in BUILDINGS)
 START_BUILDINGS = {"castle": 1, "house": 1, "farm": 1, "sawmill": 1}
+
+# ─────────── المرحلة 2: قواعد المباني (التطوير والإنتاج) ───────────
+MAX_LEVEL = 20
+COST_GROWTH = 1.6                  # تكلفة المستوى L = الأساس × 1.6^(L-1)
+TIME_GROWTH = 1.5                  # وقت المستوى L = الأساس × 1.5^(L-1)…
+MAX_BUILD_SECONDS = 3 * 86400      # …بحد أقصى 3 أيام للتطوير الواحد
+OUTPUT_GROWTH = 1.2                # إنتاج المستوى L = الأساس × L × 1.2^(L-1) بالساعة
+QUEUE_SLOTS = 1                    # تطوير واحد بنفس الوقت…
+QUEUE_SLOTS_CASTLE = (10, 2)       # …واثنين من القلعة مستوى 10
+STORAGE_BASE = 2500                # المخزن لكل مورد (بدون خزينة)…
+STORAGE_GROWTH = 1.55              # …× 1.55^مستوى الخزينة
+POP_PER_HOUSE = 50                 # السكان = 50 × L × 1.2^(L-1) لكل مستوى منازل
+TAX_PER_PERSON = 0.4               # كل ساكن يدفع 0.4 ذهب بالساعة (ضرايب)
+
+# cost: تكلفة المستوى 1 (الأساس) • time: ثواني المستوى 1 • castle: أقل مستوى قلعة لبنائه
+# output: إنتاج الأساس بالساعة • effect: أثر بالمراحل الجاية (رقم لكل مستوى، يتطبق مع نظامه)
+# قاعدة: كل مورد بالتكاليف لازم ينتجه مبنى من البداية (القلعة تنتج حجر شوي) ← ما فيه طريق مسدود أبداً؛ الجواهر مو بالتكاليف
+BUILDING_RULES = {
+    "castle": {"cost": {"gold": 200, "wood": 220, "stone": 120, "iron": 30}, "time": 90, "castle": 0,
+               "output": {"gold": 20, "stone": 10}, "role": "يحدد أعلى مستوى لباقي المباني، ويفتح مباني جديدة"},
+    "house": {"cost": {"gold": 60, "wood": 120, "stone": 60}, "time": 30, "castle": 0,
+              "role": "تزيد السكان، وكل ساكن يدفع ضريبة ذهب"},
+    "farm": {"cost": {"gold": 50, "wood": 100, "stone": 40}, "time": 30, "castle": 0, "output": {"food": 120},
+             "role": "تنتج الغذاء"},
+    "sawmill": {"cost": {"gold": 50, "wood": 60, "stone": 80}, "time": 30, "castle": 0, "output": {"wood": 100},
+                "role": "تنتج الخشب"},
+    "mine": {"cost": {"gold": 80, "wood": 140, "stone": 60}, "time": 40, "castle": 0,
+             "output": {"stone": 60, "iron": 25}, "role": "تنتج الحجر والحديد"},
+    "treasury": {"cost": {"gold": 120, "wood": 160, "stone": 160}, "time": 45, "castle": 0, "output": {"gold": 40},
+                 "role": "تكبّر المخزن وتنتج ذهب"},
+    "market": {"cost": {"gold": 150, "wood": 200, "stone": 150}, "time": 60, "castle": 2,
+               "role": "التجارة وتبادل الموارد", "effect": ("trade", "عروض تجارة", 1), "later": "التجارة"},
+    "barracks": {"cost": {"gold": 120, "wood": 220, "stone": 160, "iron": 40}, "time": 60, "castle": 2,
+                 "role": "تدريب الجيش", "effect": ("train", "سرعة التدريب %", 5), "later": "الجيش"},
+    "defense": {"cost": {"gold": 160, "wood": 180, "stone": 260, "iron": 60}, "time": 75, "castle": 3,
+                "role": "يقوّي دفاعات المملكة", "effect": ("defense", "دفاع %", 5), "later": "المعارك"},
+    "academy": {"cost": {"gold": 200, "wood": 240, "stone": 200, "iron": 40}, "time": 90, "castle": 4,
+                "role": "يفتح الترقيات والتقنيات", "effect": ("research", "أبحاث متاحة", 1), "later": "الأبحاث"},
+    "workshop": {"cost": {"gold": 180, "wood": 260, "stone": 200, "iron": 80}, "time": 90, "castle": 5,
+                 "role": "تصنع معدات الجيش", "effect": ("gear", "قوة المعدات %", 3), "later": "الجيش"},
+}
 
 # ─────────── الوحدات (التكلفة والتدريب والمعارك بالمرحلة 3) ───────────
 # power = وزن الوحدة بالقوة العامة المعروضة للناس (بدون كشف تفاصيل الجيش)

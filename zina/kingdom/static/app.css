@@ -79,6 +79,13 @@ h2{margin:6px 0 4px;font-size:20px;color:var(--gold2)}h3{margin:18px 0 8px;font-
 .bld{display:flex;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px}
 .bld .b-e{font-size:26px;width:44px;height:44px;display:grid;place-items:center;background:var(--bg2);border-radius:10px;flex:none}
 .bld b{display:block;font-size:14px}.bld .lvl{font-size:12px;color:var(--gold)}
+.bld.tap{cursor:pointer;-webkit-tap-highlight-color:transparent}.bld.tap:active{transform:scale(.98)}.bld.off .b-e{opacity:.55;filter:grayscale(.6)}
+.bld .b-q{color:var(--gold2);margin-top:2px}
+.cost{display:grid;gap:4px}.c-row{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 10px}
+.c-row.no{border-color:#a8433a}.c-row.no b{color:#e8746a}
+.b-no{background:#3a1d18;border:1px solid #a8433a;border-radius:12px;padding:10px;margin:10px 0 8px;text-align:center}
+.confirm{margin:10px 0 8px;border-color:var(--gold)}
+.b-actions{display:flex;gap:10px}.b-actions .btn{flex:1}
 .units{display:grid;gap:8px}
 .unit{display:flex;justify-content:space-between;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 .unit b{font-size:17px;direction:ltr}

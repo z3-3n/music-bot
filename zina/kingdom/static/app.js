@@ -16,6 +16,9 @@
     already_have: "عندك مملكة أصلاً 👑", spot_taken: "قريب من مملكة ثانية — ابعد شوي", spot_edge: "قريب من طرف العالم",
     spot_neutral: "هذي أرض الحياد — ما ينبنى فيها", spot_terrain: "ما ينبنى على الماء أو الجبال أو الموارد",
     bad_spot: "اختار موقع", world_full: "العالم امتلأ", not_found: "ما لقيناها",
+    no_kingdom: "ما عندك مملكة", in_progress: "هذا المبنى يتطوّر الحين ⏳ انتظر يخلص",
+    queue_full: "كل عمّال البناء مشغولين 👷 انتظر يخلص التطوير الحالي", max_level: "وصل لأعلى مستوى 🌟",
+    need_castle: "تحتاج تطوّر القلعة أول 🏰", no_resources: "مواردك ما تكفي 💰",
   };
   const TIPS = {
     kingdom: ["🏰 مملكتي", "هنا كل شي عن مملكتك: الموارد، المباني، الجيش، والقوة العامة.<br>" +
@@ -48,7 +51,7 @@
     } catch (e) { throw new Error("network"); }
     let data = null;
     try { data = await res.json(); } catch (e) { throw new Error("server"); }
-    if (!data || !data.ok) throw new Error((data && data.reason) || "server");
+    if (!data || !data.ok) { const err = new Error((data && data.reason) || "server"); err.data = data || {}; throw err; }
     return data;
   }
   const factionOf = (key) => (S.cat.factions.find((f) => f.key === key) || { name: "—", emblem: "", color: "#777" });
@@ -311,8 +314,9 @@
   let worldMap = null, clockTimer = null;
   function enterGame() {
     show("game"); renderKingdom(); setView(S.view);
-    clearInterval(clockTimer); clockTimer = setInterval(renderShield, 1000);
+    clearInterval(clockTimer); clockTimer = setInterval(tick, 1000);
   }
+  function tick() { renderShield(); tickBuilds(); }
   function renderShield() {
     const k = S.k, el = $("top-shield"), left = (k.protect_until * 1000) - (Date.now() + S.skew);
     if (left <= 0) { el.classList.add("hidden"); return; }
@@ -329,10 +333,7 @@
       `<div class="res"><div class="r-e">${r.emoji}</div><div class="r-v">${fmt(k.resources[r.key])}</div><div class="r-n">${esc(r.name)}</div></div>`).join("");
     $("st-power").textContent = fmt(k.power); $("st-cities").textContent = k.cities;
     $("st-spot").textContent = `(${k.x}, ${k.y})`; $("st-faction").textContent = `${f.emblem} ${f.name}`;
-    const bmeta = Object.fromEntries(S.cat.buildings.map((b) => [b.key, b]));
-    $("buildings").innerHTML = k.buildings.map((b) => { const m = bmeta[b.kind];
-      return `<div class="bld"><div class="b-e">${m.emoji}</div><div><b>${esc(m.name)}</b><span class="lvl">المستوى ${b.level}</span>` +
-        `<div class="muted small">${esc(m.desc)}</div></div></div>`; }).join("");
+    renderBuildings();
     const umeta = Object.fromEntries(S.cat.units.map((u) => [u.key, u]));
     $("units").innerHTML = k.units.map((u) => `<div class="unit"><span>${umeta[u.kind].emoji} ${esc(umeta[u.kind].name)}</span><b>${fmt(u.count)}</b></div>`).join("");
     renderShield();
@@ -358,7 +359,133 @@
     worldMap.setData(S.map); worldMap.resize();
     if (!openWorld.centered) { worldMap.center(S.k.x, S.k.y, 16); openWorld.centered = true; }
   }
+  /* ═══════════ المباني: كل مبنى ينضغط ويفتح نافذته (المستوى، الوظيفة، الإنتاج، التطوير) ═══════════ */
+  const levelOf = (kind) => ((S.k.buildings.find((b) => b.kind === kind) || {}).level || 0);
+  const queued = (kind) => (S.k.queue || []).find((q) => q.kind === kind);
+  const nowSec = () => (Date.now() + (S.skew || 0)) / 1000;
+  function clock(sec) {
+    sec = Math.max(0, Math.ceil(sec));
+    const d = Math.floor(sec / 86400), h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60, s2 = sec % 60;
+    if (d) return `${d}ي ${h}س`;
+    if (h) return `${h}س ${m}د`;
+    return m ? `${m}د ${s2}ث` : `${s2}ث`;
+  }
+  const resName = (key) => { const r = S.cat.resources.find((x) => x.key === key) || { emoji: "", name: key }; return `${r.emoji} ${esc(r.name)}`; };
+  function why(e) {                                     // رسالة الرفض الواضحة (مع التفاصيل من السيرفر)
+    const d = e.data || {};
+    if (e.message === "need_castle" && d.level) return `🏰 تحتاج القلعة مستوى ${d.level} أول`;
+    if (e.message === "no_resources" && d.missing) return "💰 ناقصك: " + Object.entries(d.missing).map(([r, n]) => `${resName(r)} ${fmt(n)}`).join("، ");
+    return reason(e.message);
+  }
+  function renderBuildings() {
+    const k = S.k, castle = levelOf("castle");
+    $("buildings").innerHTML = S.cat.buildings.map((m) => {
+      const lvl = levelOf(m.key), q = queued(m.key);
+      let tag = lvl ? `المستوى ${lvl}` : "غير مبني";
+      if (!lvl && castle < m.castle) tag = `🔒 قلعة ${m.castle}`;
+      const busy = q ? `<div class="b-q small" data-finish="${q.finish}">⏳ ${lvl ? "تطوير" : "بناء"} → ${q.target} • ${clock(q.finish - nowSec())}</div>` : "";
+      return `<div class="bld tap${lvl ? "" : " off"}" role="button" tabindex="0" data-kind="${m.key}"><div class="b-e">${m.emoji}</div>` +
+        `<div><b>${esc(m.name)}</b><span class="lvl">${tag}</span><div class="muted small">${esc(m.desc)}</div>${busy}</div></div>`;
+    }).join("");
+    if (k.queue && k.queue.length) S.nextFinish = Math.min(...k.queue.map((q) => q.finish));
+    else S.nextFinish = null;
+  }
+  function tickBuilds() {
+    for (const el of document.querySelectorAll("[data-finish]")) {
+      const left = Number(el.dataset.finish) - nowSec();
+      el.textContent = el.textContent.replace(/• .*$/, "• " + (left > 0 ? clock(left) : "يخلص الحين…"));
+    }
+    if (S.nextFinish && nowSec() >= S.nextFinish + 1 && !tickBuilds.busy) {   // خلص تطوير ← آخر حالة من السيرفر
+      tickBuilds.busy = true; S.nextFinish = null;
+      refresh().finally(() => { tickBuilds.busy = false; });
+    }
+  }
+  async function refresh() {
+    try {
+      const me = await api("me");
+      if (me.kingdom) { S.k = me.kingdom; S.skew = me.now * 1000 - Date.now(); renderKingdom(); }
+      if (S.open && !$("sheet").classList.contains("hidden")) openBuilding(S.open, true);
+    } catch (e) { /* */ }
+  }
+  const perHour = (out) => {
+    const rows = Object.entries(out || {}).filter(([, v]) => v > 0);
+    return rows.length ? rows.map(([r, v]) => `${resName(r)} +${fmt(Math.round(v))}/ساعة`).join("<br>") : "";
+  };
+  function buildingSheet(b, confirm) {
+    const m = S.cat.buildings.find((x) => x.key === b.kind), n = b.next, have = S.k.resources;
+    let h = `<div class="info-head"><div class="info-emb" style="background:var(--bg)">${m.emoji}</div>` +
+      `<div><h2 style="margin:0">${esc(m.name)}</h2><div class="muted">${b.level ? `⭐ المستوى ${b.level} من ${b.max}` : "غير مبني بعد"}</div></div></div>` +
+      `<p class="small" style="margin:6px 0 10px">🛠️ ${esc(b.role)}</p><div class="info-rows">`;
+    const prod = perHour(b.output);
+    h += `<div class="card"><div class="stat-k">📦 الإنتاج الحين</div><b class="small">${prod || (b.level ? "ما ينتج موارد" : "—")}</b></div>`;
+    if (b.population != null) h += `<div class="card"><div class="stat-k">👥 السكان</div><b>${fmt(b.population)}</b></div>`;
+    if (b.storage != null) h += `<div class="card"><div class="stat-k">🗄️ المخزن لكل مورد</div><b>${fmt(b.storage)}</b></div>`;
+    if (b.cap != null) h += `<div class="card"><div class="stat-k">📏 أعلى مستوى للمباني</div><b>${b.cap}</b></div>`;
+    if (b.effect) h += `<div class="card"><div class="stat-k">✨ ${esc(b.effect.label)}</div><b>${fmt(b.effect.value)}</b></div>`;
+    h += `</div>`;
+    if (b.effect || (n && n.effect)) h += `<p class="muted small">ℹ️ أثر هذا المبنى يشتغل لما ينفتح قسم «${esc((b.effect || n.effect).later)}»، وتطويره من الحين محفوظ لك.</p>`;
+    if (b.building) {
+      h += `<div class="card" style="margin-bottom:10px">⏳ ${b.level ? "يتطوّر" : "ينبني"} للمستوى ${b.building.target} — يخلص بعد ` +
+        `<b data-finish="${b.building.finish}">• ${clock(b.building.finish - nowSec())}</b></div>`;
+    }
+    if (n) {
+      h += `<h3 style="margin:8px 0 6px">${b.level ? `⬆️ المستوى ${n.level}` : "🔨 البناء"} — التكلفة</h3><div class="cost">` +
+        Object.entries(n.cost).map(([r, need]) => { const ok = (have[r] || 0) >= need;
+          return `<div class="c-row ${ok ? "ok" : "no"}"><span>${resName(r)}</span><b>${fmt(need)}</b><span class="small">${ok ? "✅" : `❌ عندك ${fmt(have[r] || 0)}`}</span></div>`; }).join("") +
+        `<div class="c-row"><span>⏱️ الوقت</span><b>${clock(n.seconds)}</b><span></span></div></div>`;
+      const after = [];
+      const np = perHour(n.output); if (np) after.push(`📦 ${np}`);
+      if (n.population != null) after.push(`👥 السكان ${fmt(n.population)}`);
+      if (n.storage != null) after.push(`🗄️ المخزن ${fmt(n.storage)}`);
+      if (n.cap != null) after.push(`📏 المباني لين المستوى ${n.cap}`);
+      if (n.unlocks && n.unlocks.length) after.push("🔓 يفتح: " + n.unlocks.map((u) => esc(S.cat.buildings.find((x) => x.key === u).name)).join("، "));
+      if (after.length) h += `<p class="small muted" style="margin:8px 0">بعد التطوير:<br>${after.join("<br>")}</p>`;
+    } else h += `<p class="small">🌟 وصل لأعلى مستوى</p>`;
+    if (b.can_upgrade && confirm) {
+      h += `<div class="card confirm"><b>متأكد؟</b> بينخصم ${Object.entries(n.cost).map(([r, v]) => `${resName(r)} ${fmt(v)}`).join("، ")}</div>` +
+        `<div class="b-actions"><button id="b-cancel" class="btn ghost">رجوع</button><button id="b-confirm" class="btn">✅ تأكيد الترقية</button></div>`;
+    } else if (b.can_upgrade) {
+      h += `<button id="b-up" class="btn wide">${b.level ? `⬆️ تطوير للمستوى ${n.level}` : "🔨 بناء"}</button>`;
+    } else if (b.problem) {
+      h += `<div class="b-no" id="b-why">${why({ message: b.problem.reason, data: b.problem })}</div>` +
+        `<button class="btn wide" disabled>${b.level ? "⬆️ تطوير" : "🔨 بناء"}</button>`;
+    }
+    return h;
+  }
+  async function openBuilding(kind, quiet) {
+    S.open = kind;
+    let res;
+    try { res = await api("building", { kind }); } catch (e) { if (!quiet) toast("❌ " + why(e)); return; }
+    S.k = res.kingdom; renderKingdom(); showBuilding(res.building, false);
+    if (!quiet) $("sheet").classList.remove("hidden");
+  }
+  function showBuilding(b, confirm) {
+    $("sheet-body").innerHTML = buildingSheet(b, confirm);
+    const up = $("b-up"), ok = $("b-confirm"), back = $("b-cancel");
+    if (up) up.onclick = () => { haptic(); showBuilding(b, true); };
+    if (back) back.onclick = () => showBuilding(b, false);
+    if (ok) ok.onclick = () => upgrade(b, ok);
+  }
+  async function upgrade(b, btn) {
+    btn.disabled = true;
+    const id = S.pending && S.pending.kind === b.kind ? S.pending.rid : rid();   // نفس الطلب لو انعاد ← ما ينخصم مرتين
+    S.pending = { kind: b.kind, rid: id };
+    try {
+      const res = await api("upgrade", { rid: id, kind: b.kind });
+      S.pending = null; haptic("heavy");
+      S.k = res.kingdom; renderKingdom(); showBuilding(res.building, false);
+      toast(`✅ بدأ ${b.level ? "التطوير" : "البناء"} — يخلص بعد ${clock(res.started.finish - nowSec())}`);
+    } catch (e) {
+      if (e.message !== "network") S.pending = null;
+      toast("❌ " + why(e));
+      openBuilding(b.kind, true);
+    }
+  }
+  $("buildings").onclick = (e) => { const el = e.target.closest(".bld[data-kind]"); if (el) { haptic(); openBuilding(el.dataset.kind); } };
+  $("buildings").onkeydown = (e) => { const el = e.target.closest(".bld[data-kind]"); if (el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openBuilding(el.dataset.kind); } };
+
   async function info(id) {
+    S.open = null;
     try {
       const { info: k } = await api("info", { id }); const f = factionOf(k.faction);
       $("sheet-body").innerHTML = `<div class="info-head"><div class="info-emb" style="background:${esc(k.color)}">${esc(k.emblem)}</div>` +
@@ -401,11 +528,11 @@
   $("boot-retry").onclick = boot;
   $("welcome-go").onclick = () => { show("create"); if (!buildCreate.done) { buildCreate(); buildCreate.done = true; } renderStep(); };
   for (const t of document.querySelectorAll(".tab")) t.onclick = () => { haptic(); setView(t.dataset.view); };
-  $("sheet-close").onclick = () => $("sheet").classList.add("hidden");
+  $("sheet-close").onclick = () => { $("sheet").classList.add("hidden"); S.open = null; };
   $("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.add("hidden"); };
   document.addEventListener("visibilitychange", async () => {   // رجع للعبة بعد ما طلع ← آخر حالة من السيرفر
     if (document.visibilityState === "visible" && S.k) {
-      try { const me = await api("me"); if (me.kingdom) { S.k = me.kingdom; renderKingdom(); } } catch (e) { /* */ }
+      refresh();
     }
   });
   if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#1c1712"); tg.setBackgroundColor("#120f0c"); } catch (e) { /* */ } }

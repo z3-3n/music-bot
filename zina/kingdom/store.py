@@ -89,6 +89,19 @@ CREATE TABLE IF NOT EXISTS zk_ops (
 );
 CREATE INDEX IF NOT EXISTS zk_ops_uid ON zk_ops(uid, at);
 """),
+    # المرحلة 2: طابور تطوير المباني (كل مبنى تطوير واحد بنفس الوقت؛ عدد الخانات من القلعة)
+    (2, """
+CREATE TABLE IF NOT EXISTS zk_builds (
+    kingdom INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    target  INTEGER NOT NULL,
+    started REAL NOT NULL,
+    finish  REAL NOT NULL,
+    paid    TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (kingdom, kind)
+);
+CREATE INDEX IF NOT EXISTS zk_builds_finish ON zk_builds(kingdom, finish);
+"""),
 ]
 
 

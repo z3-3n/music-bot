@@ -18,7 +18,7 @@ from zina.gamehub.play import links
 from zina.kingdom import config as C
 from zina.kingdom import names, router as kingdom_router, web as kingdom_web, world
 from zina.kingdom.service import KingdomError, Service
-from zina.kingdom.store import Store
+from zina.kingdom.store import MIGRATIONS, Store
 
 TOKEN = "123456:TEST"
 A = {"id": 501, "first_name": "علي"}
@@ -263,10 +263,11 @@ class PersistenceTests(ServiceCase):
         self.assertFalse((await self.svc.login(A))["kingdom"]["protected"])
 
     async def test_schema_is_versioned_and_reopen_is_idempotent(self):
-        self.assertEqual(await self.svc.store.schema_version(), 1)
+        latest = MIGRATIONS[-1][0]                                       # المرحلة 2 زادت ترحيل (طابور البناء)
+        self.assertEqual(await self.svc.store.schema_version(), latest)
         await self.svc.close()
         self.svc = await self.fresh()
-        self.assertEqual(await self.svc.store.schema_version(), 1)
+        self.assertEqual(await self.svc.store.schema_version(), latest)
         tables = {r[0] for r in await self.svc.store.all("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"zk_worlds", "zk_players", "zk_kingdoms", "zk_requests", "zk_ops"} <= tables)
         self.assertFalse([t for t in tables if not t.startswith(("zk_", "sqlite_"))])   # قاعدة مستقلة: zk_* بس
