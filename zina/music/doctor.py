@@ -199,6 +199,8 @@ def diagnose_sync() -> list[str]:
                     f"{name} {_time_link(mode)}" for name, mode in (("السريع", E.FAST_MODE), ("العادي", None))))
             break
         yt_errors.append(detail)
+    if yt_ok:
+        E._youtube_ok(clients)
     # 3) ساوندكلاود
     sc_ok = False
     try:
