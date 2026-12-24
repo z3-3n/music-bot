@@ -358,7 +358,7 @@ async def _play_flow(message: Message, track, query: str, status: Message, video
             track = E.Track(title=url, url=url)
         else:
             # R83: بدون خطوة بحث لحالها — البحث ورابط الصوت بطلب واحد وقت التجهيز (أسرع بكثير)
-            track = E.search_track(query)
+            track = E.search_track(query, video=video and not is_private(message))
         track.video = video and not is_private(message)   # بالخاص يوصل كملف صوتي زي «شغل»
         track.requester = E.user_name(requester)
         track.requester_id = requester.id

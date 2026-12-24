@@ -147,6 +147,7 @@ class AsyncStreamTests(unittest.IsolatedAsyncioTestCase):
         for p in self.patches:
             p.start()
         self.st = E.get_state(-83)
+        E.DIRECT_STATE.update(fails=0, off_until=float("-inf"))   # R86: رفض الروابط من اختبار ثاني ما يأثر هنا
 
     async def asyncTearDown(self):
         await E.cancel_background()

@@ -12,6 +12,27 @@ from zina.command_locks import KNOWN_COMMANDS, CommandTextMiddleware
 from zina.music import commands as R
 from zina.music import engine as E
 
+
+# R86: ذاكرة المصادر وحالة الحظر الواضح تنحفظ بملف — بالاختبارات بملف مؤقت (ولا تلمس ملف البوت الحقيقي)
+_SOURCES_PATCH = []
+
+
+def setUpModule():
+    import tempfile as _tf
+    from pathlib import Path as _P
+    tmp = _tf.TemporaryDirectory()
+    _SOURCES_PATCH.extend([tmp, patch.object(E, "SOURCES_FILE", _P(tmp.name) / "music_sources.json"),
+                           patch.dict(E.SOURCES, {"songs": {}, "yt_block_until": 0.0})])
+    for item in _SOURCES_PATCH[1:]:
+        item.start()
+
+
+def tearDownModule():
+    for item in reversed(_SOURCES_PATCH[1:]):
+        item.stop()
+    _SOURCES_PATCH[0].cleanup()
+    _SOURCES_PATCH.clear()
+
 TOKEN = "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"
 GROUP = Chat(id=-100123, type="supergroup", title="G")
 

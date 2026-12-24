@@ -9,6 +9,7 @@ COOKIES_FILE. «حذف الكوكيز» يشيله.
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 import shutil
@@ -167,6 +168,45 @@ def _time_link(mode) -> str:
         return "فشل (" + E.short_error(exc, 60) + ")"
 
 
+def _probe_direct(mode) -> str:
+    """R86: نفس اللي يسويه التشغيل بالمكالمة: رابط الصوت المباشر ← ffprobe بنفس الهيدرز ← فيه صوت؟
+    (pytgcalls يفحص الرابط كذا قبل ما يشغّل؛ لو ما لقى صوت كان يدخل المكالمة ساكت)."""
+    if not shutil.which("ffprobe"):
+        return "⚠️ رابط التشغيل: ffprobe مو موجود"
+    try:
+        info = E._extract_once(TEST_VIDEO, **E._clients_args(mode), **E.YT_FAST)
+    except Exception as exc:  # noqa: BLE001
+        return "❌ رابط التشغيل: ما قدرت أجيبه (" + E.short_error(exc, 80) + ")"
+    cmd = ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "json"]
+    for key, value in (info.get("http_headers") or {}).items():
+        cmd += ["-headers", f"{key}: {value}"]
+    cmd += ["-i", info["url"]]
+    started = time.monotonic()
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+    except subprocess.TimeoutExpired:
+        return "❌ رابط التشغيل: يوتيوب ما رد خلال 25 ثانية — البوت يشغّل من الملف تلقائياً"
+    try:
+        kinds = {item.get("codec_type") for item in json.loads(done.stdout or "{}").get("streams", [])}
+    except ValueError:
+        kinds = set()
+    if "audio" in kinds:
+        return f"✅ رابط التشغيل بالمكالمة: فيه صوت ({time.monotonic() - started:.1f} ث)"
+    why = E.short_error(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "بدون صوت", 80)
+    return f"❌ رابط التشغيل بالمكالمة: ما فيه صوت ({why}) — البوت يحوّل للملف تلقائياً"
+
+
+def _state_lines() -> list[str]:
+    lines = [f"🧠 ذاكرة المصادر: {E.sources_count()} أغنية محفوظة (30 يوم، حد {E.SOURCE_MAX})"]
+    left = E.hard_block_left()
+    if left:
+        lines.append(f"🚫 حظر يوتيوب واضح: باقي {left // 3600}س {left % 3600 // 60}د — الأغاني من ساوندكلاود بالوقت هذا")
+    off = E.DIRECT_STATE["off_until"] - time.monotonic()
+    if off > 0:
+        lines.append(f"🔇 التشغيل من الرابط المباشر متوقف {int(off // 60) + 1} دقيقة (انرفض) — من الملف بالوقت هذا")
+    return lines
+
+
 def diagnose_sync() -> list[str]:
     E.DOWNLOADS_DIR.mkdir(exist_ok=True)
     ejs = "✅ موجودة" if _has_ejs() else "⚠️ ناقصة (ينزّل البديل من GitHub)"
@@ -200,6 +240,7 @@ def diagnose_sync() -> list[str]:
             if clients == E.FAST_MODE:          # للمقارنة: كم ياخذ العادي (رابط الصوت بس بدون تحميل)
                 lines.append("⏱ رابط الصوت للمقارنة: " + " • ".join(
                     f"{name} {_time_link(mode)}" for name, mode in (("السريع", E.FAST_MODE), ("العادي", None))))
+            lines.append(_probe_direct(clients))  # R86: التحميل شغال، بس هل رابط المكالمة فيه صوت؟
             break
         yt_errors.append(detail)
     # 3) ساوندكلاود
@@ -216,6 +257,7 @@ def diagnose_sync() -> list[str]:
     elif not any("ساوندكلاود" in line for line in lines):
         lines.append("⚠️ بحث ساوندكلاود: ما رجّع نتائج")
 
+    lines += [""] + _state_lines()
     if E.PLAY_TIMES:
         lines += ["", "⏱ آخر التشغيلات بالمكالمة (من طلب الأغنية لين بدأت):"]
         for item in list(E.PLAY_TIMES)[::-1]:
