@@ -185,20 +185,23 @@ def diagnose_sync() -> list[str]:
     except Exception as exc:  # noqa: BLE001
         found = []
         lines.append(f"❌ بحث يوتيوب: {E.short_error(exc, 140)}")
-    # 2) التحميل من يوتيوب: العادي ثم البدائل لين واحد يشتغل
+    # 2) التحميل من يوتيوب: نفس ترتيب التشغيل، لكن لا نكرر المحاولات عند حظر البوت الواضح.
     yt_ok, yt_errors = False, []
-    # R84: السريعة (بدون deno) أول — نفس ترتيب التشغيل
     attempts = [("⚡ السريع", E.FAST_MODE), ("العادي", None)] + [(",".join(c), c) for c in E.alt_clients()]
     for label, clients in attempts:
         ok, detail = _try_download(TEST_VIDEO, "worstaudio/worst", clients)
         lines.append(f"{'✅' if ok else '❌'} تحميل يوتيوب ({label}): {detail}")
         if ok:
             yt_ok = True
-            if clients == E.FAST_MODE:          # للمقارنة: كم ياخذ العادي (رابط الصوت بس بدون تحميل)
+            if clients == E.FAST_MODE:
                 lines.append("⏱ رابط الصوت للمقارنة: " + " • ".join(
                     f"{name} {_time_link(mode)}" for name, mode in (("السريع", E.FAST_MODE), ("العادي", None))))
             break
         yt_errors.append(detail)
+        if E._is_global_youtube_block(RuntimeError(detail)):
+            E._remember_failure(detail)
+            E._mark_youtube_blocked()
+            break
     if yt_ok:
         E._youtube_ok(clients)
     # 3) ساوندكلاود
@@ -229,8 +232,7 @@ def diagnose_sync() -> list[str]:
 
 
 def verdict(yt_ok: bool, sc_ok: bool, yt_errors: list[str], search_ok: bool) -> str:
-    blocked = any(marker.lower() in err.lower() for err in yt_errors
-                  for marker in ("sign in", "not a bot", "403", "429", "too many"))
+    blocked = any(E._is_global_youtube_block(RuntimeError(err)) for err in yt_errors)
     if yt_ok:
         return "🟢 الخلاصة: التحميل من يوتيوب شغال."
     if not sc_ok and not search_ok:
