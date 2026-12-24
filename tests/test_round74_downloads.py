@@ -182,7 +182,7 @@ class CookiesTests(Reset):
 
     def test_verdicts(self):
         self.assertIn("شغال", doctor.verdict(True, False, [], True))
-        verdict = doctor.verdict(False, True, ["Sign in to confirm"], True)
+        verdict = doctor.verdict(False, True, ["Sign in to confirm you're not a bot"], True)
         self.assertIn("ساوندكلاود", verdict)
         self.assertNotIn("كوكيز", verdict)
         self.assertIn("إيقاف", verdict)
