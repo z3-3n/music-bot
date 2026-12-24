@@ -917,6 +917,8 @@ def _youtube_ok(clients) -> None:
     """يوتيوب اشتغل: نحفظ الطريقة عشان الأغاني الجاية تبدأ فيها على طول."""
     label = _mode_label(clients)
     YT_STATE["blocked_until"] = float("-inf")
+    _SOURCE_MEMORY["youtube_blocked_until"] = 0.0
+    _save_source_memory()
     YT_STATE["last_ok"] = time.time()
     YT_STATE["last_source"] = "YouTube" + (f" ({label})" if label else "")
     if clients == FAST_MODE:
