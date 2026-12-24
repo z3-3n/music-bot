@@ -1,10 +1,8 @@
-"""R74 (المرحلة 7): «فحص التحميل» + ملف الكوكيز من تلجرام — لمطور البوت الأساسي بس.
+"""فحص تشخيص مصادر الموسيقى وزمن التشغيل — لمطور البوت الأساسي بس.
 
 «فحص التحميل»: يجرب بحث يوتيوب، تحميل مقطع قصير من يوتيوب (العميل العادي وبعده البدائل)، وساوندكلاود،
 ويقول وش شغال ووش لا وليش — عشان نعرف مشكلة التحميل بالسيرفر بالضبط بدون ما ندخل عليه.
 
-ملف cookies.txt: المطور يرسله لزينا بالخاص مع كلمة «كوكيز» (أو يرد عليه بـ«ضع كوكيز»)، وزينا تحفظه مكان
-COOKIES_FILE. «حذف الكوكيز» يشيله.
 """
 from __future__ import annotations
 
@@ -175,7 +173,6 @@ def diagnose_sync() -> list[str]:
         _deno_line(),
         ("✅ ffmpeg" if shutil.which("ffmpeg") and shutil.which("ffprobe")
          else "❌ ffmpeg/ffprobe مو موجود — التشغيل بالمكالمة ما يشتغل"),
-        cookies_line(),
         "🔑 بحث YouTube API: " + ("مفعّل" if E.youtube_api_key() else "مو مفعّل (yt-dlp بس)"),
         "",
     ]
@@ -225,8 +222,6 @@ def diagnose_sync() -> list[str]:
     if E.YT_STATE.get("last_error"):
         ago = int((time.time() - E.YT_STATE["last_error_at"]) // 60)
         lines += ["", f"🧾 آخر خطأ تحميل (قبل {ago} دقيقة): {E.YT_STATE['last_error']}"]
-    if yt_ok:
-        E.YT_STATE["blocked_until"] = float("-inf")
     lines += ["", verdict(yt_ok, sc_ok, yt_errors, bool(found))]
     return lines
 
@@ -241,10 +236,10 @@ def verdict(yt_ok: bool, sc_ok: bool, yt_errors: list[str], search_ok: bool) -> 
                 "أو yt-dlp قديم. سو ريستارت للسيرفر (يحدّث المكتبات) وجرب مرة ثانية.")
     if blocked:
         tail = "الأغاني تجي من ساوندكلاود حالياً. " if sc_ok else ""
-        return ("🟠 الخلاصة: يوتيوب حاظر IP السيرفر. " + tail +
-                "الحل: ارسل لي ملف cookies.txt من حساب قوقل ثانوي بالخاص مع كلمة «كوكيز».")
+        return ("🟠 الخلاصة: يوتيوب يرفض طلبات السيرفر حالياً. " + tail +
+                "تم إيقاف إعادة المحاولات مؤقتاً لتجنب التأخير، وسيُعاد فحصه لاحقاً تلقائياً.")
     tail = " الأغاني تجي من ساوندكلاود حالياً." if sc_ok else ""
-    return "🟠 الخلاصة: تحميل يوتيوب فشل (شوف السبب فوق)." + tail + " ارسل لي النتيجة هذي كلها."
+    return "🟠 الخلاصة: تحميل يوتيوب فشل (شوف السبب فوق)." + tail + " أرسل نتيجة الفحص للمراجعة."
 
 
 async def diagnose() -> list[str]:
