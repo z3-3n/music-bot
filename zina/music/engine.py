@@ -409,6 +409,92 @@ YT_BLOCK_COOLDOWN = 15 * 60       # يوتيوب حظر كل العملاء ← 
 YT_STATE = {"blocked_until": float("-inf"), "last_ok": 0.0, "last_error": "", "last_error_at": 0.0,
             "last_source": "", "good_clients": None, "good_until": float("-inf"),
             "fast_fails": 0, "fast_off_until": float("-inf")}
+
+# ذاكرة دائمة لمصدر الأغنية وحالة حظر YouTube؛ نخزن رابط الصفحة فقط لا رابط البث المؤقت.
+SOURCE_MEMORY_FILE = BASE_DIR / "music_sources.json"
+SOURCE_CACHE_TTL = 30 * 24 * 3600
+YT_BLOCK_COOLDOWN = 6 * 3600
+_SOURCE_MEMORY = {"sources": {}, "youtube_blocked_until": 0.0}
+
+
+def _load_source_memory():
+    try:
+        data = json.loads(SOURCE_MEMORY_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            if isinstance(data.get("sources"), dict):
+                _SOURCE_MEMORY["sources"] = data["sources"]
+            remaining = float(data.get("youtube_blocked_until") or 0) - time.time()
+            if remaining > 0:
+                YT_STATE["blocked_until"] = time.monotonic() + remaining
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        log.warning("تعذر قراءة ذاكرة مصادر الموسيقى: %s", exc)
+
+
+def _save_source_memory():
+    try:
+        tmp = SOURCE_MEMORY_FILE.with_suffix(SOURCE_MEMORY_FILE.suffix + ".tmp")
+        tmp.write_text(json.dumps(_SOURCE_MEMORY, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, SOURCE_MEMORY_FILE)
+    except OSError as exc:
+        log.warning("تعذر حفظ ذاكرة مصادر الموسيقى: %s", exc)
+
+
+def _source_key(query):
+    return " ".join((query or "").casefold().split())[:200]
+
+
+def _cached_source(query):
+    key = _source_key(query)
+    item = _SOURCE_MEMORY["sources"].get(key)
+    if not isinstance(item, dict):
+        return None
+    if time.time() - float(item.get("saved_at") or 0) > SOURCE_CACHE_TTL:
+        _SOURCE_MEMORY["sources"].pop(key, None)
+        _save_source_memory()
+        return None
+    if not str(item.get("url") or "").startswith(("https://", "http://")):
+        return None
+    return item
+
+
+def _result_info(result):
+    if isinstance(result, tuple) and result and isinstance(result[0], dict):
+        return result[0]
+    return result if isinstance(result, dict) else {}
+
+
+def _remember_source(query, result, original_url="", source=""):
+    key = _source_key(query)
+    info = _result_info(result)
+    page_url = info.get("webpage_url") or info.get("original_url") or ""
+    if not page_url and str(original_url).startswith(("https://", "http://")):
+        page_url = original_url
+    if not key or not str(page_url).startswith(("https://", "http://")):
+        return
+    label = source or info.get("_source") or ("SoundCloud" if "soundcloud.com/" in page_url else "YouTube")
+    _SOURCE_MEMORY["sources"][key] = {"url": page_url, "source": str(label), "saved_at": time.time()}
+    if len(_SOURCE_MEMORY["sources"]) > 500:
+        oldest = min(_SOURCE_MEMORY["sources"], key=lambda k: float(_SOURCE_MEMORY["sources"][k].get("saved_at") or 0))
+        _SOURCE_MEMORY["sources"].pop(oldest, None)
+    _save_source_memory()
+
+
+def _mark_youtube_blocked():
+    YT_STATE["blocked_until"] = time.monotonic() + YT_BLOCK_COOLDOWN
+    _SOURCE_MEMORY["youtube_blocked_until"] = time.time() + YT_BLOCK_COOLDOWN
+    _save_source_memory()
+
+
+def _is_global_youtube_block(exc):
+    message = str(exc).lower()
+    return any(marker in message for marker in (
+        "sign in to confirm", "not a bot", "http error 403", "http error 429", "too many requests"
+    ))
+
+
+_load_source_memory()
 # R82: سرعة التشغيل
 YT_GOOD_TTL = 6 * 3600            # الطريقة اللي اشتغلت (عملاء يوتيوب) نبدأ فيها 6 ساعات بدل ما نعيد الفاشلة كل مرة
 YT_BUDGET = 25.0                  # بعد 25 ثانية محاولات يوتيوب فاشلة ← ساوندكلاود على طول (قبل: ممكن دقايق)
@@ -647,6 +733,9 @@ async def youtube_api_search(query: str, limit: int) -> list[dict] | None:
 def search_track(query: str) -> "Track":
     """R83: «شغل اسم» بدون خطوة بحث لحالها: نتيجة محفوظة من قبل ← على طول، وإلا ytsearch1 (بحث + رابط الصوت بطلب واحد)."""
     query = " ".join((query or "").split())[:200]
+    cached = _cached_source(query)
+    if cached:
+        return Track(title=query, url=cached["url"], source=cached.get("source", ""))
     now = time.monotonic()
     for (key, _limit), (at, results) in reversed(_SEARCH_CACHE.items()):
         if key == query.casefold() and results and now - at < SEARCH_CACHE_TTL:
@@ -667,14 +756,20 @@ async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
         _SEARCH_CACHE.move_to_end(cache_key)
         return list(hit[1])
     results = await youtube_api_search(query, limit)
-    if results is None:
+    if results is None and youtube_blocked():
+        try:
+            results = await run_music(soundcloud_search, query, limit)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("بحث SoundCloud أثناء حظر يوتيوب فشل: %s", short_error(exc))
+            results = []
+    elif results is None:
         try:
             results = await run_music(ytdl_search, query, limit)
         except Exception as exc:  # noqa: BLE001
             log.warning("بحث yt-dlp فشل (%s) — نجرب SoundCloud", short_error(exc))
             _remember_failure(exc)
             results = []
-        if not results:          # R74: يوتيوب ما رجّع شي (حظر/خطأ) ← بحث ساوندكلاود بدل «ما لقيت»
+        if not results:
             try:
                 results = await run_music(soundcloud_search, query, limit)
             except Exception as exc:  # noqa: BLE001
@@ -834,83 +929,82 @@ def _youtube_ok(clients) -> None:
 
 def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False,
                   budget: float = YT_BUDGET, **kind):
-    """R74/R82: الطريقة اللي اشتغلت ← العادي ← عملاء يوتيوب ثانيين (بحد زمني) ← ساوندكلاود (للصوت).
-
-    once(url, **opts) يحمّل أو يجيب الرابط المباشر بس؛ soundcloud(query) نفس الشي من ساوندكلاود.
-    """
+    """المصدر المحفوظ أولاً، ثم YouTube بميزانية محدودة، ثم SoundCloud."""
     youtube = _is_youtube(url)
+
+    cached = _cached_source(query) if query else None
+    if cached and (cached.get("source") != "YouTube" or not youtube_blocked()):
+        try:
+            result = once(cached["url"], **_clients_args(None), **kind)
+            _remember_source(query, result, cached["url"], cached.get("source", ""))
+            return result
+        except Exception as exc:
+            log.info("المصدر المحفوظ لم يعد متاحاً: %s", short_error(exc, 160))
+            _SOURCE_MEMORY["sources"].pop(_source_key(query), None)
+            _save_source_memory()
+
     if youtube and not video and query and youtube_blocked():
         found = soundcloud(query)
         if found:
+            _remember_source(query, found, source="SoundCloud")
             YT_STATE["last_source"] = "SoundCloud"
             return found
 
-    # R82: نبدأ بالطريقة اللي اشتغلت آخر مرة. R84: وقبلها الطريقة السريعة (بدون deno) للصوت
-    good = YT_STATE.get("good_clients") if youtube and time.monotonic() < YT_STATE.get("good_until", float("-inf")) \
-        else None
-    modes: list = []
+    good = YT_STATE.get("good_clients") if youtube and time.monotonic() < YT_STATE.get("good_until", float("-inf")) else None
+    modes = []
     if youtube:
-        # R85: السريعة ← اللي اشتغلت آخر مرة ← ios_producer (بعد بدون deno) ← العادي (deno) ← البدائل
         jsless = [c for c in alt_clients() if c == JSLESS_CLIENT] if not video else []
-        candidates = ([FAST_MODE] if not video and fast_available() else []) + ([good] if good else []) + jsless \
-            + [None] + alt_clients()
+        candidates = ([FAST_MODE] if not video and fast_available() else []) + ([good] if good else []) + jsless + [None] + alt_clients()
         for mode in candidates:
             if mode not in modes:
                 modes.append(mode)
     else:
         modes = [None]
     started = time.monotonic()
-    first_error: Exception | None = None
+    first_error = None
     for index, mode in enumerate(modes):
-        if index and time.monotonic() - started > budget:   # R82: يوتيوب طوّل ← البديل على طول
-            log.info("⏱ محاولات يوتيوب طوّلت (%.0f ثانية) — نروح للبديل", time.monotonic() - started)
+        if index and time.monotonic() - started > budget:
+            log.info("⏱ محاولات يوتيوب طوّلت — ننتقل للمصدر البديل")
             break
-        quick = mode == FAST_MODE or first_error is not None     # السريعة والبدائل: محاولة وحدة قصيرة
+        quick = mode == FAST_MODE or first_error is not None
         try:
             result = once(url, **_clients_args(mode), **(YT_FAST if quick else {}), **kind)
             if youtube:
                 _youtube_ok(mode)
-                if index:
-                    log.info("✅ يوتيوب اشتغل بطريقة %s", _mode_label(mode) or "default")
+            _remember_source(query, result, url)
             return result
         except MusicError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if mode == FAST_MODE:
-                _fast_failed()                    # ما نحكم على المقطع من السريعة (مثلاً «للأطفال») ← نكمل للعادي
-                log.info("⚡ الطريقة السريعة ما اشتغلت: %s", short_error(exc, 200))
-                started = time.monotonic()        # وقت العادي يبدأ من هنا (ما ننحسب عليه وقت السريعة)
+                _fast_failed()
+                started = time.monotonic()
                 continue
             if mode == JSLESS_CLIENT and mode != good:
-                log.info("ios_producer ما اشتغل: %s", short_error(exc, 200))   # نفس الشي: العادي يقرر
                 continue
             if first_error is None:
                 first_error = exc
                 _remember_failure(exc)
-                log.warning("yt-dlp: %s", short_error(exc, 300))
                 if not youtube or _is_gone(exc):
                     if youtube and not video and query:
-                        found = soundcloud(query)     # مقطع يوتيوب مو متاح ← نفس الأغنية من ساوندكلاود
+                        found = soundcloud(query)
                         if found:
+                            _remember_source(query, found, source="SoundCloud")
                             return found
                     raise MusicError(_error_text(exc)) from exc
-            else:
-                log.debug("YouTube clients %s failed: %s", mode, short_error(exc, 200))
     if first_error is None:
         first_error = RuntimeError("youtube attempts timed out")
-    YT_STATE["blocked_until"] = time.monotonic() + YT_BLOCK_COOLDOWN
+    if _is_global_youtube_block(first_error):
+        _mark_youtube_blocked()
     if video:
-        raise MusicError("يوتيوب حاظر السيرفر حالياً وما قدرت أجيب الفيديو. جرّب <code>شغل</code> للصوت بس.") from first_error
+        raise MusicError("تعذر جلب الفيديو من يوتيوب حالياً.") from first_error
     if query:
-        log.info("🔁 يوتيوب ما اشتغل — جاري البحث في SoundCloud عن: %s", query)
         found = soundcloud(query)
         if found:
+            _remember_source(query, found, source="SoundCloud")
             YT_STATE["last_source"] = "SoundCloud"
             return found
-    raise MusicError(
-        "يوتيوب حاظر السيرفر حالياً وما لقيت الأغنية في SoundCloud. "
-        "جرّب اسم ثاني، والمطور يقدر يكتب <code>فحص التحميل</code>."
-    ) from first_error
+    raise MusicError("تعذر تشغيل الأغنية من يوتيوب أو المصدر البديل. جرّب اسم ثاني.") from first_error
 
 
 def _query_of(url: str, fallback_query: str) -> str:
