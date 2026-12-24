@@ -19,6 +19,7 @@ import time
 from contextlib import asynccontextmanager
 
 from zina.kingdom import config as C
+from zina.kingdom import economy as E
 from zina.kingdom import names, world
 from zina.kingdom.store import Store
 
@@ -139,23 +140,59 @@ class Service:
         army = sum(C.UNIT_POWER.get(kind, 0) * count for kind, count in units.items())
         return int(round(army + C.BUILDING_POWER * sum(buildings.values())))
 
-    async def _settle(self, k: dict, now: float) -> None:
-        """يحسب اللي صار من آخر مرة لين الحين (الإنتاج والبناء والتدريب من المرحلة 2 وطالع).
-        الساعة لو رجعت لورا ← ولا شي (tick ما يرجع أبداً)."""
-        if now > k["tick"]:
-            await self.store.run("UPDATE zk_kingdoms SET tick=? WHERE id=?", (now, k["id"]))
-            k["tick"] = now
+    async def _queue(self, kingdom_id: int) -> list[dict]:
+        rows = await self.store.all("SELECT kind, target, started, finish FROM zk_builds WHERE kingdom=? ORDER BY finish",
+                                    (kingdom_id,))
+        return [{"kind": r[0], "target": r[1], "started": r[2], "finish": r[3]} for r in rows]
 
-    def _private_view(self, k: dict, buildings: dict, units: dict, now: float) -> dict:
+    async def _settle(self, k: dict, now: float) -> None:
+        """يحسب اللي صار من آخر مرة لين الحين — من ساعة السيرفر بس:
+        التطويرات اللي خلص وقتها تنطبق بترتيب انتهائها، والإنتاج ينحسب على مراحل (قبل كل تطوير وبعده) وبحد المخزن.
+        الساعة لو رجعت لورا ← ولا شي (tick ما يرجع أبداً، ولا تطوير يخلص)."""
+        if now <= k["tick"]:
+            return
+        buildings, _units = await self._parts(k["id"])
+        res = {key: float(k[key]) for key in C.RESOURCE_KEYS}
+        t = k["tick"]
+        for item in await self._queue(k["id"]):
+            if item["finish"] > now:
+                break
+            end = max(t, item["finish"])
+            res = E.produce(res, buildings, end - t)
+            t = end
+            buildings[item["kind"]] = item["target"]
+            await self.store.run("INSERT INTO zk_buildings(kingdom, kind, level) VALUES(?,?,?) "
+                                 "ON CONFLICT(kingdom, kind) DO UPDATE SET level=excluded.level",
+                                 (k["id"], item["kind"], item["target"]))
+            await self.store.run("DELETE FROM zk_builds WHERE kingdom=? AND kind=?", (k["id"], item["kind"]))
+            await self._event(k["id"], "built", {"kind": item["kind"], "level": item["target"]}, item["finish"])
+        res = E.produce(res, buildings, now - t)
+        level = max(1, buildings.get("castle", 1))
+        await self.store.run(
+            f"UPDATE zk_kingdoms SET tick=?, level=?, {', '.join(f'{key}=?' for key in C.RESOURCE_KEYS)} WHERE id=?",
+            (now, level, *(res[key] for key in C.RESOURCE_KEYS), k["id"]))
+        if level != k["level"]:
+            self._map_cache = None
+        k.update(res, tick=now, level=level)
+
+    def _private_view(self, k: dict, buildings: dict, units: dict, now: float, queue: list | None = None) -> dict:
+        per_hour = E.rates(buildings)
         return {
             "id": k["id"], "name": k["name"], "emblem": k["emblem"], "color": k["color"], "faction": k["faction"],
             "x": k["x"], "y": k["y"], "level": k["level"], "created": k["created"],
             "protect_until": k["protect_until"], "protected": k["protect_until"] > now,
             "resources": {key: int(math.floor(k[key])) for key in C.RESOURCE_KEYS},
-            "buildings": [{"kind": kind, "level": buildings[kind]} for kind in C.BUILDING_KEYS if kind in buildings],
+            "rates": {key: round(per_hour[key], 1) for key in C.RESOURCE_KEYS},
+            "storage": E.storage(buildings), "population": E.population(buildings.get("house", 0)),
+            "buildings": [{"kind": kind, "level": buildings[kind]} for kind in C.BUILDING_KEYS if buildings.get(kind)],
+            "queue": list(queue or []), "slots": E.slots(buildings),
             "units": [{"kind": kind, "count": units[kind]} for kind in C.UNIT_KEYS if units.get(kind)],
             "power": self.power(buildings, units), "cities": 1, "radius": C.TERRITORY_RADIUS,
         }
+
+    async def _view(self, k: dict, now: float) -> dict:
+        buildings, units = await self._parts(k["id"])
+        return self._private_view(k, buildings, units, now, await self._queue(k["id"]))
 
     # ─────────── الحساب ───────────
     async def login(self, user: dict) -> dict:
@@ -185,8 +222,7 @@ class Service:
             view = None
             if k is not None:
                 await self._settle(k, now)
-                buildings, units = await self._parts(k["id"])
-                view = self._private_view(k, buildings, units, now)
+                view = await self._view(k, now)
         try:
             seen = [s for s in json.loads(seen_row[0]) if s in C.SECTIONS] if seen_row else []
         except ValueError:
@@ -202,11 +238,13 @@ class Service:
             "factions": [{"key": key, **data, "members": counts.get(key, 0)} for key, data in C.FACTIONS.items()],
             "emblems": list(C.EMBLEMS), "colors": list(C.COLORS),
             "resources": [{"key": k, "emoji": e, "name": n} for k, e, n in C.RESOURCES],
-            "buildings": [{"key": k, "emoji": e, "name": n, "desc": d} for k, e, n, d in C.BUILDINGS],
+            "buildings": [{"key": k, "emoji": e, "name": n, "desc": d, "role": C.BUILDING_RULES[k]["role"],
+                           "castle": C.BUILDING_RULES[k]["castle"]} for k, e, n, d in C.BUILDINGS],
             "units": [{"key": k, "emoji": e, "name": n} for k, e, n, _p in C.UNITS],
             "terrain": world.TERRAIN,
             "rules": {"name_min": C.NAME_MIN, "name_max": C.NAME_MAX, "protection_hours": C.PROTECTION_HOURS,
-                      "spacing": C.MIN_SPACING, "edge": C.EDGE_MARGIN, "neutral_radius": C.NEUTRAL_RADIUS},
+                      "spacing": C.MIN_SPACING, "edge": C.EDGE_MARGIN, "neutral_radius": C.NEUTRAL_RADIUS,
+                      "max_level": C.MAX_LEVEL},
         }
 
     async def mark_seen(self, uid: int, section: str) -> dict:
@@ -284,13 +322,120 @@ class Service:
                 await self._event(kid, "founded", {"name": name, "x": x, "y": y}, now)
                 await self._op(uid, "create", {"kingdom": kid, "name": name, "faction": faction, "x": x, "y": y}, now)
                 k = await self._kingdom_row("id=?", (kid,))
-                buildings, units = await self._parts(kid)
-                result = {"kingdom": self._private_view(k, buildings, units, now)}
+                result = {"kingdom": await self._view(k, now)}
                 await self._remember(uid, rid, result, now)
         except sqlite3.IntegrityError:                  # خط الدفاع الأخير (القيود الفريدة بالقاعدة)
             raise KingdomError("conflict") from None
         self._map_cache = None
         log.info("🏰 مملكة جديدة #%s", result["kingdom"]["id"])
+        return result
+
+    # ─────────── المرحلة 2: المباني ───────────
+    def _problem(self, kind: str, buildings: dict, queue: list, res: dict) -> dict | None:
+        """أول سبب يمنع تطوير المبنى (بالترتيب اللي يفهمه اللاعب)، أو None لو كل الشروط متوفرة."""
+        level = buildings.get(kind, 0)
+        if any(item["kind"] == kind for item in queue):
+            return {"reason": "in_progress"}
+        block = E.blocker(kind, level + 1, buildings)
+        if block:
+            return block
+        if len(queue) >= E.slots(buildings):
+            return {"reason": "queue_full", "slots": E.slots(buildings)}
+        lack = E.missing(res, E.cost(kind, level + 1))
+        if lack:
+            return {"reason": "no_resources", "missing": lack}
+        return None
+
+    def _detail(self, kind: str, buildings: dict, queue: list, k: dict) -> dict:
+        level = buildings.get(kind, 0)
+        target = level + 1
+        res = {key: k[key] for key in C.RESOURCE_KEYS}
+        nxt = None
+        if target <= C.MAX_LEVEL:
+            nxt = {"level": target, "cost": E.cost(kind, target), "seconds": E.build_seconds(kind, target),
+                   "output": {r: round(v, 1) for r, v in E.building_output(kind, target).items()}}
+            if kind == "house":
+                nxt["population"] = E.population(target)
+            if kind == "treasury":
+                nxt["storage"] = E.storage({**buildings, "treasury": target})
+            if kind == "castle":
+                nxt["unlocks"] = [b for b, rule in C.BUILDING_RULES.items() if rule["castle"] == target]
+                nxt["cap"] = target
+            nxt["effect"] = E.effect(kind, target)
+        current = next((item for item in queue if item["kind"] == kind), None)
+        detail = {
+            "kind": kind, "level": level, "max": C.MAX_LEVEL, "role": C.BUILDING_RULES[kind]["role"],
+            "output": {r: round(v, 1) for r, v in E.building_output(kind, level).items()},
+            "effect": E.effect(kind, level) if level else None, "next": nxt, "building": current,
+            "need_castle": C.BUILDING_RULES[kind]["castle"],
+        }
+        if kind == "house":
+            detail["population"] = E.population(level)
+        if kind == "treasury":
+            detail["storage"] = E.storage(buildings)
+        if kind == "castle":
+            detail["cap"] = level
+        problem = self._problem(kind, buildings, queue, res)
+        detail["can_upgrade"] = problem is None
+        detail["problem"] = problem
+        return detail
+
+    async def building_detail(self, uid: int, kind) -> dict:
+        if not isinstance(kind, str) or kind not in C.BUILDING_RULES:
+            raise KingdomError("bad_request")
+        now = self.clock()
+        async with self.tx():
+            k = await self._kingdom_row("world=? AND owner=?", (self.world_id, int(uid)))
+            if k is None:
+                raise KingdomError("no_kingdom")
+            await self._settle(k, now)
+            buildings, units = await self._parts(k["id"])
+            queue = await self._queue(k["id"])
+            return {"building": self._detail(kind, buildings, queue, k),
+                    "kingdom": self._private_view(k, buildings, units, now, queue)}
+
+    async def upgrade(self, user: dict, body: dict) -> dict:
+        """تطوير/بناء مبنى: السيرفر يحسب التكلفة والوقت ويتأكد من الشروط والموارد، ويخصم ويبدأ بمعاملة وحدة."""
+        uid = int(user["id"])
+        rid = self._rid(body)
+        kind = body.get("kind")
+        if not isinstance(kind, str) or kind not in C.BUILDING_RULES:
+            raise KingdomError("bad_request")
+        now = self.clock()
+        async with self.tx() as db:
+            replay = await self._replay(uid, rid)
+            if replay is not None:
+                return replay
+            k = await self._kingdom_row("world=? AND owner=?", (self.world_id, uid))
+            if k is None:
+                raise KingdomError("no_kingdom")
+            await self._settle(k, now)
+            buildings, units = await self._parts(k["id"])
+            queue = await self._queue(k["id"])
+            problem = self._problem(kind, buildings, queue, {key: k[key] for key in C.RESOURCE_KEYS})
+            if problem:
+                raise KingdomError(problem.pop("reason"), **problem)
+            target = buildings.get(kind, 0) + 1
+            price = E.cost(kind, target)
+            sets = ", ".join(f"{res}={res}-?" for res in price)
+            guards = " AND ".join(f"{res}>=?" for res in price)
+            cur = await db.db.execute(f"UPDATE zk_kingdoms SET {sets} WHERE id=? AND {guards}",
+                                      (*price.values(), k["id"], *price.values()))
+            changed = cur.rowcount
+            await cur.close()
+            if changed != 1:                              # خط دفاع أخير: ما ينصرف أكثر من الموجود
+                raise KingdomError("no_resources", missing=E.missing(k, price))
+            finish = now + E.build_seconds(kind, target)
+            await db.run("INSERT INTO zk_builds(kingdom, kind, target, started, finish, paid) VALUES(?,?,?,?,?,?)",
+                         (k["id"], kind, target, now, finish, db.dumps(price)))
+            await self._event(k["id"], "upgrade", {"kind": kind, "level": target, "finish": finish}, now)
+            await self._op(uid, "upgrade", {"kingdom": k["id"], "kind": kind, "level": target, "cost": price}, now)
+            k = await self._kingdom_row("id=?", (k["id"],))
+            queue = await self._queue(k["id"])
+            result = {"kingdom": self._private_view(k, buildings, units, now, queue),
+                      "started": {"kind": kind, "target": target, "finish": finish},
+                      "building": self._detail(kind, buildings, queue, k)}
+            await self._remember(uid, rid, result, now)
         return result
 
     # ─────────── الخريطة والمعلومات العامة ───────────

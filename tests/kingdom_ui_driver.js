@@ -1,0 +1,106 @@
+// مشغّل واجهة ZEENA KINGDOM الحقيقية (index.html + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
+// يستخدمه tests/test_kingdom_buildings.py — يضغط المباني فعلياً ويرجع النتائج JSON.
+// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after)
+"use strict";
+const path = require("path");
+const fs = require("fs");
+const { JSDOM } = require(path.join(process.env.JSDOM_DIR, "jsdom"));
+
+const BASE = process.env.ZK_URL, INIT = process.env.ZK_INIT, SCENARIO = process.env.ZK_SCENARIO || "main";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function until(fn, what, ms = 4000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error("timeout: " + what);
+    await sleep(15);
+  }
+}
+
+async function main() {
+  let html = await (await fetch(BASE)).text();
+  html = html.replace(/<script[\s\S]*?<\/script>/g, "");             // نشغّل app.js بأنفسنا (بدون telegram.org)
+  const dom = new JSDOM(html, { url: BASE, runScripts: "outside-only", pretendToBeVisual: true });
+  const w = dom.window, d = w.document;
+  w.fetch = (u, o) => fetch(new URL(u, BASE), o);
+  w.Telegram = { WebApp: { initData: INIT, ready() {}, expand() {}, setHeaderColor() {}, setBackgroundColor() {},
+    HapticFeedback: { impactOccurred() {} } } };
+  const errors = [];
+  w.addEventListener("error", (e) => errors.push(String(e.message)));
+  w.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
+  w.eval(fs.readFileSync(path.join(__dirname, "..", "zina", "kingdom", "static", "app.js"), "utf8"));
+
+  const $ = (id) => d.getElementById(id);
+  const visible = (id) => $(id) && !$(id).classList.contains("hidden");
+  const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  const card = (kind) => d.querySelector(`#buildings .bld[data-kind="${kind}"]`);
+  const sheetName = () => (d.querySelector("#sheet-body h2") || {}).textContent;
+  const out = { scenario: SCENARIO, errors };
+
+  await until(() => visible("game"), "game screen");
+  if (visible("tip")) click($("tip-ok"));
+  out.cards = [...d.querySelectorAll("#buildings .bld[data-kind]")].map((el) => ({
+    kind: el.dataset.kind, tag: el.querySelector(".lvl").textContent, tappable: el.classList.contains("tap"),
+    busy: (el.querySelector(".b-q") || {}).textContent || null }));
+  out.resources = [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
+
+  // كل مبنى: ضغطة ← نافذة تفاصيله هو (اسمه، المستوى، الوظيفة، الإنتاج، التكلفة، الزر)
+  out.sheets = {};
+  for (const { kind } of out.cards) {
+    const name = card(kind).querySelector("b").textContent;
+    $("sheet").classList.add("hidden"); $("sheet-body").innerHTML = "";
+    click(card(kind).querySelector(".muted"));                       // ضغطة على نص داخل البطاقة (مو البطاقة نفسها)
+    await until(() => visible("sheet") && sheetName() === name, "sheet for " + kind);
+    const body = $("sheet-body");
+    out.sheets[kind] = {
+      name: sheetName(), text: body.textContent, costRows: body.querySelectorAll(".cost .c-row").length,
+      up: $("b-up") ? $("b-up").textContent : null, why: $("b-why") ? $("b-why").textContent : null,
+      disabled: !!body.querySelector("button.btn[disabled]"),
+    };
+    click($("sheet-close"));
+    if (visible("sheet")) throw new Error("sheet did not close for " + kind);
+  }
+
+  if (SCENARIO === "main") {
+    // 1) تطوير القلعة: زر التطوير ← تأكيد فيه التكلفة ← تأكيد الترقية
+    click(card("castle"));
+    await until(() => $("b-up"), "castle upgrade button");
+    click($("b-up"));
+    await until(() => $("b-confirm"), "confirm step");
+    out.confirmText = d.querySelector("#sheet-body .confirm").textContent;
+    click($("b-cancel"));                                             // «رجوع» ما يخصم شي
+    await until(() => $("b-up"), "back from confirm");
+    out.afterCancel = [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
+    click($("b-up")); await until(() => $("b-confirm"), "confirm again");
+    click($("b-confirm"));
+    await until(() => !$("toast").classList.contains("hidden") && $("toast").textContent.includes("بدأ"), "upgrade toast");
+    out.toast = $("toast").textContent;
+    out.sheetAfter = $("sheet-body").textContent;
+    out.resourcesAfter = [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
+    out.castleCard = card("castle").textContent;
+    click($("sheet-close"));
+  }
+  if (SCENARIO === "after") {
+    // رفض من السيرفر وقت التأكيد: نافذة المنجم جاهزة، بس جهاز ثاني شغّل العمّال قبل ما يضغط «تأكيد الترقية»
+    click(card("mine"));
+    await until(() => $("b-up"), "mine upgrade button");
+    click($("b-up")); await until(() => $("b-confirm"), "mine confirm");
+    const other = await fetch(new URL("api/upgrade", BASE), { method: "POST",
+      headers: { "Content-Type": "application/json", "X-Init-Data": INIT }, body: JSON.stringify({ rid: "other-device-0001", kind: "sawmill" }) });
+    out.otherDevice = (await other.json()).ok;
+    $("toast").classList.add("hidden");
+    click($("b-confirm"));
+    await until(() => !$("toast").classList.contains("hidden") && $("toast").textContent.startsWith("❌"), "refusal toast");
+    out.refusal = $("toast").textContent;
+    await until(() => $("b-why"), "sheet shows the reason");
+    out.refusalSheet = { why: $("b-why").textContent, confirm: !!$("b-confirm") };
+    out.resourcesAfterRefusal = [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
+  }
+  out.ok = errors.length === 0;
+  process.stdout.write(JSON.stringify(out));
+  w.close();
+}
+
+main().catch((e) => { process.stdout.write(JSON.stringify({ ok: false, fatal: String(e && e.stack || e) })); process.exit(1); });

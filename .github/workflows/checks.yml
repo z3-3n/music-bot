@@ -15,5 +15,10 @@ jobs:
         run: python -m compileall -q .
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Install jsdom (Kingdom UI tap tests)
+        run: npm install --no-save --no-audit --no-fund --prefix /tmp/jsd jsdom@25
       - name: Run core tests
+        env:
+          ZK_JSDOM_DIR: /tmp/jsd/node_modules
+          ZK_REQUIRE_UI: "1"
         run: python -m unittest discover -s tests -v

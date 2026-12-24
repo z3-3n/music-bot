@@ -31,6 +31,8 @@ ACTIONS = {
     "suggest": (False, lambda user, body: KINGDOM.suggest_spot()),
     "create": (True, lambda user, body: KINGDOM.create(user, body)),
     "seen": (True, lambda user, body: KINGDOM.mark_seen(user["id"], body.get("section"))),
+    "building": (False, lambda user, body: KINGDOM.building_detail(user["id"], body.get("kind"))),
+    "upgrade": (True, lambda user, body: KINGDOM.upgrade(user, body)),
 }
 
 
