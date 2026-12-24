@@ -187,6 +187,9 @@ class CookiesTests(Reset):
         self.assertNotIn("كوكيز", verdict)
         self.assertIn("إيقاف", verdict)
         self.assertIn("ساوندكلاود", doctor.verdict(False, True, ["Sign in to confirm"], True))
+        self.assertIn("إيقاف", doctor.verdict(False, True, ["Sign in to confirm"], True))
+        self.assertNotIn("يُرفض", doctor.verdict(False, True, ["HTTP Error 403"], True))
+        self.assertIn("تحميل يوتيوب فشل", doctor.verdict(False, True, ["HTTP Error 403"], True))
         self.assertIn("إنترنت", doctor.verdict(False, False, ["x"], False))
 
 
