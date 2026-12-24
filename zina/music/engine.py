@@ -20,6 +20,7 @@ import re
 import secrets
 import shutil
 import time
+import threading
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -414,6 +415,7 @@ YT_STATE = {"blocked_until": float("-inf"), "last_ok": 0.0, "last_error": "", "l
 SOURCE_MEMORY_FILE = BASE_DIR / "music_sources.json"
 SOURCE_CACHE_TTL = 30 * 24 * 3600
 YT_BLOCK_COOLDOWN = 6 * 3600
+_SOURCE_MEMORY_LOCK = threading.RLock()
 _SOURCE_MEMORY = {"sources": {}, "youtube_blocked_until": 0.0}
 
 
@@ -434,9 +436,12 @@ def _load_source_memory():
 
 def _save_source_memory():
     try:
-        tmp = SOURCE_MEMORY_FILE.with_suffix(SOURCE_MEMORY_FILE.suffix + ".tmp")
-        tmp.write_text(json.dumps(_SOURCE_MEMORY, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, SOURCE_MEMORY_FILE)
+        with _SOURCE_MEMORY_LOCK:
+            tmp = SOURCE_MEMORY_FILE.with_suffix(
+                SOURCE_MEMORY_FILE.suffix + f".{threading.get_ident()}.tmp"
+            )
+            tmp.write_text(json.dumps(_SOURCE_MEMORY, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, SOURCE_MEMORY_FILE)
     except OSError as exc:
         log.warning("تعذر حفظ ذاكرة مصادر الموسيقى: %s", exc)
 
