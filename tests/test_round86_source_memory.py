@@ -83,6 +83,26 @@ class SourceMemoryTests(unittest.TestCase):
         self.assertEqual(calls, ["https://soundcloud.com/a/song"])
         self.assertEqual(result["webpage_url"], "https://soundcloud.com/a/song")
 
+    def test_explicit_youtube_bot_block_stops_client_fallbacks(self):
+        with patch.object(E, "SOURCE_MEMORY_FILE", self.path), \
+                patch.object(E, "fast_available", return_value=True):
+            calls = []
+
+            def once(url, **kwargs):
+                calls.append(url)
+                raise RuntimeError("Sign in to confirm you're not a bot")
+
+            fallback = {"webpage_url": "https://soundcloud.com/a/song", "_source": "SoundCloud"}
+            result = E._source_chain(
+                "ytsearch1:song",
+                "song",
+                once,
+                lambda query: fallback,
+            )
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(E.youtube_blocked())
+        self.assertEqual(result["_source"], "SoundCloud")
+
 
 if __name__ == "__main__":
     unittest.main()
