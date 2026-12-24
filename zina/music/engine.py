@@ -401,6 +401,7 @@ YT_ALT_CLIENTS_COOKIES = (["tv"], ["tv_samsung"])   # مع cookies.txt (عملا
 # R84: الطريقة السريعة: عميل visionos ما يحتاج سكربت يوتيوب (بدون deno ولا تحميل ملف المشغّل) وطلب واحد بدل عميلين.
 # الافتراضي (tv_samsung + visionos) يشغّل deno لكل أغنية لحل تحدي يوتيوب ← ثواني زيادة على سيرفر ضعيف.
 FAST_MODE = "fast"
+JSLESS_CLIENT = ["ios_producer"]   # R85: بديل ثاني بدون deno (ينجرب قبل العادي)
 FAST_FAILS_LIMIT = 2              # فشلت مرتين ورا بعض ← نوقفها فترة ونبدأ بالعادي
 FAST_COOLDOWN = 20 * 60
 SC_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"  # بدون مقاطع الـ30 ثانية
@@ -849,8 +850,10 @@ def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False
         else None
     modes: list = []
     if youtube:
-        candidates = ([FAST_MODE] if not video and fast_available() else []) + ([good] if good else []) + [None] \
-            + alt_clients()
+        # R85: السريعة ← اللي اشتغلت آخر مرة ← ios_producer (بعد بدون deno) ← العادي (deno) ← البدائل
+        jsless = [c for c in alt_clients() if c == JSLESS_CLIENT] if not video else []
+        candidates = ([FAST_MODE] if not video and fast_available() else []) + ([good] if good else []) + jsless \
+            + [None] + alt_clients()
         for mode in candidates:
             if mode not in modes:
                 modes.append(mode)
@@ -877,6 +880,9 @@ def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False
                 _fast_failed()                    # ما نحكم على المقطع من السريعة (مثلاً «للأطفال») ← نكمل للعادي
                 log.info("⚡ الطريقة السريعة ما اشتغلت: %s", short_error(exc, 200))
                 started = time.monotonic()        # وقت العادي يبدأ من هنا (ما ننحسب عليه وقت السريعة)
+                continue
+            if mode == JSLESS_CLIENT and mode != good:
+                log.info("ios_producer ما اشتغل: %s", short_error(exc, 200))   # نفس الشي: العادي يقرر
                 continue
             if first_error is None:
                 first_error = exc
@@ -932,7 +938,6 @@ SEARCH_PREFIX = "ytsearch1:"      # «شغل اسم»: بحث + رابط الص�
 LIVE_FORMAT = "bestaudio[ext=m4a]/bestaudio/best"
 STREAM_TTL = 3 * 3600             # روابط يوتيوب المباشرة تنتهي بعد ساعات ← نجددها لو قدمت
 STREAM_BUDGET = 10.0              # محاولات يوتيوب للرابط المباشر: بعد 10 ثواني ← ساوندكلاود
-STREAM_TIMEOUT = 25.0             # الرابط المباشر ما جا ← نرجع للتحميل العادي
 
 
 def _extract_once(url: str, fmt: str = LIVE_FORMAT, max_seconds: int = 0, **extra) -> dict:
@@ -1035,7 +1040,9 @@ async def make_ready(track: "Track") -> None:
     """جاهزة للتشغيل: رابط مباشر (أسرع بكثير) ولو ما اشتغل ← تحميل الملف مثل قبل."""
     if streamable(track):
         try:
-            await asyncio.wait_for(resolve_stream(track), STREAM_TIMEOUT)
+            # R84: بدون حد زمني خاص هنا. قبل: بعد 25 ثانية يبدأ تحميل ثاني والأول بعده شغال بخيطه ← عمليتين deno
+            # تتزاحم على معالج السيرفر الضعيف وتبطّئ الاثنين. الحين ننتظر نفس الطلب (الحد العام PREPARE_TIMEOUT برا)
+            await resolve_stream(track)
             return
         except MusicError:
             raise
