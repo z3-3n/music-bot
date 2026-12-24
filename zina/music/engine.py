@@ -406,7 +406,6 @@ JSLESS_CLIENT = ["ios_producer"]   # R85: بديل ثاني بدون deno (ين�
 FAST_FAILS_LIMIT = 2              # فشلت مرتين ورا بعض ← نوقفها فترة ونبدأ بالعادي
 FAST_COOLDOWN = 20 * 60
 SC_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"  # بدون مقاطع الـ30 ثانية
-YT_BLOCK_COOLDOWN = 15 * 60       # يوتيوب حظر كل العملاء ← ربع ساعة نروح لساوندكلاود على طول (أسرع)
 YT_STATE = {"blocked_until": float("-inf"), "last_ok": 0.0, "last_error": "", "last_error_at": 0.0,
             "last_source": "", "good_clients": None, "good_until": float("-inf"),
             "fast_fails": 0, "fast_off_until": float("-inf")}
@@ -414,7 +413,7 @@ YT_STATE = {"blocked_until": float("-inf"), "last_ok": 0.0, "last_error": "", "l
 # ذاكرة دائمة لمصدر الأغنية وحالة حظر YouTube؛ نخزن رابط الصفحة فقط لا رابط البث المؤقت.
 SOURCE_MEMORY_FILE = BASE_DIR / "music_sources.json"
 SOURCE_CACHE_TTL = 30 * 24 * 3600
-YT_BLOCK_COOLDOWN = 6 * 3600
+YT_BLOCK_COOLDOWN = 6 * 3600       # حظر عام واضح: نوقف محاولات يوتيوب ست ساعات ثم نعيد الفحص
 _SOURCE_MEMORY_LOCK = threading.RLock()
 _SOURCE_MEMORY = {"sources": {}, "youtube_blocked_until": 0.0}
 
@@ -497,7 +496,11 @@ def _is_global_youtube_block(exc):
     # HTTP 403 وحده لا يعني حظراً عاماً: قد يكون رفضاً خاصاً بمقطع أو عميل.
     # نوقف المحاولات فقط عند إشارات التحقق من البوت أو تحديد المعدل الواضحة.
     return any(marker in message for marker in (
-        "sign in to confirm", "not a bot", "http error 429", "too many requests"
+        "sign in to confirm you're not a bot",
+        "confirm you're not a bot",
+        "not a bot",
+        "http error 429",
+        "too many requests",
     ))
 
 
