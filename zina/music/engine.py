@@ -989,13 +989,26 @@ def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False
         except Exception as exc:
             if mode == FAST_MODE:
                 _fast_failed()
+                if _is_global_youtube_block(exc):
+                    first_error = exc
+                    _remember_failure(exc)
+                    _mark_youtube_blocked()
+                    break
                 started = time.monotonic()
                 continue
             if mode == JSLESS_CLIENT and mode != good:
+                if _is_global_youtube_block(exc):
+                    first_error = exc
+                    _remember_failure(exc)
+                    _mark_youtube_blocked()
+                    break
                 continue
             if first_error is None:
                 first_error = exc
                 _remember_failure(exc)
+                if _is_global_youtube_block(exc):
+                    _mark_youtube_blocked()
+                    break
                 if not youtube or _is_gone(exc):
                     if youtube and not video and query:
                         found = soundcloud(query)
