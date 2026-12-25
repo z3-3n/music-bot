@@ -213,15 +213,20 @@ class CommandTests(Base):
         async def can_start(_bot, _chat, uid):
             return uid == ADMIN
 
-        gate = asyncio.Event()
+        gate, entered = asyncio.Event(), asyncio.Event()
 
         async def slow_start(chat_id, started_by=0):
+            entered.set()
             await gate.wait()
 
         with patch.object(core, "can_start", new=can_start), patch.object(song, "start", slow_start):
             self.assertEqual(await ev_router._start(None, CHAT, A, song.KIND), ev_router.DENIED)
             self.assertEqual(await asyncio.wait_for(ev_router._start(None, CHAT, ADMIN, song.KIND), 1), "")
+            # R87: ننتظر المهمة بالخلفية تدخل البديل قبل ما ينفك الـpatch — قبل كانت تبدأ بعده فتشغّل التحميل
+            # الحقيقي من يوتيوب (بـGitHub يرد «not a bot» ← يتسجل حظر ويخرّب اختبارات الموسيقى اللي بعده)
+            await asyncio.wait_for(entered.wait(), 2)
             gate.set()
+            await asyncio.sleep(0)
 
     async def test_song_answer_filter(self):
         with patch.object(song, "fetch_clip", AsyncMock(return_value=b"x")):

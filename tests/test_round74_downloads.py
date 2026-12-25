@@ -13,6 +13,7 @@ from dispatcher_harness import OWNER_ID, DispatcherHarness
 from zina.music import commands as C
 from zina.music import doctor
 from zina.music import engine as E
+from music_state import fresh_music_state
 
 
 # R86: ذاكرة المصادر وحالة الحظر الواضح تنحفظ بملف — بالاختبارات بملف مؤقت (ولا تلمس ملف البوت الحقيقي)
@@ -36,14 +37,6 @@ def tearDownModule():
     _SOURCES_PATCH.clear()
 
 
-def _fresh_music_state():
-    """R87: كل اختبار يبدأ بدون حظر يوتيوب/ذاكرة من الاختبار اللي قبله. بدونها: اختبار يسجّل حظر ← اللي بعده
-    يروح لساوندكلاود الحقيقي ويبدأ فحص يوتيوب حقيقي بالخلفية (محلياً النت مقطوع فيمر بالصدفة، وبـGitHub يفشل)."""
-    E.SOURCES["songs"] = {}
-    E.SOURCES["yt_block_until"] = 0.0
-    E._PROBE.update(at=float("-inf"), running=False)
-    E.DIRECT_STATE.update(fails=0, off_until=float("-inf"))
-
 COOKIES = (b"# Netscape HTTP Cookie File\n"
            b".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tabc\n"
            b"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1999999999\tHSID\tdef\n"
@@ -52,7 +45,7 @@ COOKIES = (b"# Netscape HTTP Cookie File\n"
 
 class Reset(unittest.TestCase):
     def setUp(self):
-        _fresh_music_state()
+        fresh_music_state()
         self.saved = dict(E.YT_STATE)
         E.YT_STATE["blocked_until"] = float("-inf")
         self.fast = patch.object(E, "fast_available", return_value=False)   # R84: هنا نختبر البدائل بعد السريعة
@@ -172,7 +165,7 @@ class DownloadFallbackTests(Reset):
 
 class SearchFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        _fresh_music_state()
+        fresh_music_state()
 
     async def test_search_falls_back_to_soundcloud(self):
         E._SEARCH_CACHE.clear()
@@ -219,7 +212,7 @@ class CookiesTests(Reset):
 
 class CommandTests(DispatcherHarness):
     async def asyncSetUp(self):
-        _fresh_music_state()
+        fresh_music_state()
         await super().asyncSetUp()
         owner = patch.object(C, "OWNER_IDS", {OWNER_ID})
         owner.start()

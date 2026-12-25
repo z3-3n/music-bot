@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from zina.music import engine as E
+from music_state import fresh_music_state
 
 DIRECT = "https://rr1---sn-x.googlevideo.com/videoplayback?id=abc"
 HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
@@ -40,6 +41,7 @@ class Reset(unittest.TestCase):
     def setUp(self):
         self.saved = dict(E.YT_STATE)
         E.YT_STATE.update(blocked_until=float("-inf"), good_clients=None, good_until=float("-inf"))
+        fresh_music_state()
         self.cookies = patch.object(E, "has_cookies", return_value=False)   # R85: بدون أثر لملف كوكيز بالجهاز
         self.cookies.start()
 

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from zina.music import doctor
 from zina.music import engine as E
+from music_state import fresh_music_state
 
 DIRECT = "https://rr1---sn-x.googlevideo.com/videoplayback?id=abc"
 
@@ -23,6 +24,7 @@ class Reset(unittest.TestCase):
         self.saved = dict(E.YT_STATE)
         E.YT_STATE.update(blocked_until=float("-inf"), good_clients=None, good_until=float("-inf"),
                           fast_fails=0, fast_off_until=float("-inf"))
+        fresh_music_state()
         self.seen = []
 
     def tearDown(self):

@@ -226,18 +226,19 @@ class BackgroundProbeTests(Base):
             self.assertFalse(E.maybe_probe_youtube())                    # الحظر شغال ← ما نفحص
             self.expired_block()
             self.assertTrue(E.maybe_probe_youtube())
-            for _ in range(100):
-                if started:
-                    break
-                time.sleep(0.01)
+            self.wait_probe_done()          # ننتظر إنه «خلص» مو بس «بدأ» — على سيرفرات GitHub البطيئة يفرق
+            self.assertEqual(len(started), 1)
             self.assertFalse(E.maybe_probe_youtube())                    # ربع ساعة بين كل فحص
             E._PROBE["at"] = time.monotonic() - E.YT_PROBE_EVERY - 1
             self.assertTrue(E.maybe_probe_youtube())
-        for _ in range(50):
-            if len(started) == 2:
-                break
-            time.sleep(0.01)
+            self.wait_probe_done()
         self.assertEqual(len(started), 2)
+
+    def wait_probe_done(self):
+        deadline = time.monotonic() + 10
+        while E._PROBE["running"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(E._PROBE["running"], "الفحص بالخلفية ما خلص خلال 10 ث")
 
     def test_probe_success_returns_to_youtube(self):
         self.expired_block()
