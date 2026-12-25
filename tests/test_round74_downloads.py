@@ -197,7 +197,9 @@ class CookiesTests(Reset):
 
     def test_verdicts(self):
         self.assertIn("شغال", doctor.verdict(True, False, [], True))
-        self.assertIn("كوكيز", doctor.verdict(False, True, ["Sign in to confirm"], True))
+        # R87: بدون طلب كوكيز (قرار المالك) — يقول إن البوت يشغّل من ساوندكلاود ويرجع ليوتيوب بنفسه
+        self.assertNotIn("cookies", doctor.verdict(False, True, ["Sign in to confirm"], True))
+        self.assertIn("يرجع ليوتيوب", doctor.verdict(False, True, ["Sign in to confirm"], True))
         self.assertIn("ساوندكلاود", doctor.verdict(False, True, ["Sign in to confirm"], True))
         self.assertIn("إنترنت", doctor.verdict(False, False, ["x"], False))
 

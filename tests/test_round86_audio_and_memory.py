@@ -98,6 +98,7 @@ class RealSilenceProofTests(unittest.IsolatedAsyncioTestCase):
     def tearDownClass(cls):
         cls.env.stop()
         cls.server.shutdown()
+        cls.server.server_close()
         cls.dir.cleanup()
 
     def media(self, url, **kw):

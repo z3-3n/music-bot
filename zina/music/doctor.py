@@ -177,6 +177,21 @@ def _probe_direct(mode) -> str:
         info = E._extract_once(TEST_VIDEO, **E._clients_args(mode), **E.YT_FAST)
     except Exception as exc:  # noqa: BLE001
         return "❌ رابط التشغيل: ما قدرت أجيبه (" + E.short_error(exc, 80) + ")"
+    return _ffprobe_line(info, "رابط التشغيل بالمكالمة")
+
+
+def _validity(url: str) -> str:
+    expires = E.link_expiry(url)
+    if expires is None:
+        return ""
+    left = int(expires - time.time())
+    return f" • الرابط صالح {left // 60} دقيقة" if left > 0 else " • الرابط منتهي"
+
+
+def _ffprobe_line(info: dict, label: str) -> str:
+    """R87: نفس فحص المكالمة (ffprobe بنفس الهيدرز) لأي رابط — يوتيوب أو ساوندكلاود."""
+    if not shutil.which("ffprobe"):
+        return f"⚠️ {label}: ffprobe مو موجود"
     cmd = ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "json"]
     for key, value in (info.get("http_headers") or {}).items():
         cmd += ["-headers", f"{key}: {value}"]
@@ -185,15 +200,23 @@ def _probe_direct(mode) -> str:
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
     except subprocess.TimeoutExpired:
-        return "❌ رابط التشغيل: يوتيوب ما رد خلال 25 ثانية — البوت يشغّل من الملف تلقائياً"
+        return f"❌ {label}: المصدر ما رد خلال 25 ثانية — البوت يشغّل من الملف تلقائياً"
     try:
         kinds = {item.get("codec_type") for item in json.loads(done.stdout or "{}").get("streams", [])}
     except ValueError:
         kinds = set()
     if "audio" in kinds:
-        return f"✅ رابط التشغيل بالمكالمة: فيه صوت ({time.monotonic() - started:.1f} ث)"
+        return f"✅ {label}: فيه صوت ({time.monotonic() - started:.1f} ث){_validity(info['url'])}"
     why = E.short_error(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "بدون صوت", 80)
-    return f"❌ رابط التشغيل بالمكالمة: ما فيه صوت ({why}) — البوت يحوّل للملف تلقائياً"
+    return f"❌ {label}: ما فيه صوت ({why}) — البوت يحوّل للملف تلقائياً"
+
+
+def _pick_song(items: list[dict]) -> dict:
+    """R87: أغنية بطول عادي (1–10 دقايق) — أول نتيجة أحياناً تسجيل ساعة كاملة ويطلّع التحميل أبطأ من الحقيقة."""
+    for item in items:
+        if 60 <= int(item.get("duration") or 0) <= 600:
+            return item
+    return items[0]
 
 
 def _state_lines() -> list[str]:
@@ -201,9 +224,18 @@ def _state_lines() -> list[str]:
     left = E.hard_block_left()
     if left:
         lines.append(f"🚫 حظر يوتيوب واضح: باقي {left // 3600}س {left % 3600 // 60}د — الأغاني من ساوندكلاود بالوقت هذا")
+    elif E.block_unverified():
+        lines.append("🔁 الحظر خلص وقته — البوت يتأكد من يوتيوب بالخلفية، والأغاني من ساوندكلاود لين يرجع")
     off = E.DIRECT_STATE["off_until"] - time.monotonic()
     if off > 0:
         lines.append(f"🔇 التشغيل من الرابط المباشر متوقف {int(off // 60) + 1} دقيقة (انرفض) — من الملف بالوقت هذا")
+    if E.DIRECT_LOG:
+        lines.append("🧾 آخر رفض للرابط المباشر:")
+        for item in list(E.DIRECT_LOG)[::-1][:3]:
+            ago = max(0, int((time.time() - item["at"]) // 60))
+            extra = " • ".join(filter(None, (item.get("source") or "",
+                                             f"عمر الرابط {item['age']} ث" if item.get("age") is not None else "")))
+            lines.append(f"• قبل {ago} د: {item['why']}" + (f" ({extra})" if extra else ""))
     return lines
 
 
@@ -246,14 +278,24 @@ def diagnose_sync() -> list[str]:
     # 3) ساوندكلاود
     sc_ok = False
     try:
-        items = E.soundcloud_search(TEST_QUERY, 3)
+        items = E.soundcloud_search(TEST_QUERY, 6)
     except Exception as exc:  # noqa: BLE001
         items = []
         lines.append(f"❌ بحث ساوندكلاود: {E.short_error(exc, 140)}")
     if items:
-        ok, detail = _try_download(items[0]["url"], E.SC_FORMAT)
+        song = _pick_song(items)
+        ok, detail = _try_download(song["url"], E.SC_FORMAT)
         sc_ok = ok
-        lines.append(f"{'✅' if ok else '❌'} تحميل ساوندكلاود: {detail}")
+        length = int(song.get("duration") or 0)
+        span = f" (أغنية {length // 60}:{length % 60:02d})" if length else ""
+        lines.append(f"{'✅' if ok else '❌'} تحميل ساوندكلاود{span}: {detail}")
+        try:                                    # R87: رابط ساوندكلاود المباشر (اللي تشغّله المكالمة لما يوتيوب حاظر)
+            started = time.monotonic()
+            info = E._extract_once(song["url"], E.SC_FORMAT)
+            lines.append(f"⏱ رابط ساوندكلاود: {time.monotonic() - started:.1f} ث")
+            lines.append(_ffprobe_line(info, "رابط ساوندكلاود بالمكالمة"))
+        except Exception as exc:  # noqa: BLE001
+            lines.append("❌ رابط ساوندكلاود: " + E.short_error(exc, 100))
     elif not any("ساوندكلاود" in line for line in lines):
         lines.append("⚠️ بحث ساوندكلاود: ما رجّع نتائج")
 
@@ -282,9 +324,11 @@ def verdict(yt_ok: bool, sc_ok: bool, yt_errors: list[str], search_ok: bool) -> 
         return ("🔴 الخلاصة: ولا مصدر اشتغل حتى البحث — غالباً إنترنت السيرفر أو الـDNS فيه مشكلة، "
                 "أو yt-dlp قديم. سو ريستارت للسيرفر (يحدّث المكتبات) وجرب مرة ثانية.")
     if blocked:
-        tail = "الأغاني تجي من ساوندكلاود حالياً. " if sc_ok else ""
-        return ("🟠 الخلاصة: يوتيوب حاظر IP السيرفر. " + tail +
-                "الحل: ارسل لي ملف cookies.txt من حساب قوقل ثانوي بالخاص مع كلمة «كوكيز».")
+        # R87: بدون طلب كوكيز (قرار المالك). الحظر من يوتيوب على IP السيرفر — الكود ما يقدر يشيله
+        if sc_ok:
+            return ("🟠 الخلاصة: يوتيوب حاظر IP السيرفر (الحظر من يوتيوب نفسه، الكود ما يشيله). "
+                    "البوت يشغّل من ساوندكلاود تلقائياً، ويرجع ليوتيوب بنفسه أول ما ينفك الحظر.")
+        return ("🔴 الخلاصة: يوتيوب حاظر IP السيرفر وساوندكلاود ما اشتغل بعد. ارسل لي النتيجة هذي كلها.")
     tail = " الأغاني تجي من ساوندكلاود حالياً." if sc_ok else ""
     return "🟠 الخلاصة: تحميل يوتيوب فشل (شوف السبب فوق)." + tail + " ارسل لي النتيجة هذي كلها."
 

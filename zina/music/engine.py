@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import html
 import json
@@ -24,6 +25,8 @@ import time
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlsplit
 from functools import partial
 from pathlib import Path
 
@@ -614,6 +617,10 @@ def _clear_hard_block() -> None:
 DIRECT_FAILS_LIMIT = 2            # انرفض مرتين ورا بعض ← 20 دقيقة من الملف على طول (بدون انتظار الفحص كل مرة)
 DIRECT_COOLDOWN = 20 * 60
 DIRECT_STATE = {"fails": 0, "off_until": float("-inf"), "last": ""}
+DIRECT_LOG: deque = deque(maxlen=5)   # R87: آخر أسباب رفض الرابط المباشر (تطلع بـ«فحص التحميل» ← نعرف السبب بالضبط)
+DIRECT_REFRESH_AGE = 15.0         # R87: الرابط انرفض وعمره أكثر من كذا ← غالباً انتهى ← رابط جديد ونجرب مرة قبل الملف
+DIRECT_REFRESH_TIMEOUT = 20.0
+LINK_MARGIN = 90                  # R87: الرابط اللي باقي على انتهائه أقل من دقيقة ونص ← نجيب غيره قبل التشغيل
 AUDIO_CHECK_DELAY = 8.0           # بعد بداية الرابط المباشر: هل فيه صوت يطلع فعلاً للمكالمة؟
 
 
@@ -621,9 +628,11 @@ def direct_available() -> bool:
     return time.monotonic() >= DIRECT_STATE["off_until"]
 
 
-def _direct_failed(why: str) -> None:
+def _direct_failed(why: str, source: str = "", age: float | None = None) -> None:
     DIRECT_STATE["fails"] += 1
     DIRECT_STATE["last"] = why
+    DIRECT_LOG.append({"at": time.time(), "why": (why or "")[:90], "source": source or "",
+                       "age": None if age is None else round(age)})
     if DIRECT_STATE["fails"] >= DIRECT_FAILS_LIMIT:
         DIRECT_STATE["fails"] = 0
         DIRECT_STATE["off_until"] = time.monotonic() + DIRECT_COOLDOWN
@@ -632,6 +641,85 @@ def _direct_failed(why: str) -> None:
 
 def _direct_ok() -> None:
     DIRECT_STATE["fails"] = 0
+
+
+def link_expiry(url: str) -> float | None:
+    """R87: متى ينتهي رابط البث (من الرابط نفسه). يوتيوب ~6 ساعات، ساوندكلاود أقصر بكثير — كنا نحسب الكل 3 ساعات
+    ← رابط ساوندكلاود المجهّز مسبقاً (للأغنية الجاية) ينتهي قبل دورها ← المكالمة ترفضه ← يتوقف الرابط المباشر 20 دقيقة."""
+    try:
+        query = parse_qs(urlsplit(url or "").query)
+    except ValueError:
+        return None
+
+    def first(key: str) -> str:
+        values = query.get(key)
+        return values[0] if values else ""
+    for key in ("expire", "Expires", "expires"):                 # googlevideo / CloudFront canned / عام
+        value = first(key)
+        if value.isdigit():
+            return float(value)
+    policy = first("Policy")                                     # CloudFront custom policy (ساوندكلاود)
+    if policy:
+        try:
+            raw = base64.b64decode(policy.replace("-", "+").replace("_", "=").replace("~", "/") + "===")
+            found = re.search(rb'"DateLessThan"\s*:\s*\{\s*"AWS:EpochTime"\s*:\s*(\d+)', raw)
+            if found:
+                return float(found.group(1))
+        except (ValueError, TypeError):
+            pass
+    amz_date, amz_expires = first("X-Amz-Date"), first("X-Amz-Expires")
+    if amz_date and amz_expires.isdigit():
+        try:
+            return datetime.strptime(amz_date, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp() \
+                + int(amz_expires)
+        except ValueError:
+            pass
+    return None
+
+
+# ═══════════════════ R87: بعد الحظر الواضح — نتأكد من يوتيوب بالخلفية، مو بأغنية العضو ═══════════════════
+# قبل: أول أغنية بعد ما تخلص الـ6 ساعات تجرب يوتيوب بكل عملائه (~10 ثواني) وبعدين ساوندكلاود ← «صعد وتأخر الصوت».
+# الحين: لين يوتيوب ينجح فعلاً، الأغاني من ساوندكلاود على طول، وفحص خفيف واحد بالخلفية كل ربع ساعة يرجّعنا له.
+PROBE_VIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"   # «Me at the zoo» — 19 ثانية
+YT_PROBE_EVERY = 15 * 60
+_PROBE = {"at": float("-inf"), "running": False}
+_PROBE_LOCK = threading.Lock()
+
+
+def block_unverified() -> bool:
+    """فيه حظر واضح انسجّل وما نجح يوتيوب بعده (حتى لو خلص وقته)."""
+    with _SOURCES_LOCK:
+        return bool(SOURCES.get("yt_block_until"))
+
+
+def youtube_avoid() -> bool:
+    return youtube_blocked() or block_unverified()
+
+
+def maybe_probe_youtube() -> bool:
+    if youtube_blocked() or not block_unverified():
+        return False
+    with _PROBE_LOCK:
+        if _PROBE["running"] or time.monotonic() - _PROBE["at"] < YT_PROBE_EVERY:
+            return False
+        _PROBE["running"], _PROBE["at"] = True, time.monotonic()
+    threading.Thread(target=_probe_youtube, name="yt-probe", daemon=True).start()
+    return True
+
+
+def _probe_youtube() -> None:
+    try:
+        _extract_once(PROBE_VIDEO, **YT_FAST)
+    except Exception as exc:  # noqa: BLE001
+        if hard_blocked(exc):
+            mark_hard_block(exc)
+        else:
+            log.info("فحص يوتيوب بالخلفية: %s", short_error(exc))
+    else:
+        log.info("✅ يوتيوب رجع يشتغل — الأغاني ترجع له")
+        _youtube_ok(None)
+    finally:
+        _PROBE["running"] = False
 
 
 load_sources()
@@ -843,7 +931,7 @@ async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
     results = await youtube_api_search(query, limit)
     if results is None:
         results = []
-        if not youtube_blocked():     # R86: يوتيوب حاظر ← بحث yt-dlp بيفشل بعد ثواني ← ساوندكلاود على طول
+        if not youtube_avoid():       # R86: يوتيوب حاظر ← بحث yt-dlp بيفشل بعد ثواني ← ساوندكلاود على طول
             try:
                 results = await run_music(ytdl_search, query, limit)
             except Exception as exc:  # noqa: BLE001
@@ -1016,7 +1104,8 @@ def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False
     once(url, **opts) يحمّل أو يجيب الرابط المباشر بس؛ soundcloud(query) نفس الشي من ساوندكلاود.
     """
     youtube = _is_youtube(url)
-    if youtube and not video and query and youtube_blocked():
+    if youtube and not video and query and youtube_avoid():
+        maybe_probe_youtube()                 # R87: يوتيوب يتجرب بالخلفية، مو بوقت العضو
         found = soundcloud(query)
         if found:
             YT_STATE["last_source"] = "SoundCloud"
@@ -1197,7 +1286,12 @@ def streamable(track: "Track") -> bool:
 
 
 def stream_fresh(track: "Track") -> bool:
-    return bool(track.stream_url) and time.monotonic() - track.stream_at < STREAM_TTL
+    if not track.stream_url:
+        return False
+    expires = link_expiry(track.stream_url)          # R87: وقت الانتهاء الحقيقي من الرابط لو موجود
+    if expires is not None:
+        return expires - time.time() > LINK_MARGIN
+    return time.monotonic() - track.stream_at < STREAM_TTL
 
 
 async def resolve_stream(track: "Track") -> None:
@@ -1997,6 +2091,16 @@ def note_timing(track: Track, prepare_secs: float | None = None) -> None:
              "رابط مباشر" if track.stream_url else "ملف")
 
 
+async def _refresh_link(track: Track) -> bool:
+    track.stream_url = ""
+    try:
+        await asyncio.wait_for(resolve_stream(track), DIRECT_REFRESH_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001
+        log.info("🎵 تجديد الرابط المباشر فشل: %s", short_error(exc) or type(exc).__name__)
+        return False
+    return bool(track.stream_url)
+
+
 async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
     began = time.monotonic()
     try:   # R82: التخطي/الأغنية الجاية ما يعلقون للأبد على تحميل
@@ -2007,8 +2111,10 @@ async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
     track.timing = (ready_at - began, 0.0)
     ffmpeg_seek = f"-ss {int(seek)}" if seek > 0 else None
     track.direct_live = False
-    if streamable(track) and stream_fresh(track):
+    attempt = 0
+    while streamable(track) and stream_fresh(track) and attempt < 2:
         # R83: الصوت يشتغل من الرابط المباشر على طول (ffmpeg يقرأ وهو يشغّل) بدل ما ننتظر الأغنية تتحمل كاملة
+        attempt += 1
         st.ignore_end_until = time.monotonic() + 5
         try:
             await CALLS.play(st.chat_id, MediaStream(
@@ -2028,10 +2134,17 @@ async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
         except Exception as exc:  # noqa: BLE001
             if _call_problem(exc):
                 raise
-            log.warning("🎵 الرابط المباشر بدون صوت/انرفض (%s) — نحمّل الملف", short_error(exc) or type(exc).__name__)
-            _direct_failed(type(exc).__name__)
+            why = short_error(exc) or type(exc).__name__
+            age = time.monotonic() - track.stream_at
+            # R87: رابط قديم انرفض ← غالباً انتهى (مو حظر) ← رابط جديد ونجرب مرة. أسرع بكثير من تحميل الملف كامل
+            if attempt == 1 and age > DIRECT_REFRESH_AGE and await _refresh_link(track):
+                log.info("🎵 الرابط المباشر انرفض وعمره %.0f ث (%s) — جبت رابط جديد ونجرب", age, why)
+                continue
+            log.warning("🎵 الرابط المباشر بدون صوت/انرفض (%s) — نحمّل الملف", why)
+            _direct_failed(why, track.source, age)
             track.stream_url = ""
             track.direct_failed = True
+            break
     try:
         path = await asyncio.wait_for(prepare(track), PREPARE_TIMEOUT)
     except asyncio.TimeoutError:
@@ -2131,7 +2244,7 @@ async def _audio_watch(st: ChatState, track: Track) -> None:
         _direct_ok()
         return
     log.warning("🔇 الرابط المباشر ما طلّع صوت بعد %.0f ثواني — نعيدها من الملف", AUDIO_CHECK_DELAY)
-    _direct_failed("silent")
+    _direct_failed(f"ما طلع صوت خلال {AUDIO_CHECK_DELAY:.0f} ث", track.source)
     failed = False
     async with st.lock:
         if st.current is not track or st.paused or not track.direct_live:
