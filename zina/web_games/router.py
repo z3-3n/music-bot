@@ -22,7 +22,7 @@ _CMD = re.compile(r"^\.?(" + "|".join(re.escape(c) for c in sorted(ALL_COMMANDS,
 
 NO_URL = ("⚠️ الألعاب الأونلاين تحتاج رابط صفحة زينا.\n"
           "المطور يحط بملف <code>.env</code>:\n<code>WEB_PUBLIC_URL=http://IP:المنفذ</code>\n"
-          "(نفس العنوان اللي بتبويب Network، مثل <code>http://45.137.70.90:2676</code>) ويسوي ريستارت.")
+          "(نفس العنوان اللي بتبويب Network، مثل <code>http://203.0.113.10:8080</code>) ويسوي ريستارت.")
 NO_WEB = ("⚠️ صفحة زينا مو شغالة، فالألعاب الأونلاين متوقفة.\n"
           "المطور يحط <code>WEB_PORT=المنفذ</code> بملف <code>.env</code> (منفذ تبويب Network) ويسوي ريستارت.")
 
