@@ -11,6 +11,7 @@ from zina import command_menu
 from zina.command_locks import KNOWN_COMMANDS, CommandTextMiddleware
 from zina.music import commands as R
 from zina.music import engine as E
+from music_state import fresh_music_state
 
 
 # R86: ذاكرة المصادر وحالة الحظر الواضح تنحفظ بملف — بالاختبارات بملف مؤقت (ولا تلمس ملف البوت الحقيقي)
@@ -33,6 +34,7 @@ def tearDownModule():
     _SOURCES_PATCH[0].cleanup()
     _SOURCES_PATCH.clear()
 
+
 TOKEN = "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"
 GROUP = Chat(id=-100123, type="supergroup", title="G")
 
@@ -44,6 +46,7 @@ def make_message(text, message_id=1):
 
 class VideoCommandRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        fresh_music_state()
         self.bot = Bot(TOKEN)
         self.dp = Dispatcher()
         self.dp.message.outer_middleware(CommandTextMiddleware())
@@ -102,6 +105,9 @@ class VideoCommandRoutingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class VideoEngineTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        fresh_music_state()
+
     async def _stream(self, track):
         calls = SimpleNamespace(play=AsyncMock())
         built = []

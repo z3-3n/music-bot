@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import html
 import json
@@ -24,6 +25,8 @@ import time
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlsplit
 from functools import partial
 from pathlib import Path
 
@@ -409,7 +412,11 @@ FAST_MODE = "fast"
 JSLESS_CLIENT = ["ios_producer"]   # R85: بديل ثاني بدون deno (ينجرب قبل العادي)
 FAST_FAILS_LIMIT = 2              # فشلت مرتين ورا بعض ← نوقفها فترة ونبدأ بالعادي
 FAST_COOLDOWN = 20 * 60
-SC_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"  # بدون مقاطع الـ30 ثانية
+# بدون مقاطع الـ30 ثانية (preview) ولا الملف «الأصلي» (download: للمسجلين بس، وممكن WAV ضخم).
+# R87: الأول ملف واحد (http، غالباً mp3 128k) قبل HLS (عشرات المقاطع تنزل وحدة ورا وحدة ← أبطأ بالتحميل، وأكثر
+# طلبات بالمكالمة). ما فيه ملف واحد ← نفس الاختيار القديم بالضبط.
+_SC_OK = "[format_id!*=preview][format_id!=download]"
+SC_FORMAT = f"bestaudio{_SC_OK}[protocol^=http]/bestaudio{_SC_OK}/best{_SC_OK}"
 YT_BLOCK_COOLDOWN = 15 * 60       # يوتيوب حظر كل العملاء ← ربع ساعة نروح لساوندكلاود على طول (أسرع)
 YT_STATE = {"blocked_until": float("-inf"), "last_ok": 0.0, "last_error": "", "last_error_at": 0.0,
             "last_source": "", "good_clients": None, "good_until": float("-inf"),
@@ -485,7 +492,7 @@ YT_HARD_MARKERS = ("confirm you're not a bot", "confirm you’re not a bot", "co
                    "sign in to confirm", "http error 429", "too many requests")
 _SOURCES_LOCK = threading.Lock()   # التحميل يشتغل بخيوط (run_music) ← كل تعديل وحفظ تحت القفل
 _AR_NORMALIZE = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي", "ـ": ""})
-SOURCES: dict = {"songs": {}, "yt_block_until": 0.0}
+SOURCES: dict = {"songs": {}, "yt_block_until": 0.0, "yt_via": "", "yt_via_at": 0.0}
 
 
 def source_key(query: str) -> str:
@@ -532,6 +539,11 @@ def load_sources() -> None:
         SOURCES["songs"] = {k: v for k, v in (songs or {}).items()
                             if isinstance(k, str) and isinstance(v, dict) and _page_url(str(v.get("url") or ""))}
         SOURCES["yt_block_until"] = float((data or {}).get("yt_block_until") or 0) if isinstance(data, dict) else 0.0
+        via = str((data or {}).get("yt_via") or "") if isinstance(data, dict) else ""        # R88
+        at = float((data or {}).get("yt_via_at") or 0) if isinstance(data, dict) else 0.0
+        fresh = via in NET_ADDR and 0 < time.time() - at < YT_V6_KEEP
+        SOURCES["yt_via"], SOURCES["yt_via_at"] = (via, at) if fresh else ("", 0.0)
+        YT_NET["via"] = SOURCES["yt_via"]
         _sources_prune_locked(time.time())
         left = SOURCES["yt_block_until"] - time.time()
         if left > 0:                                          # الحظر الواضح يكمل بعد إعادة التشغيل
@@ -583,6 +595,82 @@ def sources_count() -> int:
         return len(SOURCES["songs"])
 
 
+# ═══════════════════ R88: يوتيوب من عنوان السيرفر الثاني (IPv6/IPv4) لما الأول محظور ═══════════════════
+# حظر «Sign in to confirm you're not a bot» يكون على عنوان IP واحد. كثير سيرفرات لها عنوانين (IPv4 وIPv6)، ويوتيوب
+# يعاملهم كأنهم سيرفرين. yt-dlp يمشي على ترتيب النظام (IPv6 أول لو موجود)، فما ندري أي واحد انحظر ← نجرب IPv6 بالقوة،
+# ولو حتى هو محظور نجرب IPv4 بالقوة. واحد اشتغل ← كل طلبات يوتيوب (الرابط/التحميل) منه، وينحفظ (بعد الريستارت يكمل).
+# انحظر بعدين ← نطفيه ونرجع للطريقة العادية. بدون كوكيز ولا تسجيل.
+YT_V6_EVERY = 60 * 60              # تجربة العنوان الثاني (لو ما اشتغل) بالكثير مرة بالساعة
+YT_V6_KEEP = 7 * 86400             # اشتغل ← نكمل عليه أسبوع، ويتجدد مع كل نجاح
+V6_ADDR = "::"                     # yt-dlp: source_address="::" = --force-ipv6
+V4_ADDR = "0.0.0.0"                # = --force-ipv4
+NET_ADDR = {"IPv6": V6_ADDR, "IPv4": V4_ADDR}
+NO_V6 = "السيرفر ما عنده IPv6 شغال"
+YT_NET = {"via": "", "v6_at": float("-inf"), "v6_result": ""}
+
+
+def ipv6_on() -> bool:
+    """فيه عنوان بديل شغال ليوتيوب (IPv6 أو IPv4 بالقوة)."""
+    return bool(YT_NET["via"])
+
+
+def _yt_net(url: str) -> dict:
+    """خيارات الشبكة لطلبات يوتيوب (ساوندكلاود يمشي عادي — ممكن ما عنده IPv6)."""
+    addr = NET_ADDR.get(YT_NET["via"])
+    return {"source_address": addr} if addr and not _is_soundcloud(url) else {}
+
+
+def set_ipv6(via: str | bool, why: str = "") -> None:
+    via = "IPv6" if via is True else (via or "")
+    YT_NET["via"] = via if via in NET_ADDR else ""
+    with _SOURCES_LOCK:
+        SOURCES["yt_via"] = YT_NET["via"]
+        SOURCES["yt_via_at"] = time.time() if YT_NET["via"] else 0.0
+        _sources_save_locked()
+    if YT_NET["via"]:
+        log.info("🌐 يوتيوب يشتغل عبر %s — كل طلبات يوتيوب تمشي منه", YT_NET["via"])
+    elif why:
+        log.warning("🌐 طفّينا العنوان البديل ليوتيوب: %s", why)
+
+
+def try_ipv6(url: str = "") -> tuple[bool, str]:
+    """طلب يوتيوب عبر IPv6 بالقوة، ولو حتى هو محظور عبر IPv4 بالقوة. واحد نجح ← لكل يوتيوب ونشيل الحظر."""
+    YT_NET["v6_at"] = time.monotonic()
+    notes = []
+    for via in ("IPv6", "IPv4"):
+        started = time.monotonic()
+        try:
+            _extract_once(url or PROBE_VIDEO, source_address=NET_ADDR[via], **YT_FAST)
+        except Exception as exc:  # noqa: BLE001
+            reason = v6_reason(exc)
+            notes.append(f"{via}: {reason.replace('IPv6', via)}")
+            if via == "IPv6" and reason == NO_V6:
+                break                       # ما فيه IPv6 ← الطريقة العادية أصلاً IPv4 (المحظور)، ما نعيده
+            continue
+        YT_NET["v6_result"] = f"شغال عبر {via} ({time.monotonic() - started:.1f} ث)"
+        set_ipv6(via)
+        _youtube_ok(None)
+        return True, YT_NET["v6_result"]
+    YT_NET["v6_result"] = " • ".join(notes)
+    log.info("🌐 تجربة العنوان البديل ليوتيوب: %s", YT_NET["v6_result"])
+    return False, YT_NET["v6_result"]
+
+
+def v6_reason(exc) -> str:
+    text = str(exc)
+    if any(m in text.lower() for m in ("cannot assign requested address", "network is unreachable",
+                                       "address family not supported", "no route to host", "errno 99",
+                                       "errno 101", "errno 97", "no remote ipv6 addresses")):
+        return NO_V6
+    if hard_blocked(exc):
+        return "يوتيوب حاظر IPv6 بعد"
+    return short_error(exc, 80)
+
+
+def _v6_due() -> bool:
+    return not ipv6_on() and time.monotonic() - YT_NET["v6_at"] >= YT_V6_EVERY
+
+
 def hard_blocked(exc) -> bool:
     text = str(exc).casefold()
     return any(marker in text for marker in YT_HARD_MARKERS)
@@ -591,6 +679,9 @@ def hard_blocked(exc) -> bool:
 def mark_hard_block(exc) -> None:
     """يوتيوب قالها صريحة (تحقق «مو روبوت» / 429): 6 ساعات ساوندكلاود على طول بدون محاولات ضايعة.
     هذا ما يشيل الحظر — بس يوقف التكرار اللي يأخّر كل أغنية، ونرجع نجرب يوتيوب بعدها."""
+    if ipv6_on():                          # R88: حتى العنوان البديل انحظر ← نطفيه (التجربة الجاية بعد ساعة)
+        YT_NET["v6_at"] = time.monotonic()
+        set_ipv6(False, short_error(exc, 80))
     YT_STATE["blocked_until"] = time.monotonic() + YT_HARD_BLOCK
     with _SOURCES_LOCK:
         SOURCES["yt_block_until"] = time.time() + YT_HARD_BLOCK
@@ -614,16 +705,27 @@ def _clear_hard_block() -> None:
 DIRECT_FAILS_LIMIT = 2            # انرفض مرتين ورا بعض ← 20 دقيقة من الملف على طول (بدون انتظار الفحص كل مرة)
 DIRECT_COOLDOWN = 20 * 60
 DIRECT_STATE = {"fails": 0, "off_until": float("-inf"), "last": ""}
+DIRECT_LOG: deque = deque(maxlen=5)   # R87: آخر أسباب رفض الرابط المباشر (تطلع بـ«فحص التحميل» ← نعرف السبب بالضبط)
+DIRECT_REFRESH_AGE = 15.0         # R87: الرابط انرفض وعمره أكثر من كذا ← غالباً انتهى ← رابط جديد ونجرب مرة قبل الملف
+DIRECT_REFRESH_TIMEOUT = 20.0
+LINK_MARGIN = 90                  # R87: الرابط اللي باقي على انتهائه أقل من دقيقة ونص ← نجيب غيره قبل التشغيل
 AUDIO_CHECK_DELAY = 8.0           # بعد بداية الرابط المباشر: هل فيه صوت يطلع فعلاً للمكالمة؟
+# R87: «play» يرجع قبل ما يكتمل اتصال المكالمة (pytgcalls ما ينتظر Connected بالمكالمات الجماعية)، وntgcalls ما يفتح
+# ffmpeg إلا بعد الاتصال ← أول تشغيل (دخول جديد) ممكن العداد يبقى صفر بعد 8 ث والصوت جاي بالطريق. قبل: نحسبه ساكت
+# ونعيدها من الملف ← الصوت ينقطع («اشتغل متأخر وبعدين وقف»). الحين: صفر ← نعيد السؤال كل ثانيتين لين 25 ث.
+AUDIO_CHECK_STEP = 2.0
+AUDIO_CHECK_MAX = 25.0
 
 
 def direct_available() -> bool:
     return time.monotonic() >= DIRECT_STATE["off_until"]
 
 
-def _direct_failed(why: str) -> None:
+def _direct_failed(why: str, source: str = "", age: float | None = None) -> None:
     DIRECT_STATE["fails"] += 1
     DIRECT_STATE["last"] = why
+    DIRECT_LOG.append({"at": time.time(), "why": (why or "")[:90], "source": source or "",
+                       "age": None if age is None else round(age)})
     if DIRECT_STATE["fails"] >= DIRECT_FAILS_LIMIT:
         DIRECT_STATE["fails"] = 0
         DIRECT_STATE["off_until"] = time.monotonic() + DIRECT_COOLDOWN
@@ -632,6 +734,96 @@ def _direct_failed(why: str) -> None:
 
 def _direct_ok() -> None:
     DIRECT_STATE["fails"] = 0
+
+
+def link_expiry(url: str) -> float | None:
+    """R87: متى ينتهي رابط البث (من الرابط نفسه). يوتيوب ~6 ساعات، ساوندكلاود أقصر بكثير — كنا نحسب الكل 3 ساعات
+    ← رابط ساوندكلاود المجهّز مسبقاً (للأغنية الجاية) ينتهي قبل دورها ← المكالمة ترفضه ← يتوقف الرابط المباشر 20 دقيقة."""
+    try:
+        query = parse_qs(urlsplit(url or "").query)
+    except ValueError:
+        return None
+
+    def first(key: str) -> str:
+        values = query.get(key)
+        return values[0] if values else ""
+    for key in ("expire", "Expires", "expires"):                 # googlevideo / CloudFront canned / عام
+        value = first(key)
+        if value.isdigit():
+            return float(value)
+    policy = first("Policy")                                     # CloudFront custom policy (ساوندكلاود)
+    if policy:
+        try:
+            raw = base64.b64decode(policy.replace("-", "+").replace("_", "=").replace("~", "/") + "===")
+            found = re.search(rb'"DateLessThan"\s*:\s*\{\s*"AWS:EpochTime"\s*:\s*(\d+)', raw)
+            if found:
+                return float(found.group(1))
+        except (ValueError, TypeError):
+            pass
+    amz_date, amz_expires = first("X-Amz-Date"), first("X-Amz-Expires")
+    if amz_date and amz_expires.isdigit():
+        try:
+            return datetime.strptime(amz_date, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp() \
+                + int(amz_expires)
+        except ValueError:
+            pass
+    return None
+
+
+# ═══════════════════ R87: بعد الحظر الواضح — نتأكد من يوتيوب بالخلفية، مو بأغنية العضو ═══════════════════
+# قبل: أول أغنية بعد ما تخلص الـ6 ساعات تجرب يوتيوب بكل عملائه (~10 ثواني) وبعدين ساوندكلاود ← «صعد وتأخر الصوت».
+# الحين: لين يوتيوب ينجح فعلاً، الأغاني من ساوندكلاود على طول، وفحص خفيف واحد بالخلفية كل ربع ساعة يرجّعنا له.
+PROBE_VIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"   # «Me at the zoo» — 19 ثانية
+YT_PROBE_EVERY = 15 * 60
+_PROBE = {"at": float("-inf"), "running": False}
+_PROBE_LOCK = threading.Lock()
+
+
+def block_unverified() -> bool:
+    """فيه حظر واضح انسجّل وما نجح يوتيوب بعده (حتى لو خلص وقته)."""
+    with _SOURCES_LOCK:
+        return bool(SOURCES.get("yt_block_until"))
+
+
+def youtube_avoid() -> bool:
+    return youtube_blocked() or block_unverified()
+
+
+def maybe_probe_youtube() -> bool:
+    if not block_unverified():
+        return False
+    v6_only = youtube_blocked()            # R88: الحظر شغال ← العادي أكيد محظور، نجرب العنوان الثاني بس (مرة بالساعة)
+    if v6_only and not _v6_due():
+        return False
+    with _PROBE_LOCK:
+        if _PROBE["running"] or (not v6_only and time.monotonic() - _PROBE["at"] < YT_PROBE_EVERY):
+            return False
+        _PROBE["running"] = True
+        if v6_only:
+            YT_NET["v6_at"] = time.monotonic()     # الساعة تنحسب من هنا (حتى لو التجربة علقت)
+        else:                                      # (تجربة العنوان الثاني ما تأخر فحص ما بعد الحظر)
+            _PROBE["at"] = time.monotonic()
+    threading.Thread(target=_probe_youtube, args=(v6_only,), name="yt-probe", daemon=True).start()
+    return True
+
+
+def _probe_youtube(v6_only: bool = False) -> None:
+    try:
+        if v6_only:
+            try_ipv6()
+            return
+        try:
+            _extract_once(PROBE_VIDEO, **YT_FAST)
+        except Exception as exc:  # noqa: BLE001
+            if not hard_blocked(exc):
+                log.info("فحص يوتيوب بالخلفية: %s", short_error(exc))
+            elif not _v6_due() or not try_ipv6()[0]:     # R88: محظور ← العنوان الثاني قبل ما نحسبه حظر
+                mark_hard_block(exc)
+        else:
+            log.info("✅ يوتيوب رجع يشتغل — الأغاني ترجع له")
+            _youtube_ok(None)
+    finally:
+        _PROBE["running"] = False
 
 
 load_sources()
@@ -843,7 +1035,7 @@ async def search_youtube(query: str, limit: int = SEARCH_RESULTS) -> list[dict]:
     results = await youtube_api_search(query, limit)
     if results is None:
         results = []
-        if not youtube_blocked():     # R86: يوتيوب حاظر ← بحث yt-dlp بيفشل بعد ثواني ← ساوندكلاود على طول
+        if not youtube_avoid():       # R86: يوتيوب حاظر ← بحث yt-dlp بيفشل بعد ثواني ← ساوندكلاود على طول
             try:
                 results = await run_music(ytdl_search, query, limit)
             except Exception as exc:  # noqa: BLE001
@@ -888,7 +1080,7 @@ def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", tag
         format=fmt,
         outtmpl=str(DOWNLOADS_DIR / f"%(extractor_key)s_%(id)s{tag}.%(ext)s"),  # tag: ملف الفيديو غير ملف الصوت
         default_search="ytsearch",
-        **extra,
+        **{**_yt_net(url), **extra},         # R88: IPv6 ليوتيوب لو شغال
     )
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -915,6 +1107,17 @@ def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", tag
         if not filename or not os.path.exists(filename):
             raise MusicError("فشل التحميل.")
         return info, filename
+
+
+def format_note(info: dict) -> str:
+    """R87: وش الصيغة اللي انختارت (تطلع بـ«فحص التحميل» ← نقيس أثرها بدل ما نخمّن)."""
+    if not info:
+        return ""
+    proto = str(info.get("protocol") or "")
+    kind = "مقاطع HLS" if "m3u8" in proto else "ملف واحد" if proto.startswith("http") else proto
+    abr = info.get("abr")
+    parts = [info.get("format_id") or "", info.get("ext") or "", f"{int(abr)}k" if abr else "", kind]
+    return " ".join(p for p in parts if p)
 
 
 def soundcloud_download(query: str) -> tuple[dict, str] | None:
@@ -999,6 +1202,9 @@ def _youtube_ok(clients) -> None:
     label = _mode_label(clients)
     YT_STATE["blocked_until"] = float("-inf")
     _clear_hard_block()
+    if ipv6_on():
+        with _SOURCES_LOCK:                # R88: العنوان البديل لسا شغال ← نجدد الأسبوع
+            SOURCES["yt_via_at"] = time.time()
     YT_STATE["last_ok"] = time.time()
     YT_STATE["last_source"] = "YouTube" + (f" ({label})" if label else "")
     if clients == FAST_MODE:
@@ -1016,7 +1222,8 @@ def _source_chain(url: str, query: str, once, soundcloud, *, video: bool = False
     once(url, **opts) يحمّل أو يجيب الرابط المباشر بس؛ soundcloud(query) نفس الشي من ساوندكلاود.
     """
     youtube = _is_youtube(url)
-    if youtube and not video and query and youtube_blocked():
+    if youtube and not video and query and youtube_avoid():
+        maybe_probe_youtube()                 # R87: يوتيوب يتجرب بالخلفية، مو بوقت العضو
         found = soundcloud(query)
         if found:
             YT_STATE["last_source"] = "SoundCloud"
@@ -1128,7 +1335,8 @@ def _extract_once(url: str, fmt: str = LIVE_FORMAT, max_seconds: int = 0, **extr
     """رابط الصوت المباشر بس (بدون تحميل)."""
     if _is_soundcloud(url):
         fmt = SC_FORMAT
-    with YoutubeDL(_ydl_opts(format=fmt, default_search="ytsearch", skip_download=True, **extra)) as ydl:
+    opts = _ydl_opts(format=fmt, default_search="ytsearch", skip_download=True, **{**_yt_net(url), **extra})
+    with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
     if not info:
         raise MusicError("ما لقيت المقطع.")
@@ -1197,7 +1405,12 @@ def streamable(track: "Track") -> bool:
 
 
 def stream_fresh(track: "Track") -> bool:
-    return bool(track.stream_url) and time.monotonic() - track.stream_at < STREAM_TTL
+    if not track.stream_url:
+        return False
+    expires = link_expiry(track.stream_url)          # R87: وقت الانتهاء الحقيقي من الرابط لو موجود
+    if expires is not None:
+        return expires - time.time() > LINK_MARGIN
+    return time.monotonic() - track.stream_at < STREAM_TTL
 
 
 async def resolve_stream(track: "Track") -> None:
@@ -1997,6 +2210,16 @@ def note_timing(track: Track, prepare_secs: float | None = None) -> None:
              "رابط مباشر" if track.stream_url else "ملف")
 
 
+async def _refresh_link(track: Track) -> bool:
+    track.stream_url = ""
+    try:
+        await asyncio.wait_for(resolve_stream(track), DIRECT_REFRESH_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001
+        log.info("🎵 تجديد الرابط المباشر فشل: %s", short_error(exc) or type(exc).__name__)
+        return False
+    return bool(track.stream_url)
+
+
 async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
     began = time.monotonic()
     try:   # R82: التخطي/الأغنية الجاية ما يعلقون للأبد على تحميل
@@ -2007,8 +2230,10 @@ async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
     track.timing = (ready_at - began, 0.0)
     ffmpeg_seek = f"-ss {int(seek)}" if seek > 0 else None
     track.direct_live = False
-    if streamable(track) and stream_fresh(track):
+    attempt = 0
+    while streamable(track) and stream_fresh(track) and attempt < 2:
         # R83: الصوت يشتغل من الرابط المباشر على طول (ffmpeg يقرأ وهو يشغّل) بدل ما ننتظر الأغنية تتحمل كاملة
+        attempt += 1
         st.ignore_end_until = time.monotonic() + 5
         try:
             await CALLS.play(st.chat_id, MediaStream(
@@ -2028,10 +2253,17 @@ async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
         except Exception as exc:  # noqa: BLE001
             if _call_problem(exc):
                 raise
-            log.warning("🎵 الرابط المباشر بدون صوت/انرفض (%s) — نحمّل الملف", short_error(exc) or type(exc).__name__)
-            _direct_failed(type(exc).__name__)
+            why = short_error(exc) or type(exc).__name__
+            age = time.monotonic() - track.stream_at
+            # R87: رابط قديم انرفض ← غالباً انتهى (مو حظر) ← رابط جديد ونجرب مرة. أسرع بكثير من تحميل الملف كامل
+            if attempt == 1 and age > DIRECT_REFRESH_AGE and await _refresh_link(track):
+                log.info("🎵 الرابط المباشر انرفض وعمره %.0f ث (%s) — جبت رابط جديد ونجرب", age, why)
+                continue
+            log.warning("🎵 الرابط المباشر بدون صوت/انرفض (%s) — نحمّل الملف", why)
+            _direct_failed(why, track.source, age)
             track.stream_url = ""
             track.direct_failed = True
+            break
     try:
         path = await asyncio.wait_for(prepare(track), PREPARE_TIMEOUT)
     except asyncio.TimeoutError:
@@ -2115,23 +2347,31 @@ async def _audio_watch(st: ChatState, track: Track) -> None:
     """R86: بعد ثواني من بداية الرابط المباشر نسأل المكالمة كم ثانية صوت طلعت فعلاً (CALLS.time).
     صفر والأغنية نفسها شغالة ومو موقفة ← الرابط ساكت (يوتيوب قطعه/ffmpeg علق) ← نعيدها من الملف مرة وحدة.
     أي شي ما نقدر نتأكد منه (المكالمة انتهت، خطأ بالقراءة) ← ما نسوي شي."""
+    waited = AUDIO_CHECK_DELAY
     try:
         await asyncio.sleep(AUDIO_CHECK_DELAY)
-        if st.current is not track or st.paused or not track.direct_live or not CALLS:
-            return
-        played = await CALLS.time(st.chat_id)
+        while True:
+            if st.current is not track or st.paused or not track.direct_live or not CALLS:
+                return
+            played = await CALLS.time(st.chat_id)
+            if not isinstance(played, (int, float)) or isinstance(played, bool):
+                return
+            if played >= 1:
+                if waited > AUDIO_CHECK_DELAY:
+                    log.info("🔊 الصوت بدأ متأخر (بعد ~%.0f ث) — الرابط سليم", waited)
+                _direct_ok()
+                return
+            if waited >= AUDIO_CHECK_MAX:
+                break
+            await asyncio.sleep(AUDIO_CHECK_STEP)       # R87: صفر ≠ ساكت (الاتصال/ffmpeg لسا يبدأ)
+            waited += AUDIO_CHECK_STEP
     except asyncio.CancelledError:
         return
     except Exception as exc:  # noqa: BLE001
         log.debug("audio watch: %s", exc)
         return
-    if not isinstance(played, (int, float)) or isinstance(played, bool):
-        return
-    if played >= 1:
-        _direct_ok()
-        return
-    log.warning("🔇 الرابط المباشر ما طلّع صوت بعد %.0f ثواني — نعيدها من الملف", AUDIO_CHECK_DELAY)
-    _direct_failed("silent")
+    log.warning("🔇 الرابط المباشر ما طلّع صوت بعد %.0f ثانية — نعيدها من الملف", waited)
+    _direct_failed(f"ما طلع صوت خلال {waited:.0f} ث", track.source)
     failed = False
     async with st.lock:
         if st.current is not track or st.paused or not track.direct_live:
@@ -2151,6 +2391,7 @@ async def _audio_watch(st: ChatState, track: Track) -> None:
 
 
 async def leave(chat_id: int, force: bool = False) -> None:
+    cancel_call_grace(chat_id)          # R87: «ايقاف»/خطأ ← يطلع الحين، وما يبقى مؤقت قديم
     if not CALLS:
         return
     if not force and KEEP_IN_CALL(chat_id):
@@ -2247,6 +2488,56 @@ async def auto_leave_now(chat_id: int) -> bool:
     return True
 
 
+# ═══════════════ R87: بعد آخر أغنية المساعد يبقى بالمكالمة شوي (بدون صوت) ═══════════════
+# قبل: آخر أغنية تخلص ← يطلع على طول ← العضو يطلب الجاية ← دخول من جديد (إنشاء الاتصال + Telegram + WebRTC، 2–4 ث)
+# وأول صوت بعد دخول جديد هو اللي يتأخر. الحين: يوقف الصوت ويبقى CALL_GRACE ثانية؛ أغنية خلالها ← بدون دخول جديد
+# (pytgcalls يبدّل المصدر بس). ما انطلب شي ← يطلع مثل قبل. «ايقاف» وأي خطأ ← يطلع على طول مثل قبل.
+CALL_GRACE = 60.0
+_CALL_GRACE_TASKS: dict[int, asyncio.Task] = {}
+
+
+def cancel_call_grace(chat_id: int) -> None:
+    task = _CALL_GRACE_TASKS.pop(chat_id, None)
+    if task and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
+async def leave_soon(chat_id: int) -> None:
+    if not CALLS:
+        return
+    if KEEP_IN_CALL(chat_id):              # مراقبة السب: أصلاً يبقى
+        await leave(chat_id)
+        return
+    try:
+        await CALLS.play(chat_id, None)    # نوقف الصوت بس (نفس اللي تسويه مراقبة السب)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("stop audio (grace): %s", exc)
+        await leave(chat_id)
+        return
+    cancel_call_grace(chat_id)
+    _CALL_GRACE_TASKS[chat_id] = asyncio.ensure_future(_leave_after_grace(chat_id))
+
+
+async def _leave_after_grace(chat_id: int) -> None:
+    try:
+        await asyncio.sleep(CALL_GRACE)
+        st = STATES.get(chat_id)
+        if st is None:
+            await leave(chat_id)
+            return
+        async with st.lock:                # ما نطلع وسط تشغيل أغنية جديدة
+            if st.current or st.queue:
+                return
+            await leave(chat_id)
+    except asyncio.CancelledError:
+        pass
+    except Exception:  # noqa: BLE001
+        log.exception("leave after grace")
+    finally:
+        if _CALL_GRACE_TASKS.get(chat_id) is asyncio.current_task():
+            _CALL_GRACE_TASKS.pop(chat_id, None)
+
+
 async def reset_state(st: ChatState, text: str, do_leave: bool = True) -> None:
     old_tracks = ([st.current] if st.current else []) + st.queue + st.history
     st.current = None
@@ -2280,7 +2571,8 @@ async def play_next(chat_id: int, skip: bool = False, from_event: bool = False) 
                 if prev and st.loop_mode == 2:
                     st.queue.append(prev)
                 if not st.queue:
-                    await reset_state(st, "✅ انتهت قائمة التشغيل، المساعد طلع من المكالمة.")
+                    await reset_state(st, "✅ انتهت قائمة التشغيل.", do_leave=False)
+                    await leave_soon(chat_id)      # R87: يبقى دقيقة؛ الأغنية الجاية بدون دخول جديد
                     return
                 nxt = st.queue.pop(0)
                 remember(st, prev)  # عشان زر ⏮ السابق يرجّعها
@@ -2301,6 +2593,7 @@ async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
     """يشغّل فوراً لو ما فيه تشغيل، أو يضيف لقائمة الانتظار."""
     st = get_state(chat_id)
     cancel_auto_leave(chat_id)  # طلب جديد: لا يطلع المساعد أثناء التحميل
+    cancel_call_grace(chat_id)  # R87: ولا يطلع من المكالمة (نكمل فيها بدون دخول جديد)
     began = time.monotonic()
     ready = asyncio.ensure_future(asyncio.wait_for(make_ready(track), PREPARE_TIMEOUT))   # R83: بنفس وقت المساعد
     try:

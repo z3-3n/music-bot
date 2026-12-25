@@ -44,7 +44,8 @@ class Isolated(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.file = Path(self.tmp.name) / "music_sources.json"
         self.patches = [patch.object(E, "SOURCES_FILE", self.file),
-                        patch.dict(E.SOURCES, {"songs": {}, "yt_block_until": 0.0}),
+                        patch.dict(E.SOURCES, {"songs": {}, "yt_block_until": 0.0, "yt_via": "", "yt_via_at": 0.0}),
+                        patch.dict(E.YT_NET, {"via": "", "v6_at": float("-inf"), "v6_result": ""}),   # R88
                         patch.dict(E.YT_STATE, {"blocked_until": float("-inf"), "good_clients": None,
                                                 "good_until": float("-inf"), "fast_fails": 0,
                                                 "fast_off_until": float("-inf")}),
@@ -98,6 +99,7 @@ class RealSilenceProofTests(unittest.IsolatedAsyncioTestCase):
     def tearDownClass(cls):
         cls.env.stop()
         cls.server.shutdown()
+        cls.server.server_close()
         cls.dir.cleanup()
 
     def media(self, url, **kw):
@@ -210,7 +212,8 @@ class AudioWatchTests(Isolated, unittest.IsolatedAsyncioTestCase):
         self.calls = SimpleNamespace(play=AsyncMock(), time=AsyncMock(return_value=0))
         self.prepare = AsyncMock(return_value="/tmp/song.m4a")
         self.p2 = [patch.object(E, "CALLS", self.calls), patch.object(E, "prepare", new=self.prepare),
-                   patch.object(E, "AUDIO_CHECK_DELAY", 0.01), patch.object(E, "notify", new=AsyncMock()),
+                   patch.object(E, "AUDIO_CHECK_DELAY", 0.01), patch.object(E, "AUDIO_CHECK_STEP", 0.01),
+                   patch.object(E, "AUDIO_CHECK_MAX", 0.05), patch.object(E, "notify", new=AsyncMock()),
                    patch.object(E, "play_next", new=AsyncMock())]
         for p in self.p2:
             p.start()
