@@ -116,8 +116,8 @@ class WordTests(unittest.TestCase):
         self.assertEqual(len(set(draw.words())), len(draw.words()))
 
     def test_public_base(self):
-        with patch.dict(os.environ, {"WEB_PUBLIC_URL": "45.137.70.90:2676/", "SERVER_IP": ""}):
-            self.assertEqual(rooms.public_base(), "http://45.137.70.90:2676")
+        with patch.dict(os.environ, {"WEB_PUBLIC_URL": "203.0.113.10:8080/", "SERVER_IP": ""}):
+            self.assertEqual(rooms.public_base(), "http://203.0.113.10:8080")
         with patch.dict(os.environ, {"WEB_PUBLIC_URL": "", "SERVER_IP": "45.1.2.3"}), \
                 patch.dict(web_server.STATE, {"port": 2676}):
             self.assertEqual(rooms.public_base(), "http://45.1.2.3:2676")
@@ -274,7 +274,7 @@ class TelegramTests(Base):
             self.assertIn("WEB_PUBLIC_URL", msg.reply.await_args.args[0])
         with patch.object(wg_router, "_games_on", AsyncMock(return_value=True)), \
                 patch.object(rooms, "web_running", return_value=True), \
-                patch.dict(os.environ, {"WEB_PUBLIC_URL": "http://45.137.70.90:2676"}):
+                patch.dict(os.environ, {"WEB_PUBLIC_URL": "http://203.0.113.10:8080"}):
             msg = message("ارسم وخمن", chat_type="private", chat_id=OWNER, bot=self.bot)
             await wg_router.web_games_command(msg)
             self.assertIn("من القروب", msg.reply.await_args.args[0])
@@ -292,7 +292,7 @@ class TelegramTests(Base):
             await wg_router.handle_join_start(private, f"wg_{room.rid}")
             markup = private.answer.await_args.kwargs["reply_markup"]
             url = markup.inline_keyboard[0][0].url
-            self.assertEqual(url, f"http://45.137.70.90:2676/p/{room.members[A].token}")
+            self.assertEqual(url, f"http://203.0.113.10:8080/p/{room.members[A].token}")
             self.assertIn("عضو 11", self.bot.edits[-1].text)                    # البطاقة تحدثت
             gone = message("/start wg_x", uid=A, chat_type="private", chat_id=A, bot=self.bot)
             await wg_router.handle_join_start(gone, "wg_x")
@@ -336,7 +336,7 @@ class DispatcherTests(DispatcherHarness):
     async def test_commands_reach_web_games(self):
         ali = User(id=701, is_bot=False, first_name="Ali")
         with patch.object(rooms, "web_running", return_value=True), \
-                patch.dict(os.environ, {"WEB_PUBLIC_URL": "http://45.137.70.90:2676"}):
+                patch.dict(os.environ, {"WEB_PUBLIC_URL": "http://203.0.113.10:8080"}):
             await self.say(ali, "العاب اونلاين")
             self.assertIn("الألعاب الأونلاين", self.sent()[-1].text)
             await self.say(ali, "ارسم وخمن")
