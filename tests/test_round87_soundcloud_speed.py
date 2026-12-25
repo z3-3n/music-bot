@@ -22,7 +22,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from test_round86_audio_and_memory import FFMPEG, FFPROBE, HEADERS, Isolated, _Handler
+from test_round86_audio_and_memory import DIRECT, FFMPEG, FFPROBE, HEADERS, PAGE, Isolated, _Handler
 
 from zina.music import doctor
 from zina.music import engine as E
@@ -303,6 +303,173 @@ class DoctorTests(Base):
         items = [{"url": "a", "duration": 3600}, {"url": "b", "duration": 20}, {"url": "c", "duration": 215}]
         self.assertEqual(doctor._pick_song(items)["url"], "c")
         self.assertEqual(doctor._pick_song([{"url": "a", "duration": 3600}])["url"], "a")
+
+
+# ═══════════════════════════ 5) أول تشغيل: الصوت المتأخر مو «ساكت» ═══════════════════════════
+class LateAudioTests(Base, unittest.IsolatedAsyncioTestCase):
+    """«play» يرجع قبل اتصال المكالمة؛ العداد صفر لين يتصل وffmpeg يبدأ. قبل: صفر بعد 8 ث ← نعيدها من الملف (ينقطع)."""
+
+    async def asyncSetUp(self):
+        self.readings = []
+        self.calls = SimpleNamespace(play=AsyncMock(), time=AsyncMock(side_effect=self.read))
+        self.prepare = AsyncMock(return_value="/tmp/song.m4a")
+        self.p5 = [patch.object(E, "CALLS", self.calls), patch.object(E, "prepare", new=self.prepare),
+                   patch.object(E, "AUDIO_CHECK_DELAY", 0.01), patch.object(E, "AUDIO_CHECK_STEP", 0.01),
+                   patch.object(E, "AUDIO_CHECK_MAX", 0.06), patch.object(E, "notify", new=AsyncMock()),
+                   patch.object(E, "play_next", new=AsyncMock())]
+        for p in self.p5:
+            p.start()
+        self.st = E.get_state(-88)
+        self.t = E.Track(title="x", url=PAGE)
+        self.t.stream_url, self.t.stream_at, self.t.direct_live = DIRECT, time.monotonic(), True
+        self.st.current = self.t
+
+    async def asyncTearDown(self):
+        for p in reversed(self.p5):
+            p.stop()
+        E.STATES.pop(-88, None)
+
+    async def read(self, _chat):
+        return self.readings.pop(0) if self.readings else 0
+
+    async def test_audio_that_starts_late_is_kept(self):
+        self.readings = [0, 0, 0, 2.5]                    # الاتصال اكتمل بعد ثلاث قراءات
+        E.DIRECT_STATE["fails"] = 1
+        await E._audio_watch(self.st, self.t)
+        self.calls.play.assert_not_awaited()             # ما انقطع
+        self.assertFalse(self.t.direct_failed)
+        self.assertEqual(E.DIRECT_STATE["fails"], 0)
+        self.assertEqual(self.calls.time.await_count, 4)
+
+    async def test_really_silent_link_still_goes_to_the_file(self):
+        await E._audio_watch(self.st, self.t)
+        self.assertTrue(self.t.direct_failed)
+        self.assertEqual(self.calls.play.await_args.args[1]._media_path, "/tmp/song.m4a")
+        self.assertIn("ما طلع صوت خلال", E.DIRECT_LOG[-1]["why"])
+        self.assertGreaterEqual(self.calls.time.await_count, 5)   # 0.01 ثم كل 0.01 لين 0.06
+
+    async def test_skip_while_waiting_stops_the_check(self):
+        async def read_then_skip(_chat):
+            self.st.current = E.Track(title="next", url=PAGE)
+            return 0
+        self.calls.time.side_effect = read_then_skip
+        await E._audio_watch(self.st, self.t)
+        self.assertEqual(self.calls.time.await_count, 1)
+        self.calls.play.assert_not_awaited()
+
+    def test_real_timings(self):
+        self.assertEqual((E.AUDIO_CHECK_DELAY, E.AUDIO_CHECK_STEP, E.AUDIO_CHECK_MAX), (0.01, 0.01, 0.06))  # patched
+        self.p5[2].stop(); self.p5[3].stop(); self.p5[4].stop()
+        try:
+            self.assertEqual((E.AUDIO_CHECK_DELAY, E.AUDIO_CHECK_STEP, E.AUDIO_CHECK_MAX), (8.0, 2.0, 25.0))
+        finally:
+            self.p5[2].start(); self.p5[3].start(); self.p5[4].start()
+
+
+# ═══════════════════════════ 6) بعد آخر أغنية: يبقى بالمكالمة دقيقة ═══════════════════════════
+class CallGraceTests(Base, unittest.IsolatedAsyncioTestCase):
+    """الأغنية الجاية خلال الدقيقة ← بدون دخول جديد (أبطأ خطوة + اللي يأخر أول صوت). ما انطلب شي ← يطلع مثل قبل."""
+
+    async def asyncSetUp(self):
+        self.calls = SimpleNamespace(play=AsyncMock(), leave_call=AsyncMock())
+        self.p6 = [patch.object(E, "CALLS", self.calls), patch.object(E, "CALL_GRACE", 0.05)]
+        for p in self.p6:
+            p.start()
+        self.st = E.get_state(-89)
+
+    async def asyncTearDown(self):
+        E.cancel_call_grace(-89)
+        for p in reversed(self.p6):
+            p.stop()
+        E.STATES.pop(-89, None)
+
+    async def test_stays_then_leaves_when_nothing_is_requested(self):
+        await E.leave_soon(-89)
+        self.assertIsNone(self.calls.play.await_args.args[1])           # الصوت وقف
+        self.calls.leave_call.assert_not_awaited()                     # بس باقي بالمكالمة
+        await asyncio.sleep(0.15)
+        self.calls.leave_call.assert_awaited_once()
+
+    async def test_new_song_within_the_grace_keeps_the_call(self):
+        await E.leave_soon(-89)
+        self.st.current = E.Track(title="الجاية", url=PAGE)               # انطلبت أغنية
+        await asyncio.sleep(0.15)
+        self.calls.leave_call.assert_not_awaited()
+
+    async def test_request_cancels_the_pending_leave(self):
+        await E.leave_soon(-89)
+        task = E._CALL_GRACE_TASKS[-89]
+        with patch.object(E, "ensure_assistant", new=AsyncMock(side_effect=E.MusicError("x"))), \
+                patch.object(E, "make_ready", new=AsyncMock()), patch.object(E, "notify", new=AsyncMock()), \
+                patch.object(E, "schedule_auto_leave"):
+            await E.enqueue(-89, E.Track(title="الجاية", url=PAGE), None)
+        await asyncio.sleep(0)
+        self.assertTrue(task.cancelled())
+        self.assertNotIn(-89, E._CALL_GRACE_TASKS)
+
+    async def test_stop_leaves_now(self):
+        await E.leave_soon(-89)
+        await E.reset_state(self.st, "⏹ تم الإيقاف.")                     # «ايقاف»: يطلع على طول مثل قبل
+        self.calls.leave_call.assert_awaited_once()
+        self.assertNotIn(-89, E._CALL_GRACE_TASKS)
+        await asyncio.sleep(0.15)
+        self.calls.leave_call.assert_awaited_once()                    # ما يطلع مرتين
+
+    async def test_cannot_stop_audio_leaves_now(self):
+        self.calls.play.side_effect = RuntimeError("not in call")
+        await E.leave_soon(-89)
+        self.calls.leave_call.assert_awaited_once()
+        self.assertNotIn(-89, E._CALL_GRACE_TASKS)
+
+
+# ═══════════════════════════ 4) صيغة ساوندكلاود: ملف واحد قبل مقاطع HLS ═══════════════════════════
+def sc_fmt(fid, proto, ext, abr, quality, preference=None):
+    """بنفس شكل صيغ مستخرج ساوندكلاود بـyt-dlp (format_id = protocol_preset، quality/preference نفس القيم)."""
+    return {"format_id": fid, "url": f"https://cf-media.sndcdn.com/{fid}?Policy=x", "ext": ext, "acodec": "x",
+            "vcodec": "none", "abr": abr, "protocol": proto, "quality": quality, "preference": preference}
+
+
+TYPICAL = [sc_fmt("hls_aac_160k", "m3u8_native", "m4a", 160, 0), sc_fmt("hls_opus_64", "m3u8_native", "opus", 64, -1),
+           sc_fmt("http_mp3_128", "http", "mp3", 128, -1), sc_fmt("hls_mp3_128", "m3u8_native", "mp3", 128, -1)]
+
+
+class SoundCloudFormatTests(unittest.TestCase):
+    """مختار الصيغ الحقيقي حق yt-dlp (مو mock)."""
+
+    def pick(self, formats, fmt=None):
+        info = {"id": "1", "title": "t", "extractor": "soundcloud", "extractor_key": "Soundcloud",
+                "webpage_url": SC_PAGE, "formats": [dict(f) for f in formats]}
+        with E.YoutubeDL({"format": fmt or E.SC_FORMAT, "quiet": True, "no_warnings": True, "simulate": True}) as ydl:
+            return ydl.process_ie_result(info, download=False)["format_id"]
+
+    def test_single_file_before_hls_segments(self):
+        old = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"
+        self.assertEqual(self.pick(TYPICAL, old), "hls_aac_160k")        # قبل: مقاطع HLS
+        self.assertEqual(self.pick(TYPICAL), "http_mp3_128")              # الحين: ملف واحد
+
+    def test_never_the_original_upload(self):
+        self.assertEqual(self.pick(TYPICAL + [sc_fmt("download", "http", "wav", None, 10)]), "http_mp3_128")
+
+    def test_hls_only_tracks_keep_the_old_choice(self):
+        self.assertEqual(self.pick([f for f in TYPICAL if f["protocol"] != "http"]), "hls_aac_160k")
+
+    def test_previews_still_excluded(self):
+        formats = [sc_fmt("http_mp3_128_preview", "http", "mp3", 128, -1, -10), sc_fmt("hls_aac_160k", "m3u8_native", "m4a", 160, 0)]
+        self.assertEqual(self.pick(formats), "hls_aac_160k")
+        with self.assertRaises(Exception):                                 # مقطع 30 ثانية بس ← نرفض (الأغنية الجاية)
+            self.pick(formats[:1])
+
+    def test_doctor_shows_the_chosen_format(self):
+        self.assertEqual(E.format_note({"format_id": "http_mp3_128", "ext": "mp3", "abr": 128, "protocol": "http"}),
+                         "http_mp3_128 mp3 128k ملف واحد")
+        self.assertIn("مقاطع HLS", E.format_note({"format_id": "hls_aac_160k", "protocol": "m3u8_native"}))
+        self.assertEqual(E.format_note({}), "")
+        with patch.object(E, "_download_once", return_value=({"format_id": "http_mp3_128", "ext": "mp3", "abr": 128,
+                                                              "protocol": "http"}, __file__)), \
+                patch.object(doctor, "_remove_probe_files"):
+            ok, detail = doctor._try_download(SC_PAGE, E.SC_FORMAT)
+        self.assertTrue(ok)
+        self.assertIn("• http_mp3_128 mp3 128k ملف واحد", detail)
 
 
 @unittest.skipUnless(FFPROBE and FFMPEG, "ffmpeg/ffprobe غير موجود")

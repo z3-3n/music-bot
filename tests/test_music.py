@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import tempfile
@@ -451,8 +452,13 @@ class EngineAsyncTests(unittest.IsolatedAsyncioTestCase):
         await E.play_next(-5)
         self.assertIs(self.st.current, b)       # تكرار أغنية
         self.st.loop_mode = 0
-        await E.play_next(-5)
-        self.assertIsNone(self.st.current)      # انتهت القائمة
+        with patch.object(E, "CALL_GRACE", 0.05):
+            await E.play_next(-5)
+            self.assertIsNone(self.st.current)      # انتهت القائمة
+            # R87: يوقف الصوت ويبقى بالمكالمة شوي (الأغنية الجاية بدون دخول جديد)، وبعدها يطلع مثل قبل
+            self.assertIsNone(self.calls.play.await_args.args[1])
+            self.calls.leave_call.assert_not_awaited()
+            await asyncio.sleep(0.15)
         self.calls.leave_call.assert_awaited()
 
     async def test_previous_plays_last_song_now_and_keeps_queue_like_a_phone(self):

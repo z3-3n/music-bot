@@ -211,7 +211,8 @@ class AudioWatchTests(Isolated, unittest.IsolatedAsyncioTestCase):
         self.calls = SimpleNamespace(play=AsyncMock(), time=AsyncMock(return_value=0))
         self.prepare = AsyncMock(return_value="/tmp/song.m4a")
         self.p2 = [patch.object(E, "CALLS", self.calls), patch.object(E, "prepare", new=self.prepare),
-                   patch.object(E, "AUDIO_CHECK_DELAY", 0.01), patch.object(E, "notify", new=AsyncMock()),
+                   patch.object(E, "AUDIO_CHECK_DELAY", 0.01), patch.object(E, "AUDIO_CHECK_STEP", 0.01),
+                   patch.object(E, "AUDIO_CHECK_MAX", 0.05), patch.object(E, "notify", new=AsyncMock()),
                    patch.object(E, "play_next", new=AsyncMock())]
         for p in self.p2:
             p.start()

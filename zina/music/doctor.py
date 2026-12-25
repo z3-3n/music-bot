@@ -151,7 +151,8 @@ def _try_download(url: str, fmt: str, clients=None) -> tuple[bool, str]:
     try:
         info, path = E._download_once(url, fmt, tag=PROBE_TAG, **extra)
         size = os.path.getsize(path) // 1024
-        return True, f"{size} KB بـ{time.monotonic() - started:.1f} ثانية"
+        note = E.format_note(info) if E._is_soundcloud(url) else ""   # R87: صيغة ساوندكلاود اللي انختارت
+        return True, f"{size} KB بـ{time.monotonic() - started:.1f} ثانية" + (f" • {note}" if note else "")
     except Exception as exc:  # noqa: BLE001
         return False, E.short_error(exc, 140)
     finally:
@@ -292,7 +293,7 @@ def diagnose_sync() -> list[str]:
         try:                                    # R87: رابط ساوندكلاود المباشر (اللي تشغّله المكالمة لما يوتيوب حاظر)
             started = time.monotonic()
             info = E._extract_once(song["url"], E.SC_FORMAT)
-            lines.append(f"⏱ رابط ساوندكلاود: {time.monotonic() - started:.1f} ث")
+            lines.append(f"⏱ رابط ساوندكلاود: {time.monotonic() - started:.1f} ث • {E.format_note(info)}")
             lines.append(_ffprobe_line(info, "رابط ساوندكلاود بالمكالمة"))
         except Exception as exc:  # noqa: BLE001
             lines.append("❌ رابط ساوندكلاود: " + E.short_error(exc, 100))

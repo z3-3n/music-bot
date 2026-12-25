@@ -412,7 +412,11 @@ FAST_MODE = "fast"
 JSLESS_CLIENT = ["ios_producer"]   # R85: بديل ثاني بدون deno (ينجرب قبل العادي)
 FAST_FAILS_LIMIT = 2              # فشلت مرتين ورا بعض ← نوقفها فترة ونبدأ بالعادي
 FAST_COOLDOWN = 20 * 60
-SC_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"  # بدون مقاطع الـ30 ثانية
+# بدون مقاطع الـ30 ثانية (preview) ولا الملف «الأصلي» (download: للمسجلين بس، وممكن WAV ضخم).
+# R87: الأول ملف واحد (http، غالباً mp3 128k) قبل HLS (عشرات المقاطع تنزل وحدة ورا وحدة ← أبطأ بالتحميل، وأكثر
+# طلبات بالمكالمة). ما فيه ملف واحد ← نفس الاختيار القديم بالضبط.
+_SC_OK = "[format_id!*=preview][format_id!=download]"
+SC_FORMAT = f"bestaudio{_SC_OK}[protocol^=http]/bestaudio{_SC_OK}/best{_SC_OK}"
 YT_BLOCK_COOLDOWN = 15 * 60       # يوتيوب حظر كل العملاء ← ربع ساعة نروح لساوندكلاود على طول (أسرع)
 YT_STATE = {"blocked_until": float("-inf"), "last_ok": 0.0, "last_error": "", "last_error_at": 0.0,
             "last_source": "", "good_clients": None, "good_until": float("-inf"),
@@ -622,6 +626,11 @@ DIRECT_REFRESH_AGE = 15.0         # R87: الرابط انرفض وعمره أك
 DIRECT_REFRESH_TIMEOUT = 20.0
 LINK_MARGIN = 90                  # R87: الرابط اللي باقي على انتهائه أقل من دقيقة ونص ← نجيب غيره قبل التشغيل
 AUDIO_CHECK_DELAY = 8.0           # بعد بداية الرابط المباشر: هل فيه صوت يطلع فعلاً للمكالمة؟
+# R87: «play» يرجع قبل ما يكتمل اتصال المكالمة (pytgcalls ما ينتظر Connected بالمكالمات الجماعية)، وntgcalls ما يفتح
+# ffmpeg إلا بعد الاتصال ← أول تشغيل (دخول جديد) ممكن العداد يبقى صفر بعد 8 ث والصوت جاي بالطريق. قبل: نحسبه ساكت
+# ونعيدها من الملف ← الصوت ينقطع («اشتغل متأخر وبعدين وقف»). الحين: صفر ← نعيد السؤال كل ثانيتين لين 25 ث.
+AUDIO_CHECK_STEP = 2.0
+AUDIO_CHECK_MAX = 25.0
 
 
 def direct_available() -> bool:
@@ -1003,6 +1012,17 @@ def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", tag
         if not filename or not os.path.exists(filename):
             raise MusicError("فشل التحميل.")
         return info, filename
+
+
+def format_note(info: dict) -> str:
+    """R87: وش الصيغة اللي انختارت (تطلع بـ«فحص التحميل» ← نقيس أثرها بدل ما نخمّن)."""
+    if not info:
+        return ""
+    proto = str(info.get("protocol") or "")
+    kind = "مقاطع HLS" if "m3u8" in proto else "ملف واحد" if proto.startswith("http") else proto
+    abr = info.get("abr")
+    parts = [info.get("format_id") or "", info.get("ext") or "", f"{int(abr)}k" if abr else "", kind]
+    return " ".join(p for p in parts if p)
 
 
 def soundcloud_download(query: str) -> tuple[dict, str] | None:
@@ -2228,23 +2248,31 @@ async def _audio_watch(st: ChatState, track: Track) -> None:
     """R86: بعد ثواني من بداية الرابط المباشر نسأل المكالمة كم ثانية صوت طلعت فعلاً (CALLS.time).
     صفر والأغنية نفسها شغالة ومو موقفة ← الرابط ساكت (يوتيوب قطعه/ffmpeg علق) ← نعيدها من الملف مرة وحدة.
     أي شي ما نقدر نتأكد منه (المكالمة انتهت، خطأ بالقراءة) ← ما نسوي شي."""
+    waited = AUDIO_CHECK_DELAY
     try:
         await asyncio.sleep(AUDIO_CHECK_DELAY)
-        if st.current is not track or st.paused or not track.direct_live or not CALLS:
-            return
-        played = await CALLS.time(st.chat_id)
+        while True:
+            if st.current is not track or st.paused or not track.direct_live or not CALLS:
+                return
+            played = await CALLS.time(st.chat_id)
+            if not isinstance(played, (int, float)) or isinstance(played, bool):
+                return
+            if played >= 1:
+                if waited > AUDIO_CHECK_DELAY:
+                    log.info("🔊 الصوت بدأ متأخر (بعد ~%.0f ث) — الرابط سليم", waited)
+                _direct_ok()
+                return
+            if waited >= AUDIO_CHECK_MAX:
+                break
+            await asyncio.sleep(AUDIO_CHECK_STEP)       # R87: صفر ≠ ساكت (الاتصال/ffmpeg لسا يبدأ)
+            waited += AUDIO_CHECK_STEP
     except asyncio.CancelledError:
         return
     except Exception as exc:  # noqa: BLE001
         log.debug("audio watch: %s", exc)
         return
-    if not isinstance(played, (int, float)) or isinstance(played, bool):
-        return
-    if played >= 1:
-        _direct_ok()
-        return
-    log.warning("🔇 الرابط المباشر ما طلّع صوت بعد %.0f ثواني — نعيدها من الملف", AUDIO_CHECK_DELAY)
-    _direct_failed(f"ما طلع صوت خلال {AUDIO_CHECK_DELAY:.0f} ث", track.source)
+    log.warning("🔇 الرابط المباشر ما طلّع صوت بعد %.0f ثانية — نعيدها من الملف", waited)
+    _direct_failed(f"ما طلع صوت خلال {waited:.0f} ث", track.source)
     failed = False
     async with st.lock:
         if st.current is not track or st.paused or not track.direct_live:
@@ -2264,6 +2292,7 @@ async def _audio_watch(st: ChatState, track: Track) -> None:
 
 
 async def leave(chat_id: int, force: bool = False) -> None:
+    cancel_call_grace(chat_id)          # R87: «ايقاف»/خطأ ← يطلع الحين، وما يبقى مؤقت قديم
     if not CALLS:
         return
     if not force and KEEP_IN_CALL(chat_id):
@@ -2360,6 +2389,56 @@ async def auto_leave_now(chat_id: int) -> bool:
     return True
 
 
+# ═══════════════ R87: بعد آخر أغنية المساعد يبقى بالمكالمة شوي (بدون صوت) ═══════════════
+# قبل: آخر أغنية تخلص ← يطلع على طول ← العضو يطلب الجاية ← دخول من جديد (إنشاء الاتصال + Telegram + WebRTC، 2–4 ث)
+# وأول صوت بعد دخول جديد هو اللي يتأخر. الحين: يوقف الصوت ويبقى CALL_GRACE ثانية؛ أغنية خلالها ← بدون دخول جديد
+# (pytgcalls يبدّل المصدر بس). ما انطلب شي ← يطلع مثل قبل. «ايقاف» وأي خطأ ← يطلع على طول مثل قبل.
+CALL_GRACE = 60.0
+_CALL_GRACE_TASKS: dict[int, asyncio.Task] = {}
+
+
+def cancel_call_grace(chat_id: int) -> None:
+    task = _CALL_GRACE_TASKS.pop(chat_id, None)
+    if task and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
+async def leave_soon(chat_id: int) -> None:
+    if not CALLS:
+        return
+    if KEEP_IN_CALL(chat_id):              # مراقبة السب: أصلاً يبقى
+        await leave(chat_id)
+        return
+    try:
+        await CALLS.play(chat_id, None)    # نوقف الصوت بس (نفس اللي تسويه مراقبة السب)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("stop audio (grace): %s", exc)
+        await leave(chat_id)
+        return
+    cancel_call_grace(chat_id)
+    _CALL_GRACE_TASKS[chat_id] = asyncio.ensure_future(_leave_after_grace(chat_id))
+
+
+async def _leave_after_grace(chat_id: int) -> None:
+    try:
+        await asyncio.sleep(CALL_GRACE)
+        st = STATES.get(chat_id)
+        if st is None:
+            await leave(chat_id)
+            return
+        async with st.lock:                # ما نطلع وسط تشغيل أغنية جديدة
+            if st.current or st.queue:
+                return
+            await leave(chat_id)
+    except asyncio.CancelledError:
+        pass
+    except Exception:  # noqa: BLE001
+        log.exception("leave after grace")
+    finally:
+        if _CALL_GRACE_TASKS.get(chat_id) is asyncio.current_task():
+            _CALL_GRACE_TASKS.pop(chat_id, None)
+
+
 async def reset_state(st: ChatState, text: str, do_leave: bool = True) -> None:
     old_tracks = ([st.current] if st.current else []) + st.queue + st.history
     st.current = None
@@ -2393,7 +2472,8 @@ async def play_next(chat_id: int, skip: bool = False, from_event: bool = False) 
                 if prev and st.loop_mode == 2:
                     st.queue.append(prev)
                 if not st.queue:
-                    await reset_state(st, "✅ انتهت قائمة التشغيل، المساعد طلع من المكالمة.")
+                    await reset_state(st, "✅ انتهت قائمة التشغيل.", do_leave=False)
+                    await leave_soon(chat_id)      # R87: يبقى دقيقة؛ الأغنية الجاية بدون دخول جديد
                     return
                 nxt = st.queue.pop(0)
                 remember(st, prev)  # عشان زر ⏮ السابق يرجّعها
@@ -2414,6 +2494,7 @@ async def enqueue(chat_id: int, track: Track, status: Message | None) -> None:
     """يشغّل فوراً لو ما فيه تشغيل، أو يضيف لقائمة الانتظار."""
     st = get_state(chat_id)
     cancel_auto_leave(chat_id)  # طلب جديد: لا يطلع المساعد أثناء التحميل
+    cancel_call_grace(chat_id)  # R87: ولا يطلع من المكالمة (نكمل فيها بدون دخول جديد)
     began = time.monotonic()
     ready = asyncio.ensure_future(asyncio.wait_for(make_ready(track), PREPARE_TIMEOUT))   # R83: بنفس وقت المساعد
     try:
