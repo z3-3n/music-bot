@@ -152,7 +152,9 @@ class StreamFallbackTests(Isolated, unittest.IsolatedAsyncioTestCase):
         return t
 
     async def test_direct_link_requires_audio(self):
-        await E.stream(self.st, self.ready())
+        t = self.ready()
+        await E.stream(self.st, t)
+        self.assertTrue(t.direct_live)
         media = self.calls.play.await_args.args[1]
         self.assertTrue(media._audio_flags & E.MediaStream.Flags.REQUIRED)
         self.assertEqual(media._media_path, DIRECT)
@@ -168,6 +170,7 @@ class StreamFallbackTests(Isolated, unittest.IsolatedAsyncioTestCase):
         await E.stream(self.st, t)
         self.assertEqual(self.calls.play.await_args.args[1]._media_path, "/tmp/song.m4a")
         self.assertTrue(t.direct_failed)
+        self.assertFalse(t.direct_live)
         self.assertFalse(E.streamable(t))                                 # هالأغنية من الملف لين تخلص
         self.assertEqual(E.DIRECT_STATE["fails"], 1)
 
@@ -184,6 +187,14 @@ class StreamFallbackTests(Isolated, unittest.IsolatedAsyncioTestCase):
         self.prepare.assert_awaited()
         E.DIRECT_STATE["off_until"] = time.monotonic() - 1                 # بعد 20 دقيقة يرجع
         self.assertTrue(E.direct_available())
+
+    async def test_stale_link_plays_file_and_is_not_marked_direct(self):
+        t = self.ready()
+        t.stream_at = time.monotonic() - E.STREAM_TTL - 10            # الرابط قديم ← make_ready يجدده
+        with patch.object(E, "make_ready", new=AsyncMock()), patch.object(E, "stream_fresh", return_value=False):
+            await E.stream(self.st, t)
+        self.assertEqual(self.calls.play.await_args.args[1]._media_path, "/tmp/song.m4a")
+        self.assertFalse(t.direct_live)
 
     async def test_call_problems_are_not_hidden(self):
         self.calls.play.side_effect = E.NoActiveGroupCall() if hasattr(E, "NoActiveGroupCall") else RuntimeError
@@ -205,7 +216,7 @@ class AudioWatchTests(Isolated, unittest.IsolatedAsyncioTestCase):
             p.start()
         self.st = E.get_state(-87)
         self.t = E.Track(title="x", url=PAGE)
-        self.t.stream_url, self.t.stream_at = DIRECT, time.monotonic()
+        self.t.stream_url, self.t.stream_at, self.t.direct_live = DIRECT, time.monotonic(), True
         self.st.current = self.t
 
     async def asyncTearDown(self):
@@ -243,6 +254,12 @@ class AudioWatchTests(Isolated, unittest.IsolatedAsyncioTestCase):
         await E._audio_watch(self.st, self.t)
         self.calls.play.assert_not_awaited()
         self.assertFalse(self.t.direct_failed)
+
+    async def test_file_playback_is_not_checked_as_direct(self):
+        self.t.direct_live = False                        # عنده رابط جاهز بس اشتغل من الملف (قديم/موقف مؤقتاً)
+        await E._audio_watch(self.st, self.t)
+        self.calls.time.assert_not_awaited()
+        self.calls.play.assert_not_awaited()
 
     async def test_restart_failure_skips_with_message(self):
         self.prepare.side_effect = E.MusicError("فشل التحميل.")
@@ -360,7 +377,7 @@ class StartTrackMemoryTests(Isolated, unittest.IsolatedAsyncioTestCase):
 
         async def fake_stream(st, track, seek=0):
             track.url, track.title = PAGE, "فيروز - صباح"      # _apply_info: رابط الصفحة بعد الاستخراج
-            track.stream_url = DIRECT
+            track.stream_url, track.direct_live = DIRECT, True
         with patch.object(E, "stream", new=fake_stream):
             self.assertEqual(await E.start_track(self.st, t), "ok")
         self.assertEqual(E.recall_source("فيروز صباح")["url"], PAGE)

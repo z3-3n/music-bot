@@ -310,6 +310,7 @@ class Track:
     query: str = ""          # R86: نص الطلب («شغل اسم») — مفتاح ذاكرة المصدر
     from_memory: bool = False  # R86: الصفحة جات من ذاكرة المصدر (بدون بحث)
     direct_failed: bool = False  # R86: الرابط المباشر انرفض/سكت ← هالأغنية من الملف
+    direct_live: bool = False      # R86: آخر تشغيل كان من الرابط المباشر فعلاً (مو الملف)
 
     @property
     def key(self) -> str:
@@ -2005,6 +2006,7 @@ async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
     ready_at = time.monotonic()
     track.timing = (ready_at - began, 0.0)
     ffmpeg_seek = f"-ss {int(seek)}" if seek > 0 else None
+    track.direct_live = False
     if streamable(track) and stream_fresh(track):
         # R83: الصوت يشتغل من الرابط المباشر على طول (ffmpeg يقرأ وهو يشغّل) بدل ما ننتظر الأغنية تتحمل كاملة
         st.ignore_end_until = time.monotonic() + 5
@@ -2021,6 +2023,7 @@ async def stream(st: ChatState, track: Track, seek: int = 0) -> None:
             ), GroupCallConfig(auto_start=True))
             st.ignore_end_until = time.monotonic() + 1.5
             track.timing = (ready_at - began, time.monotonic() - ready_at)
+            track.direct_live = True
             return
         except Exception as exc:  # noqa: BLE001
             if _call_problem(exc):
@@ -2089,7 +2092,7 @@ async def start_track(st: ChatState, track: Track, status: Message | None = None
     note_timing(track, waited)
     if track.query:
         remember_source(track.query, track)       # R86: اشتغلت فعلاً ← نحفظ صفحة المصدر للمرة الجاية
-    if track.stream_url:
+    if track.direct_live:
         watch_audio(st, track)                    # R86: «دخل المكالمة» مو دليل إن الصوت يطلع ← نتأكد
     prefetch_next(st)
     cancel_auto_leave(st.chat_id)
@@ -2114,7 +2117,7 @@ async def _audio_watch(st: ChatState, track: Track) -> None:
     أي شي ما نقدر نتأكد منه (المكالمة انتهت، خطأ بالقراءة) ← ما نسوي شي."""
     try:
         await asyncio.sleep(AUDIO_CHECK_DELAY)
-        if st.current is not track or st.paused or not track.stream_url or not CALLS:
+        if st.current is not track or st.paused or not track.direct_live or not CALLS:
             return
         played = await CALLS.time(st.chat_id)
     except asyncio.CancelledError:
@@ -2131,7 +2134,7 @@ async def _audio_watch(st: ChatState, track: Track) -> None:
     _direct_failed("silent")
     failed = False
     async with st.lock:
-        if st.current is not track or st.paused:
+        if st.current is not track or st.paused or not track.direct_live:
             return
         track.direct_failed = True
         track.stream_url = ""
