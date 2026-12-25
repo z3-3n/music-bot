@@ -14,6 +14,27 @@ from zina.music import commands as C
 from zina.music import doctor
 from zina.music import engine as E
 
+
+# R86: ذاكرة المصادر وحالة الحظر الواضح تنحفظ بملف — بالاختبارات بملف مؤقت (ولا تلمس ملف البوت الحقيقي)
+_SOURCES_PATCH = []
+
+
+def setUpModule():
+    import tempfile as _tf
+    from pathlib import Path as _P
+    tmp = _tf.TemporaryDirectory()
+    _SOURCES_PATCH.extend([tmp, patch.object(E, "SOURCES_FILE", _P(tmp.name) / "music_sources.json"),
+                           patch.dict(E.SOURCES, {"songs": {}, "yt_block_until": 0.0})])
+    for item in _SOURCES_PATCH[1:]:
+        item.start()
+
+
+def tearDownModule():
+    for item in reversed(_SOURCES_PATCH[1:]):
+        item.stop()
+    _SOURCES_PATCH[0].cleanup()
+    _SOURCES_PATCH.clear()
+
 COOKIES = (b"# Netscape HTTP Cookie File\n"
            b".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tabc\n"
            b"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1999999999\tHSID\tdef\n"
@@ -69,10 +90,11 @@ class DownloadFallbackTests(Reset):
              patch.object(E, "has_cookies", return_value=False):
             info, _ = E.ytdl_download("https://youtu.be/a", "اغنية")
             self.assertEqual(info["_source"], "SoundCloud")
-            self.assertEqual(len(calls), 1 + len(E.alt_clients()))
+            # R86: العميل العادي نفسه قال «مو روبوت» ← حظر واضح ← ما نضيع وقت على باقي العملاء
+            self.assertEqual(calls, [["ios_producer"], None])
             self.assertTrue(E.youtube_blocked())
             calls.clear()
-            info, _ = E.ytdl_download("https://youtu.be/b", "ثانية")      # ربع ساعة: ساوندكلاود على طول
+            info, _ = E.ytdl_download("https://youtu.be/b", "ثانية")      # الحظر الواضح: ساوندكلاود على طول
             self.assertEqual(info["title"], "ثانية")
             self.assertEqual(calls, [])
         self.assertIn("Sign in", E.YT_STATE["last_error"])

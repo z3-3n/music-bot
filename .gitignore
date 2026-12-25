@@ -22,6 +22,8 @@ venv/
 
 # عداد تشغيل الأغاني (توب) — بيانات تشغيل
 music_plays.json
+music_sources.json
+music_sources.json.tmp
 
 # حالة التشغيل (الأغاني/المكالمات/رسالة التحديث) — تنحفظ على السيرفر عشان البوت يكمل بعد الريستارت
 runtime_state.json
