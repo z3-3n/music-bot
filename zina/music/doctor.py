@@ -145,8 +145,8 @@ def _remove_probe_files() -> None:
         pass
 
 
-def _try_download(url: str, fmt: str, clients=None) -> tuple[bool, str]:
-    extra = E._clients_args(clients)
+def _try_download(url: str, fmt: str, clients=None, **net) -> tuple[bool, str]:
+    extra = {**E._clients_args(clients), **net}
     started = time.monotonic()
     try:
         info, path = E._download_once(url, fmt, tag=PROBE_TAG, **extra)
@@ -222,6 +222,10 @@ def _pick_song(items: list[dict]) -> dict:
 
 def _state_lines() -> list[str]:
     lines = [f"🧠 ذاكرة المصادر: {E.sources_count()} أغنية محفوظة (30 يوم، حد {E.SOURCE_MAX})"]
+    if E.ipv6_on():
+        lines.append(f"🌐 طلبات يوتيوب تمشي عبر {E.YT_NET['via']} (العنوان الثاني للسيرفر محظور)")
+    elif E.YT_NET["v6_result"]:
+        lines.append(f"🌐 آخر تجربة للعنوان البديل ليوتيوب: {E.YT_NET['v6_result']}")
     left = E.hard_block_left()
     if left:
         lines.append(f"🚫 حظر يوتيوب واضح: باقي {left // 3600}س {left % 3600 // 60}د — الأغاني من ساوندكلاود بالوقت هذا")
@@ -276,6 +280,32 @@ def diagnose_sync() -> list[str]:
             lines.append(_probe_direct(clients))  # R86: التحميل شغال، بس هل رابط المكالمة فيه صوت؟
             break
         yt_errors.append(detail)
+    # R88: يوتيوب حاظر عنوان السيرفر ← نفس الطلب من عنوانه الثاني: IPv6 بالقوة، ولو حتى هو محظور IPv4 بالقوة
+    # (yt-dlp عادةً يمشي على IPv6 أول لو موجود، فممكن المحظور هو IPv6). اشتغل ← نشغّله للبوت كله على طول
+    v6 = ""
+    if not yt_ok and not E.ipv6_on():
+        E.YT_NET["v6_at"] = time.monotonic()
+        notes = []
+        for via in ("IPv6", "IPv4"):
+            ok, detail = _try_download(TEST_VIDEO, "worstaudio/worst", E.FAST_MODE, source_address=E.NET_ADDR[via])
+            if ok:
+                yt_ok = True
+                E.set_ipv6(via)
+                E._youtube_ok(None)
+                E.YT_NET["v6_result"] = f"شغال عبر {via}"
+                lines.append(f"✅ تحميل يوتيوب عبر {via}: {detail}")
+                lines.append(f"🌐 شغّلت {via} ليوتيوب — الأغاني ترجع ليوتيوب من الحين")
+                lines.append(_probe_direct(E.FAST_MODE))
+                break
+            reason = E.v6_reason(detail) if via == "IPv6" else E.v6_reason(detail).replace("IPv6", "IPv4")
+            notes.append(f"{via}: {reason}")
+            lines.append(f"❌ تحميل يوتيوب عبر {via}: {reason}")
+            if via == "IPv6":
+                v6 = reason
+                if reason == E.NO_V6:
+                    break           # ما فيه IPv6 ← الطريقة العادية أصلاً كانت IPv4، ما نعيدها
+        if not yt_ok:
+            E.YT_NET["v6_result"] = " • ".join(notes)
     # 3) ساوندكلاود
     sc_ok = False
     try:
@@ -312,11 +342,11 @@ def diagnose_sync() -> list[str]:
         lines += ["", f"🧾 آخر خطأ تحميل (قبل {ago} دقيقة): {E.YT_STATE['last_error']}"]
     if yt_ok:
         E.YT_STATE["blocked_until"] = float("-inf")
-    lines += ["", verdict(yt_ok, sc_ok, yt_errors, bool(found))]
+    lines += ["", verdict(yt_ok, sc_ok, yt_errors, bool(found), v6=v6)]
     return lines
 
 
-def verdict(yt_ok: bool, sc_ok: bool, yt_errors: list[str], search_ok: bool) -> str:
+def verdict(yt_ok: bool, sc_ok: bool, yt_errors: list[str], search_ok: bool, v6: str = "") -> str:
     blocked = any(marker.lower() in err.lower() for err in yt_errors
                   for marker in ("sign in", "not a bot", "403", "429", "too many"))
     if yt_ok:
@@ -326,6 +356,14 @@ def verdict(yt_ok: bool, sc_ok: bool, yt_errors: list[str], search_ok: bool) -> 
                 "أو yt-dlp قديم. سو ريستارت للسيرفر (يحدّث المكتبات) وجرب مرة ثانية.")
     if blocked:
         # R87: بدون طلب كوكيز (قرار المالك). الحظر من يوتيوب على IP السيرفر — الكود ما يقدر يشيله
+        if v6 == E.NO_V6:                   # R88: هذا الشي الوحيد بإيد المالك يرجّع يوتيوب
+            return ("🟠 الخلاصة: يوتيوب حاظر IPv4 السيرفر، والسيرفر ما عنده IPv6. اطلب من الاستضافة تفعّل IPv6 "
+                    "للسيرفر (غالباً مجاني) وبعدها سو «فحص التحميل» — لو يوتيوب اشتغل عبره البوت يرجع له على طول. "
+                    + ("بالوقت هذا الأغاني من ساوندكلاود." if sc_ok else "وساوندكلاود ما اشتغل بعد — ارسل لي النتيجة كلها."))
+        if v6 == "يوتيوب حاظر IPv6 بعد":    # R88: جربنا عنواني السيرفر الاثنين
+            return ("🟠 الخلاصة: يوتيوب حاظر عنواني السيرفر الاثنين (IPv4 وIPv6) — الحظر من يوتيوب نفسه والكود ما يشيله. "
+                    + ("البوت يشغّل من ساوندكلاود، ويجرب يوتيوب بنفسه (بالكثير مرة بالساعة لما تنطلب أغاني) ويرجع له أول ما ينفك."
+                       if sc_ok else "وساوندكلاود ما اشتغل بعد — ارسل لي النتيجة كلها."))
         if sc_ok:
             return ("🟠 الخلاصة: يوتيوب حاظر IP السيرفر (الحظر من يوتيوب نفسه، الكود ما يشيله). "
                     "البوت يشغّل من ساوندكلاود تلقائياً، ويرجع ليوتيوب بنفسه أول ما ينفك الحظر.")

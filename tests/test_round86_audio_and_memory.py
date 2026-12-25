@@ -44,7 +44,8 @@ class Isolated(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.file = Path(self.tmp.name) / "music_sources.json"
         self.patches = [patch.object(E, "SOURCES_FILE", self.file),
-                        patch.dict(E.SOURCES, {"songs": {}, "yt_block_until": 0.0}),
+                        patch.dict(E.SOURCES, {"songs": {}, "yt_block_until": 0.0, "yt_via": "", "yt_via_at": 0.0}),
+                        patch.dict(E.YT_NET, {"via": "", "v6_at": float("-inf"), "v6_result": ""}),   # R88
                         patch.dict(E.YT_STATE, {"blocked_until": float("-inf"), "good_clients": None,
                                                 "good_until": float("-inf"), "fast_fails": 0,
                                                 "fast_off_until": float("-inf")}),

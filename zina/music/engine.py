@@ -492,7 +492,7 @@ YT_HARD_MARKERS = ("confirm you're not a bot", "confirm you’re not a bot", "co
                    "sign in to confirm", "http error 429", "too many requests")
 _SOURCES_LOCK = threading.Lock()   # التحميل يشتغل بخيوط (run_music) ← كل تعديل وحفظ تحت القفل
 _AR_NORMALIZE = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي", "ـ": ""})
-SOURCES: dict = {"songs": {}, "yt_block_until": 0.0}
+SOURCES: dict = {"songs": {}, "yt_block_until": 0.0, "yt_via": "", "yt_via_at": 0.0}
 
 
 def source_key(query: str) -> str:
@@ -539,6 +539,11 @@ def load_sources() -> None:
         SOURCES["songs"] = {k: v for k, v in (songs or {}).items()
                             if isinstance(k, str) and isinstance(v, dict) and _page_url(str(v.get("url") or ""))}
         SOURCES["yt_block_until"] = float((data or {}).get("yt_block_until") or 0) if isinstance(data, dict) else 0.0
+        via = str((data or {}).get("yt_via") or "") if isinstance(data, dict) else ""        # R88
+        at = float((data or {}).get("yt_via_at") or 0) if isinstance(data, dict) else 0.0
+        fresh = via in NET_ADDR and 0 < time.time() - at < YT_V6_KEEP
+        SOURCES["yt_via"], SOURCES["yt_via_at"] = (via, at) if fresh else ("", 0.0)
+        YT_NET["via"] = SOURCES["yt_via"]
         _sources_prune_locked(time.time())
         left = SOURCES["yt_block_until"] - time.time()
         if left > 0:                                          # الحظر الواضح يكمل بعد إعادة التشغيل
@@ -590,6 +595,82 @@ def sources_count() -> int:
         return len(SOURCES["songs"])
 
 
+# ═══════════════════ R88: يوتيوب من عنوان السيرفر الثاني (IPv6/IPv4) لما الأول محظور ═══════════════════
+# حظر «Sign in to confirm you're not a bot» يكون على عنوان IP واحد. كثير سيرفرات لها عنوانين (IPv4 وIPv6)، ويوتيوب
+# يعاملهم كأنهم سيرفرين. yt-dlp يمشي على ترتيب النظام (IPv6 أول لو موجود)، فما ندري أي واحد انحظر ← نجرب IPv6 بالقوة،
+# ولو حتى هو محظور نجرب IPv4 بالقوة. واحد اشتغل ← كل طلبات يوتيوب (الرابط/التحميل) منه، وينحفظ (بعد الريستارت يكمل).
+# انحظر بعدين ← نطفيه ونرجع للطريقة العادية. بدون كوكيز ولا تسجيل.
+YT_V6_EVERY = 60 * 60              # تجربة العنوان الثاني (لو ما اشتغل) بالكثير مرة بالساعة
+YT_V6_KEEP = 7 * 86400             # اشتغل ← نكمل عليه أسبوع، ويتجدد مع كل نجاح
+V6_ADDR = "::"                     # yt-dlp: source_address="::" = --force-ipv6
+V4_ADDR = "0.0.0.0"                # = --force-ipv4
+NET_ADDR = {"IPv6": V6_ADDR, "IPv4": V4_ADDR}
+NO_V6 = "السيرفر ما عنده IPv6 شغال"
+YT_NET = {"via": "", "v6_at": float("-inf"), "v6_result": ""}
+
+
+def ipv6_on() -> bool:
+    """فيه عنوان بديل شغال ليوتيوب (IPv6 أو IPv4 بالقوة)."""
+    return bool(YT_NET["via"])
+
+
+def _yt_net(url: str) -> dict:
+    """خيارات الشبكة لطلبات يوتيوب (ساوندكلاود يمشي عادي — ممكن ما عنده IPv6)."""
+    addr = NET_ADDR.get(YT_NET["via"])
+    return {"source_address": addr} if addr and not _is_soundcloud(url) else {}
+
+
+def set_ipv6(via: str | bool, why: str = "") -> None:
+    via = "IPv6" if via is True else (via or "")
+    YT_NET["via"] = via if via in NET_ADDR else ""
+    with _SOURCES_LOCK:
+        SOURCES["yt_via"] = YT_NET["via"]
+        SOURCES["yt_via_at"] = time.time() if YT_NET["via"] else 0.0
+        _sources_save_locked()
+    if YT_NET["via"]:
+        log.info("🌐 يوتيوب يشتغل عبر %s — كل طلبات يوتيوب تمشي منه", YT_NET["via"])
+    elif why:
+        log.warning("🌐 طفّينا العنوان البديل ليوتيوب: %s", why)
+
+
+def try_ipv6(url: str = "") -> tuple[bool, str]:
+    """طلب يوتيوب عبر IPv6 بالقوة، ولو حتى هو محظور عبر IPv4 بالقوة. واحد نجح ← لكل يوتيوب ونشيل الحظر."""
+    YT_NET["v6_at"] = time.monotonic()
+    notes = []
+    for via in ("IPv6", "IPv4"):
+        started = time.monotonic()
+        try:
+            _extract_once(url or PROBE_VIDEO, source_address=NET_ADDR[via], **YT_FAST)
+        except Exception as exc:  # noqa: BLE001
+            reason = v6_reason(exc)
+            notes.append(f"{via}: {reason.replace('IPv6', via)}")
+            if via == "IPv6" and reason == NO_V6:
+                break                       # ما فيه IPv6 ← الطريقة العادية أصلاً IPv4 (المحظور)، ما نعيده
+            continue
+        YT_NET["v6_result"] = f"شغال عبر {via} ({time.monotonic() - started:.1f} ث)"
+        set_ipv6(via)
+        _youtube_ok(None)
+        return True, YT_NET["v6_result"]
+    YT_NET["v6_result"] = " • ".join(notes)
+    log.info("🌐 تجربة العنوان البديل ليوتيوب: %s", YT_NET["v6_result"])
+    return False, YT_NET["v6_result"]
+
+
+def v6_reason(exc) -> str:
+    text = str(exc)
+    if any(m in text.lower() for m in ("cannot assign requested address", "network is unreachable",
+                                       "address family not supported", "no route to host", "errno 99",
+                                       "errno 101", "errno 97", "no remote ipv6 addresses")):
+        return NO_V6
+    if hard_blocked(exc):
+        return "يوتيوب حاظر IPv6 بعد"
+    return short_error(exc, 80)
+
+
+def _v6_due() -> bool:
+    return not ipv6_on() and time.monotonic() - YT_NET["v6_at"] >= YT_V6_EVERY
+
+
 def hard_blocked(exc) -> bool:
     text = str(exc).casefold()
     return any(marker in text for marker in YT_HARD_MARKERS)
@@ -598,6 +679,9 @@ def hard_blocked(exc) -> bool:
 def mark_hard_block(exc) -> None:
     """يوتيوب قالها صريحة (تحقق «مو روبوت» / 429): 6 ساعات ساوندكلاود على طول بدون محاولات ضايعة.
     هذا ما يشيل الحظر — بس يوقف التكرار اللي يأخّر كل أغنية، ونرجع نجرب يوتيوب بعدها."""
+    if ipv6_on():                          # R88: حتى العنوان البديل انحظر ← نطفيه (التجربة الجاية بعد ساعة)
+        YT_NET["v6_at"] = time.monotonic()
+        set_ipv6(False, short_error(exc, 80))
     YT_STATE["blocked_until"] = time.monotonic() + YT_HARD_BLOCK
     with _SOURCES_LOCK:
         SOURCES["yt_block_until"] = time.time() + YT_HARD_BLOCK
@@ -706,27 +790,38 @@ def youtube_avoid() -> bool:
 
 
 def maybe_probe_youtube() -> bool:
-    if youtube_blocked() or not block_unverified():
+    if not block_unverified():
+        return False
+    v6_only = youtube_blocked()            # R88: الحظر شغال ← العادي أكيد محظور، نجرب العنوان الثاني بس (مرة بالساعة)
+    if v6_only and not _v6_due():
         return False
     with _PROBE_LOCK:
-        if _PROBE["running"] or time.monotonic() - _PROBE["at"] < YT_PROBE_EVERY:
+        if _PROBE["running"] or (not v6_only and time.monotonic() - _PROBE["at"] < YT_PROBE_EVERY):
             return False
-        _PROBE["running"], _PROBE["at"] = True, time.monotonic()
-    threading.Thread(target=_probe_youtube, name="yt-probe", daemon=True).start()
+        _PROBE["running"] = True
+        if v6_only:
+            YT_NET["v6_at"] = time.monotonic()     # الساعة تنحسب من هنا (حتى لو التجربة علقت)
+        else:                                      # (تجربة العنوان الثاني ما تأخر فحص ما بعد الحظر)
+            _PROBE["at"] = time.monotonic()
+    threading.Thread(target=_probe_youtube, args=(v6_only,), name="yt-probe", daemon=True).start()
     return True
 
 
-def _probe_youtube() -> None:
+def _probe_youtube(v6_only: bool = False) -> None:
     try:
-        _extract_once(PROBE_VIDEO, **YT_FAST)
-    except Exception as exc:  # noqa: BLE001
-        if hard_blocked(exc):
-            mark_hard_block(exc)
+        if v6_only:
+            try_ipv6()
+            return
+        try:
+            _extract_once(PROBE_VIDEO, **YT_FAST)
+        except Exception as exc:  # noqa: BLE001
+            if not hard_blocked(exc):
+                log.info("فحص يوتيوب بالخلفية: %s", short_error(exc))
+            elif not _v6_due() or not try_ipv6()[0]:     # R88: محظور ← العنوان الثاني قبل ما نحسبه حظر
+                mark_hard_block(exc)
         else:
-            log.info("فحص يوتيوب بالخلفية: %s", short_error(exc))
-    else:
-        log.info("✅ يوتيوب رجع يشتغل — الأغاني ترجع له")
-        _youtube_ok(None)
+            log.info("✅ يوتيوب رجع يشتغل — الأغاني ترجع له")
+            _youtube_ok(None)
     finally:
         _PROBE["running"] = False
 
@@ -985,7 +1080,7 @@ def _download_once(url: str, fmt: str = "bestaudio[ext=m4a]/bestaudio/best", tag
         format=fmt,
         outtmpl=str(DOWNLOADS_DIR / f"%(extractor_key)s_%(id)s{tag}.%(ext)s"),  # tag: ملف الفيديو غير ملف الصوت
         default_search="ytsearch",
-        **extra,
+        **{**_yt_net(url), **extra},         # R88: IPv6 ليوتيوب لو شغال
     )
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -1107,6 +1202,9 @@ def _youtube_ok(clients) -> None:
     label = _mode_label(clients)
     YT_STATE["blocked_until"] = float("-inf")
     _clear_hard_block()
+    if ipv6_on():
+        with _SOURCES_LOCK:                # R88: العنوان البديل لسا شغال ← نجدد الأسبوع
+            SOURCES["yt_via_at"] = time.time()
     YT_STATE["last_ok"] = time.time()
     YT_STATE["last_source"] = "YouTube" + (f" ({label})" if label else "")
     if clients == FAST_MODE:
@@ -1237,7 +1335,8 @@ def _extract_once(url: str, fmt: str = LIVE_FORMAT, max_seconds: int = 0, **extr
     """رابط الصوت المباشر بس (بدون تحميل)."""
     if _is_soundcloud(url):
         fmt = SC_FORMAT
-    with YoutubeDL(_ydl_opts(format=fmt, default_search="ytsearch", skip_download=True, **extra)) as ydl:
+    opts = _ydl_opts(format=fmt, default_search="ytsearch", skip_download=True, **{**_yt_net(url), **extra})
+    with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
     if not info:
         raise MusicError("ما لقيت المقطع.")

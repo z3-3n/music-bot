@@ -14,3 +14,6 @@ def fresh_music_state() -> None:
         E.SOURCES["yt_block_until"] = 0.0
     E._PROBE.update(at=float("-inf"), running=False)
     E.DIRECT_STATE.update(fails=0, off_until=float("-inf"))
+    E.YT_NET.update(via="", v6_at=float("-inf"), v6_result="")     # R88
+    with E._SOURCES_LOCK:
+        E.SOURCES["yt_via"], E.SOURCES["yt_via_at"] = "", 0.0

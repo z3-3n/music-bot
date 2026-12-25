@@ -217,22 +217,26 @@ class BackgroundProbeTests(Base):
     def test_probe_runs_once_per_window_and_only_after_the_block(self):
         started = []
 
-        def fake_probe():                                   # مثل الحقيقي: يسجّل إنه خلص
-            started.append(1)
+        def fake_probe(v6_only=False):                      # مثل الحقيقي: يسجّل إنه خلص
+            started.append(v6_only)
             E._PROBE["running"] = False
         with patch.object(E, "_probe_youtube", side_effect=fake_probe):
             self.assertFalse(E.maybe_probe_youtube())                    # ما فيه حظر
             E.mark_hard_block("HTTP Error 429")
-            self.assertFalse(E.maybe_probe_youtube())                    # الحظر شغال ← ما نفحص
+            # R88: الحظر شغال ← الطريقة العادية ما تنفحص، بس العنوان الثاني للسيرفر (IPv6/IPv4) مرة بالساعة
+            self.assertTrue(E.maybe_probe_youtube())
+            self.wait_probe_done()
+            self.assertEqual(started, [True])
+            self.assertFalse(E.maybe_probe_youtube())                    # نفس الساعة ← لا
             self.expired_block()
             self.assertTrue(E.maybe_probe_youtube())
             self.wait_probe_done()          # ننتظر إنه «خلص» مو بس «بدأ» — على سيرفرات GitHub البطيئة يفرق
-            self.assertEqual(len(started), 1)
+            self.assertEqual(started, [True, False])
             self.assertFalse(E.maybe_probe_youtube())                    # ربع ساعة بين كل فحص
             E._PROBE["at"] = time.monotonic() - E.YT_PROBE_EVERY - 1
             self.assertTrue(E.maybe_probe_youtube())
             self.wait_probe_done()
-        self.assertEqual(len(started), 2)
+        self.assertEqual(started, [True, False, False])
 
     def wait_probe_done(self):
         deadline = time.monotonic() + 10
