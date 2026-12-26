@@ -33,6 +33,7 @@ ACTIONS = {
     "seen": (True, lambda user, body: KINGDOM.mark_seen(user["id"], body.get("section"))),
     "building": (False, lambda user, body: KINGDOM.building_detail(user["id"], body.get("kind"))),
     "upgrade": (True, lambda user, body: KINGDOM.upgrade(user, body)),
+    "cancel": (True, lambda user, body: KINGDOM.cancel(user, body)),
 }
 
 

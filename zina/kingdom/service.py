@@ -151,14 +151,14 @@ class Service:
         الساعة لو رجعت لورا ← ولا شي (tick ما يرجع أبداً، ولا تطوير يخلص)."""
         if now <= k["tick"]:
             return
-        buildings, _units = await self._parts(k["id"])
+        buildings, units = await self._parts(k["id"])
         res = {key: float(k[key]) for key in C.RESOURCE_KEYS}
         t = k["tick"]
         for item in await self._queue(k["id"]):
             if item["finish"] > now:
                 break
             end = max(t, item["finish"])
-            res = E.produce(res, buildings, end - t)
+            res = E.produce(res, buildings, end - t, units)
             t = end
             buildings[item["kind"]] = item["target"]
             await self.store.run("INSERT INTO zk_buildings(kingdom, kind, level) VALUES(?,?,?) "
@@ -166,7 +166,7 @@ class Service:
                                  (k["id"], item["kind"], item["target"]))
             await self.store.run("DELETE FROM zk_builds WHERE kingdom=? AND kind=?", (k["id"], item["kind"]))
             await self._event(k["id"], "built", {"kind": item["kind"], "level": item["target"]}, item["finish"])
-        res = E.produce(res, buildings, now - t)
+        res = E.produce(res, buildings, now - t, units)
         level = max(1, buildings.get("castle", 1))
         await self.store.run(
             f"UPDATE zk_kingdoms SET tick=?, level=?, {', '.join(f'{key}=?' for key in C.RESOURCE_KEYS)} WHERE id=?",
@@ -175,8 +175,21 @@ class Service:
             self._map_cache = None
         k.update(res, tick=now, level=level)
 
+    @staticmethod
+    def _food(k: dict, buildings: dict, units: dict) -> dict:
+        """المرحلة 2.2: إنتاج الغذاء وأكله والجوع — كله من السيرفر."""
+        res = {key: k[key] for key in C.RESOURCE_KEYS}
+        made = E.rates(buildings)["food"]
+        army, people = E.army_food(units), E.people_food(buildings)
+        starving = E.is_starving(res, buildings, units)
+        return {"made": round(made, 1), "army": round(army, 1), "people": round(people, 1),
+                "net": round(made - army - people, 1), "starving": starving,
+                "left": None if starving else E.food_left_seconds(res, buildings, units),
+                "tax_cut": int(round((1 - C.STARVE_TAX) * 100))}
+
     def _private_view(self, k: dict, buildings: dict, units: dict, now: float, queue: list | None = None) -> dict:
-        per_hour = E.rates(buildings)
+        food = self._food(k, buildings, units)
+        per_hour = E.net_rates(buildings, units, food["starving"])
         return {
             "id": k["id"], "name": k["name"], "emblem": k["emblem"], "color": k["color"], "faction": k["faction"],
             "x": k["x"], "y": k["y"], "level": k["level"], "created": k["created"],
@@ -188,6 +201,7 @@ class Service:
             "queue": list(queue or []), "slots": E.slots(buildings),
             "units": [{"kind": kind, "count": units[kind]} for kind in C.UNIT_KEYS if units.get(kind)],
             "power": self.power(buildings, units), "cities": 1, "radius": C.TERRITORY_RADIUS,
+            "food": food,
         }
 
     async def _view(self, k: dict, now: float) -> dict:
@@ -240,11 +254,12 @@ class Service:
             "resources": [{"key": k, "emoji": e, "name": n} for k, e, n in C.RESOURCES],
             "buildings": [{"key": k, "emoji": e, "name": n, "desc": d, "role": C.BUILDING_RULES[k]["role"],
                            "castle": C.BUILDING_RULES[k]["castle"]} for k, e, n, d in C.BUILDINGS],
-            "units": [{"key": k, "emoji": e, "name": n} for k, e, n, _p in C.UNITS],
+            "units": [{"key": k, "emoji": e, "name": n, "food": C.UNIT_FOOD.get(k, 0.0)} for k, e, n, _p in C.UNITS],
             "terrain": world.TERRAIN,
             "rules": {"name_min": C.NAME_MIN, "name_max": C.NAME_MAX, "protection_hours": C.PROTECTION_HOURS,
                       "spacing": C.MIN_SPACING, "edge": C.EDGE_MARGIN, "neutral_radius": C.NEUTRAL_RADIUS,
-                      "max_level": C.MAX_LEVEL},
+                      "max_level": C.MAX_LEVEL, "refund_pct": int(round(C.CANCEL_REFUND * 100)),
+                      "food_per_person": C.FOOD_PER_PERSON},
         }
 
     async def mark_seen(self, uid: int, section: str) -> dict:
@@ -346,7 +361,23 @@ class Service:
             return {"reason": "no_resources", "missing": lack}
         return None
 
-    def _detail(self, kind: str, buildings: dict, queue: list, k: dict) -> dict:
+    async def _paid(self, kingdom_id: int) -> dict[str, dict]:
+        """اللي انصرف فعلاً على كل تطوير شغال (للإلغاء) — من القاعدة، مو من الأسعار الحالية."""
+        out = {}
+        for kind, raw in await self.store.all("SELECT kind, paid FROM zk_builds WHERE kingdom=?", (kingdom_id,)):
+            try:
+                paid = json.loads(raw)
+            except ValueError:
+                paid = {}
+            out[kind] = {r: int(v) for r, v in (paid if isinstance(paid, dict) else {}).items()
+                         if r in C.RESOURCE_KEYS and isinstance(v, (int, float)) and v > 0}
+        return out
+
+    @staticmethod
+    def refund(paid: dict) -> dict[str, int]:
+        return {r: int(math.floor(v * C.CANCEL_REFUND)) for r, v in paid.items() if int(math.floor(v * C.CANCEL_REFUND)) > 0}
+
+    def _detail(self, kind: str, buildings: dict, queue: list, k: dict, paid: dict | None = None) -> dict:
         level = buildings.get(kind, 0)
         target = level + 1
         res = {key: k[key] for key in C.RESOURCE_KEYS}
@@ -356,13 +387,16 @@ class Service:
                    "output": {r: round(v, 1) for r, v in E.building_output(kind, target).items()}}
             if kind == "house":
                 nxt["population"] = E.population(target)
+                nxt["eats"] = round(E.population(target) * C.FOOD_PER_PERSON, 1)
             if kind == "treasury":
                 nxt["storage"] = E.storage({**buildings, "treasury": target})
             if kind == "castle":
                 nxt["unlocks"] = [b for b, rule in C.BUILDING_RULES.items() if rule["castle"] == target]
                 nxt["cap"] = target
             nxt["effect"] = E.effect(kind, target)
-        current = next((item for item in queue if item["kind"] == kind), None)
+        current = next((dict(item) for item in queue if item["kind"] == kind), None)
+        if current is not None:
+            current["refund"] = self.refund((paid or {}).get(kind) or E.cost(kind, current["target"]))
         detail = {
             "kind": kind, "level": level, "max": C.MAX_LEVEL, "role": C.BUILDING_RULES[kind]["role"],
             "output": {r: round(v, 1) for r, v in E.building_output(kind, level).items()},
@@ -371,6 +405,7 @@ class Service:
         }
         if kind == "house":
             detail["population"] = E.population(level)
+            detail["eats"] = round(E.people_food(buildings), 1)
         if kind == "treasury":
             detail["storage"] = E.storage(buildings)
         if kind == "castle":
@@ -391,7 +426,7 @@ class Service:
             await self._settle(k, now)
             buildings, units = await self._parts(k["id"])
             queue = await self._queue(k["id"])
-            return {"building": self._detail(kind, buildings, queue, k),
+            return {"building": self._detail(kind, buildings, queue, k, await self._paid(k["id"])),
                     "kingdom": self._private_view(k, buildings, units, now, queue)}
 
     async def upgrade(self, user: dict, body: dict) -> dict:
@@ -434,7 +469,42 @@ class Service:
             queue = await self._queue(k["id"])
             result = {"kingdom": self._private_view(k, buildings, units, now, queue),
                       "started": {"kind": kind, "target": target, "finish": finish},
-                      "building": self._detail(kind, buildings, queue, k)}
+                      "building": self._detail(kind, buildings, queue, k, await self._paid(k["id"]))}
+            await self._remember(uid, rid, result, now)
+        return result
+
+    async def cancel(self, user: dict, body: dict) -> dict:
+        """إلغاء تطوير شغال: يرجع CANCEL_REFUND (50%) من اللي انصرف فعلاً، والمبنى يبقى بمستواه. معاملة وحدة + rid."""
+        uid = int(user["id"])
+        rid = self._rid(body)
+        kind = body.get("kind")
+        if not isinstance(kind, str) or kind not in C.BUILDING_RULES:
+            raise KingdomError("bad_request")
+        now = self.clock()
+        async with self.tx() as db:
+            replay = await self._replay(uid, rid)
+            if replay is not None:
+                return replay
+            k = await self._kingdom_row("world=? AND owner=?", (self.world_id, uid))
+            if k is None:
+                raise KingdomError("no_kingdom")
+            await self._settle(k, now)                    # خلص وقته؟ ← انطبق، وما فيه شي ينلغى
+            item = next((q for q in await self._queue(k["id"]) if q["kind"] == kind), None)
+            if item is None:
+                raise KingdomError("not_building")
+            back = self.refund((await self._paid(k["id"])).get(kind) or E.cost(kind, item["target"]))
+            await db.run("DELETE FROM zk_builds WHERE kingdom=? AND kind=?", (k["id"], kind))
+            if back:
+                await db.run(f"UPDATE zk_kingdoms SET {', '.join(f'{r}={r}+?' for r in back)} WHERE id=?",
+                             (*back.values(), k["id"]))
+            await self._event(k["id"], "cancelled", {"kind": kind, "level": item["target"], "refund": back}, now)
+            await self._op(uid, "cancel", {"kingdom": k["id"], "kind": kind, "level": item["target"], "refund": back}, now)
+            k = await self._kingdom_row("id=?", (k["id"],))
+            buildings, units = await self._parts(k["id"])
+            queue = await self._queue(k["id"])
+            result = {"kingdom": self._private_view(k, buildings, units, now, queue),
+                      "cancelled": {"kind": kind, "target": item["target"], "refund": back},
+                      "building": self._detail(kind, buildings, queue, k, await self._paid(k["id"]))}
             await self._remember(uid, rid, result, now)
         return result
 

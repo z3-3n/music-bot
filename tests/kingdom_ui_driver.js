@@ -1,6 +1,6 @@
 // مشغّل واجهة ZEENA KINGDOM الحقيقية (index.html + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
 // يستخدمه tests/test_kingdom_buildings.py — يضغط المباني فعلياً ويرجع النتائج JSON.
-// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after)
+// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after | cancel | hungry)
 "use strict";
 const path = require("path");
 const fs = require("fs");
@@ -97,6 +97,34 @@ async function main() {
     await until(() => $("b-why"), "sheet shows the reason");
     out.refusalSheet = { why: $("b-why").textContent, confirm: !!$("b-confirm") };
     out.resourcesAfterRefusal = [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
+  }
+  // المرحلة 2.2: بطاقة الغذاء (الإنتاج/الأكل/الجوع) — من السيرفر
+  out.foodCard = $("food").textContent;
+  out.foodHungry = $("food").classList.contains("hungry");
+  out.rates = Object.fromEntries([...d.querySelectorAll("#resources .res[data-res]")].map((el) => [el.dataset.res, el.querySelector(".r-r").textContent]));
+  out.unitsText = $("units").textContent;
+  const resNow = () => [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
+  if (SCENARIO === "cancel") {
+    // تطوير القلعة ← «إلغاء» ← تأكيد فيه المرتجع (50%) ← «رجوع» ما يسوي شي ← تأكيد الإلغاء
+    click(card("castle")); await until(() => $("b-up"), "castle upgrade button");
+    click($("b-up")); await until(() => $("b-confirm"), "confirm step");
+    click($("b-confirm"));
+    await until(() => $("b-stop"), "cancel button while building");
+    out.stopText = $("b-stop").textContent;
+    out.resourcesBuilding = resNow();
+    click($("b-stop")); await until(() => $("c-confirm"), "cancel confirm");
+    out.refundText = d.querySelector("#sheet-body .refund").textContent;
+    click($("c-back")); await until(() => $("b-stop"), "back from cancel");
+    out.afterBack = resNow();
+    click($("b-stop")); await until(() => $("c-confirm"), "cancel confirm again");
+    $("toast").classList.add("hidden");
+    click($("c-confirm"));
+    await until(() => !$("toast").classList.contains("hidden") && $("toast").textContent.includes("انلغى"), "cancel toast");
+    out.cancelToast = $("toast").textContent;
+    out.resourcesCancelled = resNow();
+    out.castleCardAfter = card("castle").textContent;
+    out.sheetAfterCancel = { up: $("b-up") ? $("b-up").textContent : null, stop: !!$("b-stop"),
+      why: $("b-why") ? $("b-why").textContent : null };
   }
   out.ok = errors.length === 0;
   process.stdout.write(JSON.stringify(out));

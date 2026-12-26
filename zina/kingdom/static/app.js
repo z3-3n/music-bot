@@ -19,6 +19,7 @@
     no_kingdom: "ما عندك مملكة", in_progress: "هذا المبنى يتطوّر الحين ⏳ انتظر يخلص",
     queue_full: "كل عمّال البناء مشغولين 👷 انتظر يخلص التطوير الحالي", max_level: "وصل لأعلى مستوى 🌟",
     need_castle: "تحتاج تطوّر القلعة أول 🏰", no_resources: "مواردك ما تكفي 💰",
+    not_building: "ما فيه تطوير شغال لهذا المبنى (يمكن خلص) ✅",
   };
   const TIPS = {
     kingdom: ["🏰 مملكتي", "هنا كل شي عن مملكتك: الموارد، المباني، الجيش، والقوة العامة.<br>" +
@@ -329,14 +330,34 @@
     $("top-emblem").textContent = k.emblem; $("top-name").textContent = k.name;
     $("top-sub").textContent = `مستوى ${k.level} • ${f.emblem} ${f.name}`;
     $("castle-art").innerHTML = castleSVG(k.color, k.emblem, k.level);
-    $("resources").innerHTML = S.cat.resources.map((r) =>
-      `<div class="res"><div class="r-e">${r.emoji}</div><div class="r-v">${fmt(k.resources[r.key])}</div><div class="r-n">${esc(r.name)}</div></div>`).join("");
+    $("resources").innerHTML = S.cat.resources.map((r) => {
+      const rate = Math.round((k.rates || {})[r.key] || 0);
+      const cls = rate < 0 ? " neg" : (rate === 0 ? " zero" : "");
+      return `<div class="res" data-res="${r.key}"><div class="r-e">${r.emoji}</div><div class="r-v">${fmt(k.resources[r.key])}</div>` +
+        `<div class="r-n">${esc(r.name)}</div><div class="r-r${cls}">${rate > 0 ? "+" : ""}${fmt(rate)}/س</div></div>`;
+    }).join("");
+    renderFood();
     $("st-power").textContent = fmt(k.power); $("st-cities").textContent = k.cities;
     $("st-spot").textContent = `(${k.x}, ${k.y})`; $("st-faction").textContent = `${f.emblem} ${f.name}`;
     renderBuildings();
     const umeta = Object.fromEntries(S.cat.units.map((u) => [u.key, u]));
-    $("units").innerHTML = k.units.map((u) => `<div class="unit"><span>${umeta[u.kind].emoji} ${esc(umeta[u.kind].name)}</span><b>${fmt(u.count)}</b></div>`).join("");
+    $("units").innerHTML = k.units.map((u) => { const eat = Math.round((umeta[u.kind].food || 0) * u.count);
+      return `<div class="unit"><span>${umeta[u.kind].emoji} ${esc(umeta[u.kind].name)}<span class="muted small"> • 🌾 ياكلون ${fmt(eat)}/س</span></span><b>${fmt(u.count)}</b></div>`; }).join("");
     renderShield();
+  }
+  /* المرحلة 2.2: الغذاء — الجيش والسكان ياكلون كل ساعة (الأرقام كلها من السيرفر) */
+  function renderFood() {
+    const f = S.k.food, el = $("food");
+    S.foodEnd = f && f.left != null ? nowSec() + f.left : null;      // يخلص الغذاء والواجهة مفتوحة ← آخر حالة من السيرفر
+    if (!f) { el.classList.add("hidden"); return; }
+    el.classList.remove("hidden"); el.classList.toggle("hungry", !!f.starving);
+    const net = Math.round(f.net), sign = net > 0 ? "+" : "";
+    let line;
+    if (f.starving) line = `<div class="f-warn">⚠️ الغذاء خلص! الجيش والسكان جوعانين — الضرايب نازلة ${f.tax_cut}% لين يرجع غذاء. طوّر المزارع 🌾</div>`;
+    else if (f.left != null) line = `<div class="f-warn">⏳ الأكل أكثر من الإنتاج — الغذاء يخلص بعد ${clock(f.left)}</div>`;
+    else line = `<div class="muted small">✅ المزارع تكفي الجيش والسكان</div>`;
+    el.innerHTML = `<div class="f-head"><span>🌾 الغذاء بالساعة</span><span class="f-net ${net < 0 ? "neg" : "pos"}">${sign}${fmt(net)}</span></div>` +
+      `<div class="muted small">🌾 إنتاج +${fmt(Math.round(f.made))} • ⚔️ الجيش ياكل ${fmt(Math.round(f.army))} • 👥 السكان ياكلون ${fmt(Math.round(f.people))}</div>` + line;
   }
   function setView(view) {
     S.view = view;
@@ -395,8 +416,9 @@
       const left = Number(el.dataset.finish) - nowSec();
       el.textContent = el.textContent.replace(/• .*$/, "• " + (left > 0 ? clock(left) : "يخلص الحين…"));
     }
-    if (S.nextFinish && nowSec() >= S.nextFinish + 1 && !tickBuilds.busy) {   // خلص تطوير ← آخر حالة من السيرفر
-      tickBuilds.busy = true; S.nextFinish = null;
+    const due = (S.nextFinish && nowSec() >= S.nextFinish + 1) || (S.foodEnd && nowSec() >= S.foodEnd + 1);
+    if (due && !tickBuilds.busy) {                       // خلص تطوير أو خلص الغذاء ← آخر حالة من السيرفر
+      tickBuilds.busy = true; S.nextFinish = null; S.foodEnd = null;
       refresh().finally(() => { tickBuilds.busy = false; });
     }
   }
@@ -411,7 +433,8 @@
     const rows = Object.entries(out || {}).filter(([, v]) => v > 0);
     return rows.length ? rows.map(([r, v]) => `${resName(r)} +${fmt(Math.round(v))}/ساعة`).join("<br>") : "";
   };
-  function buildingSheet(b, confirm) {
+  const refundText = (refund) => Object.entries(refund || {}).map(([r, v]) => `${resName(r)} ${fmt(v)}`).join("، ") || "ولا شي";
+  function buildingSheet(b, confirm, cancelAsk) {
     const m = S.cat.buildings.find((x) => x.key === b.kind), n = b.next, have = S.k.resources;
     let h = `<div class="info-head"><div class="info-emb" style="background:var(--bg)">${m.emoji}</div>` +
       `<div><h2 style="margin:0">${esc(m.name)}</h2><div class="muted">${b.level ? `⭐ المستوى ${b.level} من ${b.max}` : "غير مبني بعد"}</div></div></div>` +
@@ -419,6 +442,7 @@
     const prod = perHour(b.output);
     h += `<div class="card"><div class="stat-k">📦 الإنتاج الحين</div><b class="small">${prod || (b.level ? "ما ينتج موارد" : "—")}</b></div>`;
     if (b.population != null) h += `<div class="card"><div class="stat-k">👥 السكان</div><b>${fmt(b.population)}</b></div>`;
+    if (b.eats != null) h += `<div class="card"><div class="stat-k">🌾 ياكلون بالساعة</div><b>${fmt(Math.round(b.eats))}</b></div>`;
     if (b.storage != null) h += `<div class="card"><div class="stat-k">🗄️ المخزن لكل مورد</div><b>${fmt(b.storage)}</b></div>`;
     if (b.cap != null) h += `<div class="card"><div class="stat-k">📏 أعلى مستوى للمباني</div><b>${b.cap}</b></div>`;
     if (b.effect) h += `<div class="card"><div class="stat-k">✨ ${esc(b.effect.label)}</div><b>${fmt(b.effect.value)}</b></div>`;
@@ -427,6 +451,13 @@
     if (b.building) {
       h += `<div class="card" style="margin-bottom:10px">⏳ ${b.level ? "يتطوّر" : "ينبني"} للمستوى ${b.building.target} — يخلص بعد ` +
         `<b data-finish="${b.building.finish}">• ${clock(b.building.finish - nowSec())}</b></div>`;
+      if (cancelAsk) {
+        h += `<div class="card refund"><b>متأكد تلغي؟</b> يرجع لك ${S.cat.rules.refund_pct}% بس: ${refundText(b.building.refund)}` +
+          `<div class="muted small">والباقي يضيع، والمبنى يبقى بالمستوى ${b.level}.</div></div>` +
+          `<div class="b-actions"><button id="c-back" class="btn ghost">رجوع</button><button id="c-confirm" class="btn danger">✖ تأكيد الإلغاء</button></div>`;
+      } else {
+        h += `<button id="b-stop" class="btn danger wide">✖ إلغاء ${b.level ? "التطوير" : "البناء"} (يرجع ${S.cat.rules.refund_pct}%)</button>`;
+      }
     }
     if (n) {
       h += `<h3 style="margin:8px 0 6px">${b.level ? `⬆️ المستوى ${n.level}` : "🔨 البناء"} — التكلفة</h3><div class="cost">` +
@@ -435,7 +466,7 @@
         `<div class="c-row"><span>⏱️ الوقت</span><b>${clock(n.seconds)}</b><span></span></div></div>`;
       const after = [];
       const np = perHour(n.output); if (np) after.push(`📦 ${np}`);
-      if (n.population != null) after.push(`👥 السكان ${fmt(n.population)}`);
+      if (n.population != null) after.push(`👥 السكان ${fmt(n.population)}` + (n.eats != null ? ` (ياكلون 🌾 ${fmt(Math.round(n.eats))}/ساعة)` : ""));
       if (n.storage != null) after.push(`🗄️ المخزن ${fmt(n.storage)}`);
       if (n.cap != null) after.push(`📏 المباني لين المستوى ${n.cap}`);
       if (n.unlocks && n.unlocks.length) after.push("🔓 يفتح: " + n.unlocks.map((u) => esc(S.cat.buildings.find((x) => x.key === u).name)).join("، "));
@@ -459,12 +490,31 @@
     S.k = res.kingdom; renderKingdom(); showBuilding(res.building, false);
     if (!quiet) $("sheet").classList.remove("hidden");
   }
-  function showBuilding(b, confirm) {
-    $("sheet-body").innerHTML = buildingSheet(b, confirm);
+  function showBuilding(b, confirm, cancelAsk) {
+    $("sheet-body").innerHTML = buildingSheet(b, confirm, cancelAsk);
     const up = $("b-up"), ok = $("b-confirm"), back = $("b-cancel");
     if (up) up.onclick = () => { haptic(); showBuilding(b, true); };
     if (back) back.onclick = () => showBuilding(b, false);
     if (ok) ok.onclick = () => upgrade(b, ok);
+    const stop = $("b-stop"), cback = $("c-back"), cok = $("c-confirm");
+    if (stop) stop.onclick = () => { haptic(); showBuilding(b, false, true); };
+    if (cback) cback.onclick = () => showBuilding(b, false);
+    if (cok) cok.onclick = () => cancelBuild(b, cok);
+  }
+  async function cancelBuild(b, btn) {                  // المرحلة 2.2: الإلغاء — السيرفر يحسب المرتجع من اللي انصرف فعلاً
+    btn.disabled = true;
+    const id = S.pendingCancel && S.pendingCancel.kind === b.kind ? S.pendingCancel.rid : rid();
+    S.pendingCancel = { kind: b.kind, rid: id };
+    try {
+      const res = await api("cancel", { rid: id, kind: b.kind });
+      S.pendingCancel = null; haptic("heavy");
+      S.k = res.kingdom; renderKingdom(); showBuilding(res.building, false);
+      toast(`✖ انلغى — رجع لك: ${refundText(res.cancelled.refund)}`);
+    } catch (e) {
+      if (e.message !== "network") S.pendingCancel = null;
+      toast("❌ " + why(e));
+      openBuilding(b.kind, true);
+    }
   }
   async function upgrade(b, btn) {
     btn.disabled = true;

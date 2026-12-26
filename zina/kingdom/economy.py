@@ -37,13 +37,49 @@ def building_output(kind: str, level: int) -> dict[str, float]:
 
 
 def rates(buildings: dict) -> dict[str, float]:
-    """إنتاج المملكة كلها بالساعة لكل مورد."""
+    """إنتاج المملكة كلها بالساعة لكل مورد (قبل الأكل)."""
     total = {key: 0.0 for key in C.RESOURCE_KEYS}
     for kind, level in buildings.items():
         if kind in C.BUILDING_RULES:
             for res, amount in building_output(kind, level).items():
                 total[res] += amount
     return total
+
+
+# ─────────── المرحلة 2.2: الأكل والجوع ───────────
+def army_food(units: dict) -> float:
+    return sum(C.UNIT_FOOD.get(kind, 0.0) * max(0, int(count)) for kind, count in units.items())
+
+
+def people_food(buildings: dict) -> float:
+    return population(buildings.get("house", 0)) * C.FOOD_PER_PERSON
+
+
+def upkeep(buildings: dict, units: dict) -> float:
+    """كم غذاء تاكله المملكة بالساعة (الجيش + السكان)."""
+    return army_food(units) + people_food(buildings)
+
+
+def net_rates(buildings: dict, units: dict, starving: bool = False) -> dict[str, float]:
+    """الصافي بالساعة: الإنتاج ناقص أكل الغذاء؛ وقت الجوع ضرايب المنازل تنزل (STARVE_TAX)."""
+    out = rates(buildings)
+    out["food"] -= upkeep(buildings, units)
+    if starving and buildings.get("house", 0) > 0:
+        out["gold"] -= population(buildings["house"]) * C.TAX_PER_PERSON * (1 - C.STARVE_TAX)
+    return out
+
+
+def is_starving(resources: dict, buildings: dict, units: dict) -> bool:
+    return resources.get("food", 0.0) <= 0 and net_rates(buildings, units)["food"] < 0
+
+
+def food_left_seconds(resources: dict, buildings: dict, units: dict) -> int | None:
+    """بعد كم ثانية يخلص الغذاء (None = ما يخلص، الإنتاج يكفي)."""
+    net = net_rates(buildings, units)["food"]
+    food = resources.get("food", 0.0)
+    if net >= 0:
+        return None
+    return int(max(0.0, food) / -net * 3600)
 
 
 def storage(buildings: dict) -> int:
@@ -82,17 +118,32 @@ def missing(have: dict, price: dict) -> dict[str, int]:
             if math.floor(have.get(res, 0)) < amount}
 
 
-def produce(resources: dict, buildings: dict, seconds: float) -> dict[str, float]:
-    """الموارد بعد مدة بنفس المباني — الزيادة ما تتعدى المخزن (واللي فوقه من قبل ما ينقص)."""
+def _grow(resources: dict, per_hour: dict, cap: int, seconds: float) -> dict[str, float]:
+    out = dict(resources)
+    for res, rate in per_hour.items():
+        current = out.get(res, 0.0)
+        if rate > 0 and current < cap:
+            out[res] = min(cap, current + rate * seconds / 3600.0)
+        elif rate < 0 and current > 0:
+            out[res] = max(0.0, current + rate * seconds / 3600.0)
+    return out
+
+
+def produce(resources: dict, buildings: dict, seconds: float, units: dict | None = None) -> dict[str, float]:
+    """الموارد بعد مدة بنفس المباني — الزيادة ما تتعدى المخزن (واللي فوقه من قبل ما ينقص).
+    مع units: الجيش والسكان ياكلون الغذاء (ما ينزل تحت الصفر)، ومن لحظة ما يخلص ← ضرايب الجوع لباقي المدة."""
     if seconds <= 0:
         return dict(resources)
     cap = storage(buildings)
-    per_hour = rates(buildings)
-    out = dict(resources)
-    for res, rate in per_hour.items():
-        if rate <= 0:
-            continue
-        current = out.get(res, 0.0)
-        if current < cap:
-            out[res] = min(cap, current + rate * seconds / 3600.0)
+    if units is None:
+        return _grow(resources, rates(buildings), cap, seconds)
+    fed = net_rates(buildings, units)
+    if fed["food"] >= 0:
+        return _grow(resources, fed, cap, seconds)
+    until_empty = max(0.0, resources.get("food", 0.0)) / -fed["food"] * 3600.0
+    first = min(seconds, until_empty)
+    out = _grow(resources, fed, cap, first) if first > 0 else dict(resources)
+    if seconds > first:
+        out["food"] = 0.0                                  # (لو كان فيه كسور)
+        out = _grow(out, net_rates(buildings, units, starving=True), cap, seconds - first)
     return out
