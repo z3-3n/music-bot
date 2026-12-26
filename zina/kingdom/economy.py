@@ -96,7 +96,8 @@ def effect(kind: str, level: int) -> dict | None:
     if not data:
         return None
     key, label, per_level = data
-    return {"key": key, "label": label, "value": per_level * level, "later": C.BUILDING_RULES[kind]["later"]}
+    return {"key": key, "label": label, "value": per_level * level, "later": C.BUILDING_RULES[kind]["later"],
+            "active": bool(C.BUILDING_RULES[kind].get("active"))}
 
 
 def blocker(kind: str, target: int, buildings: dict) -> dict | None:

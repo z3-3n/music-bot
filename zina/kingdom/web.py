@@ -26,7 +26,7 @@ ACTIONS = {
     "me": (False, lambda user, body: _me(user)),
     "catalog": (False, lambda user, body: KINGDOM.catalog()),
     "map": (False, lambda user, body: KINGDOM.map_data()),
-    "info": (False, lambda user, body: KINGDOM.public_info(body.get("id"))),
+    "info": (False, lambda user, body: KINGDOM.public_info(body.get("id"), user["id"])),
     "check_name": (False, lambda user, body: KINGDOM.check_name(body.get("name"))),
     "suggest": (False, lambda user, body: KINGDOM.suggest_spot()),
     "create": (True, lambda user, body: KINGDOM.create(user, body)),
@@ -34,6 +34,10 @@ ACTIONS = {
     "building": (False, lambda user, body: KINGDOM.building_detail(user["id"], body.get("kind"))),
     "upgrade": (True, lambda user, body: KINGDOM.upgrade(user, body)),
     "cancel": (True, lambda user, body: KINGDOM.cancel(user, body)),
+    "train": (True, lambda user, body: KINGDOM.train(user, body)),
+    "cancel_train": (True, lambda user, body: KINGDOM.cancel_train(user, body)),
+    "attack": (True, lambda user, body: KINGDOM.attack(user, body)),
+    "reports": (False, lambda user, body: KINGDOM.reports(user["id"])),
 }
 
 

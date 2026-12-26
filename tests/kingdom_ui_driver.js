@@ -1,6 +1,6 @@
 // مشغّل واجهة ZEENA KINGDOM الحقيقية (index.html + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
 // يستخدمه tests/test_kingdom_buildings.py — يضغط المباني فعلياً ويرجع النتائج JSON.
-// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after | cancel | hungry)
+// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after | cancel | hungry | army | battle)
 "use strict";
 const path = require("path");
 const fs = require("fs");
@@ -125,6 +125,61 @@ async function main() {
     out.castleCardAfter = card("castle").textContent;
     out.sheetAfterCancel = { up: $("b-up") ? $("b-up").textContent : null, stop: !!$("b-stop"),
       why: $("b-why") ? $("b-why").textContent : null };
+  }
+  const toastHas = (txt) => !$("toast").classList.contains("hidden") && $("toast").textContent.includes(txt);
+  const unitCard = (kind) => d.querySelector(`#units .unit[data-unit="${kind}"]`);
+  if (SCENARIO === "army") {
+    // المرحلة 3: كل الوحدات الست ظاهرة وتنضغط؛ المقفولة تقول ليش؛ تدريب بتأكيد ← الطابور ← إلغاء بمرتجع
+    out.armySub = $("army-sub").textContent;
+    out.unitCards = [...d.querySelectorAll("#units .unit[data-unit]")].map((el) => el.dataset.unit);
+    click(unitCard("siege")); await until(() => visible("sheet") && $("u-why"), "locked unit reason");
+    out.siegeWhy = $("u-why").textContent; out.siegeText = $("sheet-body").textContent;
+    click($("sheet-close"));
+    click(unitCard("infantry").querySelector("span")); await until(() => $("u-train"), "train button");
+    out.infantryText = $("sheet-body").textContent;
+    $("u-count").value = "5"; $("u-count").dispatchEvent(new w.Event("change"));
+    await until(() => $("u-train") && $("u-train").textContent.includes("5"), "count 5");
+    out.trainButton = $("u-train").textContent;
+    out.costFor5 = $("sheet-body").querySelector(".cost").textContent;
+    click($("u-train")); await until(() => $("u-confirm"), "train confirm");
+    out.trainConfirm = d.querySelector("#sheet-body .confirm").textContent;
+    click($("u-back")); await until(() => $("u-train"), "back from train confirm");
+    out.afterTrainBack = resNow();
+    click($("u-train")); await until(() => $("u-confirm"), "train confirm again");
+    $("toast").classList.add("hidden");
+    click($("u-confirm")); await until(() => toastHas("بدأ تدريب"), "train toast");
+    out.trainToast = $("toast").textContent; out.resourcesTrained = resNow();
+    click($("sheet-close"));
+    await until(() => d.querySelector("#training .t-row"), "training row");
+    out.trainingRow = d.querySelector("#training .t-row").textContent;
+    click(d.querySelector("#training [data-cancel-train]")); await until(() => $("ct-confirm"), "cancel training confirm");
+    out.cancelTrainText = $("sheet-body").textContent;
+    $("toast").classList.add("hidden");
+    click($("ct-confirm")); await until(() => toastHas("انلغى التدريب"), "cancel training toast");
+    out.cancelTrainToast = $("toast").textContent; out.resourcesAfterCancelTrain = resNow();
+    out.trainingAfter = $("training").textContent;
+  }
+  if (SCENARIO === "battle") {
+    // مملكة ثانية هاجمتنا ← التقرير بسجل المعارك ← «رد الهجوم» ← نافذتها ← «⚔️ هجوم» ← اختيار الجنود ← التقرير
+    await until(() => d.querySelector("#reports .rep"), "reports list");
+    out.reportsText = $("reports").textContent;
+    click(d.querySelector("#reports .rep")); await until(() => $("r-enemy"), "report sheet");
+    out.defenseReport = $("sheet-body").textContent;
+    click($("r-enemy")); await until(() => $("i-attack") || $("i-why"), "enemy info");
+    out.enemyInfo = $("sheet-body").textContent;
+    click($("i-attack")); await until(() => $("a-go"), "attack sheet");
+    out.attackSheet = $("sheet-body").textContent;
+    out.goDisabledAtZero = $("a-go").disabled;
+    out.defenderPickable = !!d.querySelector('#sheet-body [data-pick="defender"]');
+    click(d.querySelector('#sheet-body [data-all="infantry"]')); await until(() => $("a-go") && !$("a-go").disabled, "picked infantry");
+    $("toast").classList.add("hidden");
+    click($("a-go")); await until(() => d.querySelector("#sheet-body .result"), "battle result");
+    out.attackReport = $("sheet-body").textContent;
+    await until(() => toastHas("المعركة"), "battle toast");
+    out.battleToast = $("toast").textContent;
+    await until(() => d.querySelectorAll("#reports .rep").length >= 2, "two reports");
+    out.reportsAfter = [...d.querySelectorAll("#reports .rep")].map((el) => el.textContent);
+    out.unitsAfter = $("units").textContent;
   }
   out.ok = errors.length === 0;
   process.stdout.write(JSON.stringify(out));

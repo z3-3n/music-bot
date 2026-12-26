@@ -93,13 +93,15 @@ BUILDING_RULES = {
     "market": {"cost": {"gold": 150, "wood": 200, "stone": 150}, "time": 60, "castle": 2,
                "role": "التجارة وتبادل الموارد", "effect": ("trade", "عروض تجارة", 1), "later": "التجارة"},
     "barracks": {"cost": {"gold": 120, "wood": 220, "stone": 160, "iron": 40}, "time": 60, "castle": 2,
-                 "role": "تدريب الجيش", "effect": ("train", "سرعة التدريب %", 5), "later": "الجيش"},
+                 "role": "تدريب الجيش (كل مستوى أسرع 5% ودفعة أكبر)", "effect": ("train", "سرعة التدريب %", 5),
+                 "later": "الجيش", "active": True},
     "defense": {"cost": {"gold": 160, "wood": 180, "stone": 260, "iron": 60}, "time": 75, "castle": 3,
-                "role": "يقوّي دفاعات المملكة", "effect": ("defense", "دفاع %", 5), "later": "المعارك"},
+                "role": "يقوّي دفاعات المملكة", "effect": ("defense", "دفاع %", 5), "later": "المعارك", "active": True},
     "academy": {"cost": {"gold": 200, "wood": 240, "stone": 200, "iron": 40}, "time": 90, "castle": 4,
                 "role": "يفتح الترقيات والتقنيات", "effect": ("research", "أبحاث متاحة", 1), "later": "الأبحاث"},
     "workshop": {"cost": {"gold": 180, "wood": 260, "stone": 200, "iron": 80}, "time": 90, "castle": 5,
-                 "role": "تصنع معدات الجيش", "effect": ("gear", "قوة المعدات %", 3), "later": "الجيش"},
+                 "role": "تصنع معدات الجيش (هجوم الجيش أقوى)", "effect": ("gear", "قوة المعدات %", 3), "later": "الجيش",
+                 "active": True},
 }
 
 # ─────────── الوحدات (التكلفة والتدريب والمعارك بالمرحلة 3) ───────────
@@ -125,6 +127,43 @@ FOOD_PER_PERSON = 0.2              # كل ساكن ياكل 0.2 غذاء بال�
 STARVE_TAX = 0.5                   # وقت الجوع: الضرايب × 0.5
 CANCEL_REFUND = 0.5                # إلغاء تطوير شغال ← يرجع 50% من اللي انصرف عليه (لو فوق المخزن ما يضيع)
 
+# ─────────── المرحلة 3: الجيش والمعارك ───────────
+# cost: تكلفة الجندي الواحد • time: ثواني الجندي الواحد (قبل سرعة الثكنات) • barracks: أقل مستوى ثكنات
+# atk/def: الهجوم والدفاع • carry: كم يشيل من الغنايم • strong: يتفوّق على مين (+ADVANTAGE حسب نسبتهم بجيش الخصم)
+# attack=False: للدفاع بس (ما يطلع بهجوم)
+UNIT_RULES = {
+    "infantry": {"cost": {"gold": 30, "food": 20, "iron": 5}, "time": 20, "barracks": 1, "atk": 10, "def": 8,
+                 "carry": 20, "strong": "cavalry", "attack": True},
+    "guard": {"cost": {"gold": 40, "wood": 10, "iron": 15}, "time": 30, "barracks": 1, "atk": 6, "def": 14,
+              "carry": 10, "strong": "infantry", "attack": True},
+    "scout": {"cost": {"gold": 25, "food": 10}, "time": 15, "barracks": 2, "atk": 3, "def": 2,
+              "carry": 5, "strong": None, "attack": True},
+    "defender": {"cost": {"gold": 60, "stone": 40, "iron": 20}, "time": 45, "barracks": 2, "atk": 4, "def": 20,
+                 "carry": 0, "strong": "cavalry", "attack": False},
+    "cavalry": {"cost": {"gold": 80, "food": 40, "iron": 25}, "time": 60, "barracks": 3, "atk": 22, "def": 10,
+                "carry": 40, "strong": "siege", "attack": True},
+    "siege": {"cost": {"gold": 120, "wood": 120, "iron": 40}, "time": 120, "barracks": 5, "atk": 30, "def": 3,
+              "carry": 15, "strong": "defender", "attack": True},
+}
+TRAIN_BATCH_BASE = 10              # أكبر دفعة تدريب = 10 + 10 × مستوى الثكنات
+TRAIN_BATCH_PER_LEVEL = 10
+TRAIN_QUEUE = 3                    # دفعات تدريب بالطابور (ورا بعض)
+TRAIN_SPEED_CAP = 0.75             # سرعة الثكنات (5% لكل مستوى) بحد أقصى 75%
+ADVANTAGE = 0.5                    # التفوّق: +50% × نسبة الوحدة اللي يتفوّق عليها بجيش الخصم
+CASTLE_WALL = 40                   # دفاع ثابت من القلعة لكل مستوى (المملكة بدون جيش مو صفر)
+HUNGRY_POWER = 0.75                # الجيش الجوعان يقاتل بـ75% من قوته
+LUCK = 0.10                        # حظ المعركة ±10% (من السيرفر)
+SIEGE_BREAK = 0.5                  # الحصار يكسر لين 50% من مكافأة مركز الدفاع (حسب نسبته بالهجوم)
+LOSS_WIN = (0.05, 0.10)            # خسارة الفايز = 5% + 10% × تقارب القوتين  (5–15%)
+LOSS_LOSE = (0.20, 0.15)           # خسارة الخسران = 20% + 15% × تقارب القوتين (20–35%)
+LOOT_SHARE = 0.20                  # النهب ≤ 20% من الموارد غير المحمية
+PROTECTED_SHARE = 0.30             # 30% من المخزن محمي ما ينهب (الخزينة تكبّر المخزن ← تحمي أكثر)
+MIN_TARGET_POWER = 0.40            # ما تهاجم مملكة قوتها أقل من 40% من قوتك
+ATTACKS_PER_TARGET = 3             # حد 3 هجمات على نفس المملكة كل 24 ساعة
+SHIELD_HOURS = 4                   # درع 4 ساعات بعد خسارة كبيرة
+SHIELD_LOSS = 0.25                 # «خسارة كبيرة» = راح 25% أو أكثر من جيش المدافع
+REPORTS_KEEP = 30                  # آخر 30 تقرير معركة بالواجهة
+
 # ─────────── الحدود ───────────
 API_PER_MIN_USER = 120
 API_WRITES_PER_MIN_USER = 30
@@ -133,4 +172,4 @@ MAX_BODY = 4096
 REQUEST_KEEP_SECONDS = 2 * 24 * 3600   # سجل منع التكرار (rid) يبقى يومين
 
 # أقسام لها شرح أول دخول
-SECTIONS = ("kingdom", "map")
+SECTIONS = ("kingdom", "map", "army")

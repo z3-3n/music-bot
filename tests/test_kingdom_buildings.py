@@ -203,7 +203,7 @@ class BuildingServiceTests(ServiceCase):
         row = await self.svc.store.one("SELECT level FROM zk_buildings WHERE kingdom=? AND kind='castle'", (self.k["id"],))
         self.assertEqual(row[0], 2)
         self.assertEqual((await self.svc.building_detail(A["id"], "castle"))["building"]["level"], 2)
-        self.assertEqual(await self.svc.store.schema_version(), 2)
+        self.assertEqual(await self.svc.store.schema_version(), MIGRATIONS[-1][0])        # (آخر ترقية — صارت 3 بالمرحلة 3)
 
     async def test_old_v1_database_upgrades_without_losing_anything(self):
         """قاعدة السيرفر الحالية (v1 من المرحلة 1) ← تنفتح بالكود الجديد: تنضاف zk_builds بس، وكل شي باقي."""
