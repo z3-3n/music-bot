@@ -19,11 +19,21 @@
     no_kingdom: "ما عندك مملكة", in_progress: "هذا المبنى يتطوّر الحين ⏳ انتظر يخلص",
     queue_full: "كل عمّال البناء مشغولين 👷 انتظر يخلص التطوير الحالي", max_level: "وصل لأعلى مستوى 🌟",
     need_castle: "تحتاج تطوّر القلعة أول 🏰", no_resources: "مواردك ما تكفي 💰",
+    not_building: "ما فيه تطوير شغال لهذا المبنى (يمكن خلص) ✅",
+    need_barracks: "تحتاج تطوّر الثكنات أول ⚔️", batch_too_big: "الدفعة أكبر من طاقة الثكنات",
+    train_queue_full: "طابور التدريب مليان ⏳ انتظر تخلص دفعة", hungry: "الجيش جوعان 🌾 — وفّر غذاء قبل التدريب",
+    not_training: "ما فيه دفعة تدريب بهذا الرقم (يمكن خلصت) ✅", self_attack: "ما تهاجم مملكتك 😅",
+    target_protected: "هالمملكة تحت حماية المبتدئ 🛡️", target_shielded: "هالمملكة عليها درع بعد خسارة كبيرة 🛡️",
+    too_weak: "هالمملكة أضعف منك بكثير — ما ينفع تهاجمها", attack_limit: "هاجمتها 3 مرات اليوم — ارجع بكرة",
+    no_units: "اختار جنود للهجوم", not_enough_units: "ما عندك جنود بهالعدد", cant_attack_with: "المدافعين للدفاع بس 🏯",
   };
   const TIPS = {
     kingdom: ["🏰 مملكتي", "هنا كل شي عن مملكتك: الموارد، المباني، الجيش، والقوة العامة.<br>" +
       "مملكتك محفوظة بالسيرفر وتكمل حتى وأنت طالع — ارجع متى ما بغيت تلقاها مثل ما تركتها.<br>" +
       "🛡️ الحماية تمنع أحد يهاجمك بأول أيامك."],
+    army: ["⚔️ الجيش", "اضغط أي وحدة تشوف قوتها ودرّب منها (الثكنات تحدد أكبر دفعة وسرعتها).<br>" +
+      "كل جندي ياكل غذاء بالساعة — انتبه للمزارع.<br>" +
+      "للهجوم: افتح الخريطة واضغط مملكة ← «⚔️ هجوم». المعركة من السيرفر، الخسائر محدودة، ولا تنمحي مملكة أبداً."],
     map: ["🗺️ خريطة العالم", "اسحب بإصبعك للتنقل، وكبّر وصغّر بإصبعين أو بالأزرار.<br>" +
       "كل لون أرض مملكة، والقلعة عاصمتها — اضغطها تشوف معلوماتها العامة.<br>" +
       "الوسط الذهبي «أرض الحياد»، والمربعات اللامعة موارد طبيعية للتوسع."],
@@ -313,7 +323,7 @@
   /* ═══════════ اللعبة ═══════════ */
   let worldMap = null, clockTimer = null;
   function enterGame() {
-    show("game"); renderKingdom(); setView(S.view);
+    show("game"); renderKingdom(); setView(S.view); loadReports();
     clearInterval(clockTimer); clockTimer = setInterval(tick, 1000);
   }
   function tick() { renderShield(); tickBuilds(); }
@@ -329,14 +339,32 @@
     $("top-emblem").textContent = k.emblem; $("top-name").textContent = k.name;
     $("top-sub").textContent = `مستوى ${k.level} • ${f.emblem} ${f.name}`;
     $("castle-art").innerHTML = castleSVG(k.color, k.emblem, k.level);
-    $("resources").innerHTML = S.cat.resources.map((r) =>
-      `<div class="res"><div class="r-e">${r.emoji}</div><div class="r-v">${fmt(k.resources[r.key])}</div><div class="r-n">${esc(r.name)}</div></div>`).join("");
+    $("resources").innerHTML = S.cat.resources.map((r) => {
+      const rate = Math.round((k.rates || {})[r.key] || 0);
+      const cls = rate < 0 ? " neg" : (rate === 0 ? " zero" : "");
+      return `<div class="res" data-res="${r.key}"><div class="r-e">${r.emoji}</div><div class="r-v">${fmt(k.resources[r.key])}</div>` +
+        `<div class="r-n">${esc(r.name)}</div><div class="r-r${cls}">${rate > 0 ? "+" : ""}${fmt(rate)}/س</div></div>`;
+    }).join("");
+    renderFood();
     $("st-power").textContent = fmt(k.power); $("st-cities").textContent = k.cities;
     $("st-spot").textContent = `(${k.x}, ${k.y})`; $("st-faction").textContent = `${f.emblem} ${f.name}`;
     renderBuildings();
-    const umeta = Object.fromEntries(S.cat.units.map((u) => [u.key, u]));
-    $("units").innerHTML = k.units.map((u) => `<div class="unit"><span>${umeta[u.kind].emoji} ${esc(umeta[u.kind].name)}</span><b>${fmt(u.count)}</b></div>`).join("");
+    renderArmy();
     renderShield();
+  }
+  /* المرحلة 2.2: الغذاء — الجيش والسكان ياكلون كل ساعة (الأرقام كلها من السيرفر) */
+  function renderFood() {
+    const f = S.k.food, el = $("food");
+    S.foodEnd = f && f.left != null ? nowSec() + f.left : null;      // يخلص الغذاء والواجهة مفتوحة ← آخر حالة من السيرفر
+    if (!f) { el.classList.add("hidden"); return; }
+    el.classList.remove("hidden"); el.classList.toggle("hungry", !!f.starving);
+    const net = Math.round(f.net), sign = net > 0 ? "+" : "";
+    let line;
+    if (f.starving) line = `<div class="f-warn">⚠️ الغذاء خلص! الجيش والسكان جوعانين — الضرايب نازلة ${f.tax_cut}% لين يرجع غذاء. طوّر المزارع 🌾</div>`;
+    else if (f.left != null) line = `<div class="f-warn">⏳ الأكل أكثر من الإنتاج — الغذاء يخلص بعد ${clock(f.left)}</div>`;
+    else line = `<div class="muted small">✅ المزارع تكفي الجيش والسكان</div>`;
+    el.innerHTML = `<div class="f-head"><span>🌾 الغذاء بالساعة</span><span class="f-net ${net < 0 ? "neg" : "pos"}">${sign}${fmt(net)}</span></div>` +
+      `<div class="muted small">🌾 إنتاج +${fmt(Math.round(f.made))} • ⚔️ الجيش ياكل ${fmt(Math.round(f.army))} • 👥 السكان ياكلون ${fmt(Math.round(f.people))}</div>` + line;
   }
   function setView(view) {
     S.view = view;
@@ -375,6 +403,9 @@
     const d = e.data || {};
     if (e.message === "need_castle" && d.level) return `🏰 تحتاج القلعة مستوى ${d.level} أول`;
     if (e.message === "no_resources" && d.missing) return "💰 ناقصك: " + Object.entries(d.missing).map(([r, n]) => `${resName(r)} ${fmt(n)}`).join("، ");
+    if (e.message === "need_barracks" && d.level) return `⚔️ تحتاج الثكنات مستوى ${d.level} أول`;
+    if (e.message === "batch_too_big" && d.max) return `⚔️ أكبر دفعة الحين ${fmt(d.max)} (طوّر الثكنات تكبر)`;
+    if (e.message === "not_enough_units" && d.missing) return "⚔️ ناقصك جنود: " + Object.entries(d.missing).map(([u, n]) => `${unitName(u)} ${fmt(n)}`).join("، ");
     return reason(e.message);
   }
   function renderBuildings() {
@@ -395,15 +426,17 @@
       const left = Number(el.dataset.finish) - nowSec();
       el.textContent = el.textContent.replace(/• .*$/, "• " + (left > 0 ? clock(left) : "يخلص الحين…"));
     }
-    if (S.nextFinish && nowSec() >= S.nextFinish + 1 && !tickBuilds.busy) {   // خلص تطوير ← آخر حالة من السيرفر
-      tickBuilds.busy = true; S.nextFinish = null;
+    const due = (S.nextFinish && nowSec() >= S.nextFinish + 1) || (S.foodEnd && nowSec() >= S.foodEnd + 1) ||
+      (S.nextTrain && nowSec() >= S.nextTrain + 1);
+    if (due && !tickBuilds.busy) {                       // خلص تطوير أو تدريب أو الغذاء ← آخر حالة من السيرفر
+      tickBuilds.busy = true; S.nextFinish = null; S.foodEnd = null; S.nextTrain = null;
       refresh().finally(() => { tickBuilds.busy = false; });
     }
   }
   async function refresh() {
     try {
       const me = await api("me");
-      if (me.kingdom) { S.k = me.kingdom; S.skew = me.now * 1000 - Date.now(); renderKingdom(); }
+      if (me.kingdom) { S.k = me.kingdom; S.skew = me.now * 1000 - Date.now(); renderKingdom(); loadReports(); }
       if (S.open && !$("sheet").classList.contains("hidden")) openBuilding(S.open, true);
     } catch (e) { /* */ }
   }
@@ -411,7 +444,8 @@
     const rows = Object.entries(out || {}).filter(([, v]) => v > 0);
     return rows.length ? rows.map(([r, v]) => `${resName(r)} +${fmt(Math.round(v))}/ساعة`).join("<br>") : "";
   };
-  function buildingSheet(b, confirm) {
+  const refundText = (refund) => Object.entries(refund || {}).map(([r, v]) => `${resName(r)} ${fmt(v)}`).join("، ") || "ولا شي";
+  function buildingSheet(b, confirm, cancelAsk) {
     const m = S.cat.buildings.find((x) => x.key === b.kind), n = b.next, have = S.k.resources;
     let h = `<div class="info-head"><div class="info-emb" style="background:var(--bg)">${m.emoji}</div>` +
       `<div><h2 style="margin:0">${esc(m.name)}</h2><div class="muted">${b.level ? `⭐ المستوى ${b.level} من ${b.max}` : "غير مبني بعد"}</div></div></div>` +
@@ -419,14 +453,24 @@
     const prod = perHour(b.output);
     h += `<div class="card"><div class="stat-k">📦 الإنتاج الحين</div><b class="small">${prod || (b.level ? "ما ينتج موارد" : "—")}</b></div>`;
     if (b.population != null) h += `<div class="card"><div class="stat-k">👥 السكان</div><b>${fmt(b.population)}</b></div>`;
+    if (b.eats != null) h += `<div class="card"><div class="stat-k">🌾 ياكلون بالساعة</div><b>${fmt(Math.round(b.eats))}</b></div>`;
     if (b.storage != null) h += `<div class="card"><div class="stat-k">🗄️ المخزن لكل مورد</div><b>${fmt(b.storage)}</b></div>`;
     if (b.cap != null) h += `<div class="card"><div class="stat-k">📏 أعلى مستوى للمباني</div><b>${b.cap}</b></div>`;
     if (b.effect) h += `<div class="card"><div class="stat-k">✨ ${esc(b.effect.label)}</div><b>${fmt(b.effect.value)}</b></div>`;
     h += `</div>`;
-    if (b.effect || (n && n.effect)) h += `<p class="muted small">ℹ️ أثر هذا المبنى يشتغل لما ينفتح قسم «${esc((b.effect || n.effect).later)}»، وتطويره من الحين محفوظ لك.</p>`;
+    const eff = b.effect || (n && n.effect);
+    if (eff && !eff.active) h += `<p class="muted small">ℹ️ أثر هذا المبنى يشتغل لما ينفتح قسم «${esc(eff.later)}»، وتطويره من الحين محفوظ لك.</p>`;
+    else if (eff) h += `<p class="muted small">✅ أثر هذا المبنى شغال بقسم «${esc(eff.later)}».</p>`;
     if (b.building) {
       h += `<div class="card" style="margin-bottom:10px">⏳ ${b.level ? "يتطوّر" : "ينبني"} للمستوى ${b.building.target} — يخلص بعد ` +
         `<b data-finish="${b.building.finish}">• ${clock(b.building.finish - nowSec())}</b></div>`;
+      if (cancelAsk) {
+        h += `<div class="card refund"><b>متأكد تلغي؟</b> يرجع لك ${S.cat.rules.refund_pct}% بس: ${refundText(b.building.refund)}` +
+          `<div class="muted small">والباقي يضيع، والمبنى يبقى بالمستوى ${b.level}.</div></div>` +
+          `<div class="b-actions"><button id="c-back" class="btn ghost">رجوع</button><button id="c-confirm" class="btn danger">✖ تأكيد الإلغاء</button></div>`;
+      } else {
+        h += `<button id="b-stop" class="btn danger wide">✖ إلغاء ${b.level ? "التطوير" : "البناء"} (يرجع ${S.cat.rules.refund_pct}%)</button>`;
+      }
     }
     if (n) {
       h += `<h3 style="margin:8px 0 6px">${b.level ? `⬆️ المستوى ${n.level}` : "🔨 البناء"} — التكلفة</h3><div class="cost">` +
@@ -435,7 +479,7 @@
         `<div class="c-row"><span>⏱️ الوقت</span><b>${clock(n.seconds)}</b><span></span></div></div>`;
       const after = [];
       const np = perHour(n.output); if (np) after.push(`📦 ${np}`);
-      if (n.population != null) after.push(`👥 السكان ${fmt(n.population)}`);
+      if (n.population != null) after.push(`👥 السكان ${fmt(n.population)}` + (n.eats != null ? ` (ياكلون 🌾 ${fmt(Math.round(n.eats))}/ساعة)` : ""));
       if (n.storage != null) after.push(`🗄️ المخزن ${fmt(n.storage)}`);
       if (n.cap != null) after.push(`📏 المباني لين المستوى ${n.cap}`);
       if (n.unlocks && n.unlocks.length) after.push("🔓 يفتح: " + n.unlocks.map((u) => esc(S.cat.buildings.find((x) => x.key === u).name)).join("، "));
@@ -459,12 +503,31 @@
     S.k = res.kingdom; renderKingdom(); showBuilding(res.building, false);
     if (!quiet) $("sheet").classList.remove("hidden");
   }
-  function showBuilding(b, confirm) {
-    $("sheet-body").innerHTML = buildingSheet(b, confirm);
+  function showBuilding(b, confirm, cancelAsk) {
+    $("sheet-body").innerHTML = buildingSheet(b, confirm, cancelAsk);
     const up = $("b-up"), ok = $("b-confirm"), back = $("b-cancel");
     if (up) up.onclick = () => { haptic(); showBuilding(b, true); };
     if (back) back.onclick = () => showBuilding(b, false);
     if (ok) ok.onclick = () => upgrade(b, ok);
+    const stop = $("b-stop"), cback = $("c-back"), cok = $("c-confirm");
+    if (stop) stop.onclick = () => { haptic(); showBuilding(b, false, true); };
+    if (cback) cback.onclick = () => showBuilding(b, false);
+    if (cok) cok.onclick = () => cancelBuild(b, cok);
+  }
+  async function cancelBuild(b, btn) {                  // المرحلة 2.2: الإلغاء — السيرفر يحسب المرتجع من اللي انصرف فعلاً
+    btn.disabled = true;
+    const id = S.pendingCancel && S.pendingCancel.kind === b.kind ? S.pendingCancel.rid : rid();
+    S.pendingCancel = { kind: b.kind, rid: id };
+    try {
+      const res = await api("cancel", { rid: id, kind: b.kind });
+      S.pendingCancel = null; haptic("heavy");
+      S.k = res.kingdom; renderKingdom(); showBuilding(res.building, false);
+      toast(`✖ انلغى — رجع لك: ${refundText(res.cancelled.refund)}`);
+    } catch (e) {
+      if (e.message !== "network") S.pendingCancel = null;
+      toast("❌ " + why(e));
+      openBuilding(b.kind, true);
+    }
   }
   async function upgrade(b, btn) {
     btn.disabled = true;
@@ -484,6 +547,176 @@
   $("buildings").onclick = (e) => { const el = e.target.closest(".bld[data-kind]"); if (el) { haptic(); openBuilding(el.dataset.kind); } };
   $("buildings").onkeydown = (e) => { const el = e.target.closest(".bld[data-kind]"); if (el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openBuilding(el.dataset.kind); } };
 
+  /* ═══════════ المرحلة 3: الجيش (التدريب) والمعارك ═══════════ */
+  const unitMeta = (key) => S.cat.units.find((u) => u.key === key) || { emoji: "", name: key, cost: {} };
+  const unitName = (key) => { const u = unitMeta(key); return `${u.emoji} ${esc(u.name)}`; };
+  const countOf = (key) => ((S.k.units.find((u) => u.kind === key) || {}).count || 0);
+  const unitsText = (map) => Object.entries(map || {}).filter(([, n]) => n > 0).map(([u, n]) => `${unitName(u)} ${fmt(n)}`).join("، ") || "ولا أحد";
+  function renderArmy() {
+    const k = S.k, barracks = levelOf("barracks");
+    $("army-sub").textContent = barracks ? `⚔️ الثكنات مستوى ${barracks} • أكبر دفعة ${fmt(k.batch_max)} • أسرع ${k.train_speed}%` :
+      "🔒 ابنِ الثكنات (من القلعة 2) عشان تدرّب جنود";
+    $("training").innerHTML = (k.training || []).map((t, i) =>
+      `<div class="t-row" data-train="${t.id}"><span>⏳ ${unitName(t.kind)} × ${fmt(t.count)}<span class="muted small" data-finish="${t.finish}"> • ${clock(t.finish - nowSec())}</span>` +
+      `${i && t.started > nowSec() ? `<span class="muted small"> (بالطابور)</span>` : ""}</span>` +
+      `<button class="btn danger" data-cancel-train="${t.id}">✖</button></div>`).join("");
+    $("units").innerHTML = S.cat.units.map((u) => {
+      const n = countOf(u.key), locked = barracks < u.barracks;
+      return `<div class="unit tap${locked && !n ? " off" : ""}" role="button" tabindex="0" data-unit="${u.key}"><span>${u.emoji} ${esc(u.name)}` +
+        `<span class="u-stats">⚔️ ${u.atk} • 🛡️ ${u.def} • 🌾 ياكلون ${fmt(Math.round(u.food * n))}/س${locked ? ` • 🔒 ثكنات ${u.barracks}` : ""}</span></span><b>${fmt(n)}</b></div>`;
+    }).join("");
+    if (k.training && k.training.length) S.nextTrain = Math.min(...k.training.map((t) => t.finish)); else S.nextTrain = null;
+  }
+  function trainMax(u) {                              // أكبر عدد تقدر تدرّبه الحين (الموارد + طاقة الثكنات) — للعرض بس
+    let n = S.k.batch_max || 0;
+    for (const [r, c] of Object.entries(u.cost)) n = Math.min(n, Math.floor((S.k.resources[r] || 0) / c));
+    return Math.max(0, n);
+  }
+  function unitSheet(key, count, confirm) {
+    const u = unitMeta(key), have = S.k.resources, barracks = levelOf("barracks");
+    const secs = Math.max(1, Math.ceil(u.time * count * (1 - (S.k.train_speed || 0) / 100)));
+    let h = `<div class="info-head"><div class="info-emb" style="background:var(--bg)">${u.emoji}</div><div><h2 style="margin:0">${esc(u.name)}</h2>` +
+      `<div class="muted">عندك ${fmt(countOf(key))}</div></div></div><div class="info-rows">` +
+      `<div class="card"><div class="stat-k">⚔️ الهجوم</div><b>${u.atk}</b></div><div class="card"><div class="stat-k">🛡️ الدفاع</div><b>${u.def}</b></div>` +
+      `<div class="card"><div class="stat-k">🌾 ياكل بالساعة</div><b>${u.food}</b></div><div class="card"><div class="stat-k">🎒 يشيل غنايم</div><b>${u.carry}</b></div>` +
+      `<div class="card"><div class="stat-k">💪 يتفوّق على</div><b>${u.strong ? unitName(u.strong) : "—"}</b></div>` +
+      `<div class="card"><div class="stat-k">🏹 يطلع بهجوم؟</div><b>${u.attack ? "نعم" : "لا (دفاع بس)"}</b></div></div>`;
+    if (barracks < u.barracks) return h + `<div class="b-no" id="u-why">⚔️ تحتاج الثكنات مستوى ${u.barracks} أول</div>`;
+    if ((S.k.training || []).length >= S.k.train_queue) return h + `<div class="b-no" id="u-why">${reason("train_queue_full")}</div>`;
+    if (S.k.food && S.k.food.starving) return h + `<div class="b-no" id="u-why">${reason("hungry")}</div>`;
+    h += `<h3 style="margin:8px 0 6px">🏋️ تدريب</h3><div class="counter"><button class="btn ghost" id="u-minus">−</button>` +
+      `<input id="u-count" class="input" type="number" inputmode="numeric" min="1" max="${S.k.batch_max}" value="${count}">` +
+      `<button class="btn ghost" id="u-plus">＋</button><button class="btn ghost" id="u-max">الأقصى</button></div><div class="cost">` +
+      Object.entries(u.cost).map(([r, c]) => { const need = c * count, ok = (have[r] || 0) >= need;
+        return `<div class="c-row ${ok ? "ok" : "no"}"><span>${resName(r)}</span><b>${fmt(need)}</b><span class="small">${ok ? "✅" : `❌ عندك ${fmt(have[r] || 0)}`}</span></div>`; }).join("") +
+      `<div class="c-row"><span>⏱️ الوقت</span><b>${clock(secs)}</b><span></span></div></div>`;
+    if (confirm) {
+      h += `<div class="card confirm"><b>متأكد؟</b> تدريب ${fmt(count)} ${esc(u.name)} — بينخصم ${Object.entries(u.cost).map(([r, c]) => `${resName(r)} ${fmt(c * count)}`).join("، ")}</div>` +
+        `<div class="b-actions"><button id="u-back" class="btn ghost">رجوع</button><button id="u-confirm" class="btn">✅ تأكيد التدريب</button></div>`;
+    } else h += `<button id="u-train" class="btn wide"${count >= 1 && count <= trainMax(u) ? "" : " disabled"}>🏋️ درّب ${fmt(count)}</button>`;
+    return h;
+  }
+  function showUnit(key, count, confirm) {
+    S.unitCount = count;
+    $("sheet-body").innerHTML = unitSheet(key, count, confirm);
+    const u = unitMeta(key), set = (n) => showUnit(key, Math.max(1, Math.min(S.k.batch_max || 1, n || 1)), false);
+    const input = $("u-count");
+    if (input) input.onchange = () => set(parseInt(input.value, 10));
+    if ($("u-minus")) $("u-minus").onclick = () => set(count - 1);
+    if ($("u-plus")) $("u-plus").onclick = () => set(count + 1);
+    if ($("u-max")) $("u-max").onclick = () => set(trainMax(u));
+    if ($("u-train")) $("u-train").onclick = () => { haptic(); showUnit(key, count, true); };
+    if ($("u-back")) $("u-back").onclick = () => showUnit(key, count, false);
+    if ($("u-confirm")) $("u-confirm").onclick = () => trainUnits(key, count, $("u-confirm"));
+  }
+  function openUnit(key) {
+    S.open = null; showUnit(key, Math.max(1, Math.min(10, trainMax(unitMeta(key)) || 1)), false);
+    $("sheet").classList.remove("hidden"); tip("army");
+  }
+  async function trainUnits(key, count, btn) {
+    btn.disabled = true;
+    const id = S.pendingTrain && S.pendingTrain.key === `${key}:${count}` ? S.pendingTrain.rid : rid();
+    S.pendingTrain = { key: `${key}:${count}`, rid: id };
+    try {
+      const res = await api("train", { rid: id, kind: key, count });
+      S.pendingTrain = null; haptic("heavy"); S.k = res.kingdom; renderKingdom(); showUnit(key, count, false);
+      toast(`✅ بدأ تدريب ${fmt(count)} ${unitMeta(key).name} — يخلص بعد ${clock(res.started.finish - nowSec())}`);
+    } catch (e) {
+      if (e.message !== "network") S.pendingTrain = null;
+      toast("❌ " + why(e)); await refresh(); showUnit(key, count, false);
+    }
+  }
+  function askCancelTrain(batchId) {
+    const t = (S.k.training || []).find((x) => x.id === batchId); if (!t) return;
+    S.open = null;
+    $("sheet-body").innerHTML = `<h2>✖ إلغاء التدريب</h2><div class="card refund"><b>متأكد تلغي؟</b> ${unitName(t.kind)} × ${fmt(t.count)} — ` +
+      `يرجع لك ${S.cat.rules.refund_pct}% بس: ${refundText(t.refund)}</div>` +
+      `<div class="b-actions"><button id="ct-back" class="btn ghost">رجوع</button><button id="ct-confirm" class="btn danger">✖ تأكيد الإلغاء</button></div>`;
+    $("sheet").classList.remove("hidden");
+    $("ct-back").onclick = () => $("sheet").classList.add("hidden");
+    $("ct-confirm").onclick = async () => {
+      const btn = $("ct-confirm"); btn.disabled = true;
+      try {
+        const res = await api("cancel_train", { rid: rid(), id: batchId });
+        haptic("heavy"); S.k = res.kingdom; renderKingdom(); $("sheet").classList.add("hidden");
+        toast(`✖ انلغى التدريب — رجع لك: ${refundText(res.cancelled.refund)}`);
+      } catch (e) { toast("❌ " + why(e)); $("sheet").classList.add("hidden"); refresh(); }
+    };
+  }
+  $("units").onclick = (e) => { const el = e.target.closest(".unit[data-unit]"); if (el) { haptic(); openUnit(el.dataset.unit); } };
+  $("units").onkeydown = (e) => { const el = e.target.closest(".unit[data-unit]"); if (el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openUnit(el.dataset.unit); } };
+  $("training").onclick = (e) => { const b = e.target.closest("[data-cancel-train]"); if (b) { haptic(); askCancelTrain(Number(b.dataset.cancelTrain)); } };
+
+  /* المعارك: الهجوم من نافذة المملكة بالخريطة، والتقرير من السيرفر */
+  function attackSheet(k, picks) {
+    const list = S.cat.units.filter((u) => u.attack && countOf(u.key) > 0);
+    let h = `<h2>⚔️ هجوم على ${esc(k.emblem)} ${esc(k.name)}</h2><p class="muted small">⚡ قوته العامة ${fmt(k.power)} — اختار مين يطلع (المدافعين يبقون للدفاع).</p>`;
+    if (!list.length) return h + `<div class="b-no" id="a-why">ما عندك جنود يطلعون بهجوم — درّب من قسم الجيش</div>`;
+    h += list.map((u) => `<div class="atk-row"><span>${u.emoji} ${esc(u.name)} <span class="muted small">(عندك ${fmt(countOf(u.key))})</span></span>` +
+      `<input class="input" type="number" inputmode="numeric" min="0" max="${countOf(u.key)}" value="${picks[u.key] || 0}" data-pick="${u.key}">` +
+      `<button class="btn ghost" data-all="${u.key}">الكل</button></div>`).join("");
+    const raw = list.reduce((sum, u) => sum + (picks[u.key] || 0) * u.atk, 0);
+    h += `<p class="small">⚔️ هجومك قبل التفوّق والحظ: <b>${fmt(raw)}</b></p>` +
+      `<div class="warn">⚠️ المعركة من السيرفر لحظياً: الفايز يخسر 5–15% من جنوده والخسران 20–35%. لو فزت تنهب لين ${S.cat.rules.loot_pct}% من مواردهم غير المحمية (بحد اللي يشيله جيشك).` +
+      (k.attack && k.attack.ends_protection ? `<br>🛡️ <b>انتبه:</b> حماية المبتدئ حقتك بتنتهي لو هاجمت.` : "") + `</div>` +
+      `<div class="b-actions"><button id="a-back" class="btn ghost">رجوع</button><button id="a-go" class="btn"${raw > 0 ? "" : " disabled"}>⚔️ هجوم!</button></div>`;
+    return h;
+  }
+  function showAttack(k, picks) {
+    $("sheet-body").innerHTML = attackSheet(k, picks);
+    for (const input of document.querySelectorAll("#sheet-body [data-pick]")) {
+      input.onchange = () => { const key = input.dataset.pick; picks[key] = Math.max(0, Math.min(countOf(key), parseInt(input.value, 10) || 0)); showAttack(k, picks); };
+    }
+    for (const b of document.querySelectorAll("#sheet-body [data-all]")) b.onclick = () => { picks[b.dataset.all] = countOf(b.dataset.all); showAttack(k, picks); };
+    if ($("a-back")) $("a-back").onclick = () => info(k.id);
+    if ($("a-go")) $("a-go").onclick = () => attack(k, picks, $("a-go"));
+  }
+  async function attack(k, picks, btn) {
+    btn.disabled = true;
+    const units = Object.fromEntries(Object.entries(picks).filter(([, n]) => n > 0));
+    const sig = JSON.stringify([k.id, units]);
+    const id = S.pendingAttack && S.pendingAttack.sig === sig ? S.pendingAttack.rid : rid();
+    S.pendingAttack = { sig, rid: id };
+    try {
+      const res = await api("attack", { rid: id, target: k.id, units });
+      S.pendingAttack = null; haptic("heavy"); S.k = res.kingdom; renderKingdom(); showReport(res.report);
+      toast(res.report.won ? "🏆 فزت بالمعركة!" : "💔 خسرت المعركة");
+      loadReports();
+    } catch (e) {
+      if (e.message !== "network") S.pendingAttack = null;
+      toast("❌ " + why(e)); await refresh(); info(k.id);
+    }
+  }
+  function reportHTML(r) {
+    const att = r.attacker, def = r.defender, mine = r.mine === "attack";
+    return `<div class="result ${r.won ? "won" : "lost"}">${r.won ? "🏆 فزت" : "💔 خسرت"}</div>` +
+      `<p class="muted small" style="text-align:center">${mine ? `⚔️ هجومك على ${esc(def.emblem)} ${esc(def.name)}` : `🛡️ ${esc(att.emblem)} ${esc(att.name)} هاجمك`}</p>` +
+      `<div class="info-rows"><div class="card"><div class="stat-k">⚔️ قوة الهجوم</div><b>${fmt(Math.round(att.power))}</b></div>` +
+      `<div class="card"><div class="stat-k">🛡️ قوة الدفاع</div><b>${fmt(Math.round(def.power))}</b></div></div>` +
+      `<div class="card" style="margin-bottom:6px"><div class="stat-k">⚔️ طلع للهجوم</div><b class="small">${unitsText(att.sent)}</b></div>` +
+      `<div class="card" style="margin-bottom:6px"><div class="stat-k">💀 خسائر المهاجم</div><b class="small">${unitsText(att.lost)}</b></div>` +
+      `<div class="card" style="margin-bottom:6px"><div class="stat-k">💀 خسائر المدافع</div><b class="small">${unitsText(def.lost)}</b></div>` +
+      `<div class="card" style="margin-bottom:6px"><div class="stat-k">💰 الغنايم</div><b class="small">${refundText(r.loot)}</b></div>` +
+      (r.shield ? `<p class="muted small">🛡️ المدافع أخذ درع ${S.cat.rules.shield_hours} ساعات بعد الخسارة الكبيرة</p>` : "") +
+      (r.ended_protection ? `<p class="muted small">⚠️ انتهت حماية المبتدئ حق المهاجم لأنه هاجم</p>` : "") +
+      `<button id="r-enemy" class="btn ghost wide">${mine ? "🔎" : "⚔️ رد الهجوم —"} ${esc(mine ? def.emblem : att.emblem)} ${esc(mine ? def.name : att.name)}</button>`;
+  }
+  function showReport(r) {
+    S.open = null; $("sheet-body").innerHTML = reportHTML(r); $("sheet").classList.remove("hidden");
+    $("r-enemy").onclick = () => { haptic(); info(r.mine === "attack" ? r.defender.id : r.attacker.id); };
+  }
+  async function loadReports() {
+    try {
+      const { reports } = await api("reports"); S.reports = reports;
+      $("reports").innerHTML = reports.length ? reports.map((r, i) => {
+        const other = r.mine === "attack" ? r.defender : r.attacker;
+        return `<div class="rep ${r.won ? "won" : "lost"}" data-rep="${i}"><div class="r-i">${r.mine === "attack" ? "⚔️" : "🛡️"}</div><div><b>${r.won ? "فزت" : "خسرت"} — ` +
+          `${r.mine === "attack" ? "هجمت على" : "هاجمك"} ${esc(other.emblem)} ${esc(other.name)}</b><div class="muted small">${clock(nowSec() - r.at)} مضت • 💰 ${refundText(r.loot)}</div></div></div>`;
+      }).join("") : `<div class="muted small">ما فيه معارك للحين</div>`;
+    } catch (e) { /* */ }
+  }
+  $("reports").onclick = (e) => { const el = e.target.closest("[data-rep]"); if (el && S.reports) showReport(S.reports[Number(el.dataset.rep)]); };
+
   async function info(id) {
     S.open = null;
     try {
@@ -497,8 +730,12 @@
         `<div class="card"><div class="stat-k">🤝 التحالف</div><b>${k.alliance ? esc(k.alliance) : "بدون تحالف"}</b></div>` +
         `<div class="card"><div class="stat-k">📍 الموقع</div><b dir="ltr">(${k.x}, ${k.y})</b></div></div>` +
         (k.protected ? `<p class="muted small">🛡️ تحت حماية المبتدئ</p>` : "") +
-        (S.k && k.id === S.k.id ? `<p class="muted small">👑 هذي مملكتك</p>` : "");
+        (k.shielded ? `<p class="muted small">🛡️ عليها درع بعد خسارة كبيرة</p>` : "") +
+        (S.k && k.id === S.k.id ? `<p class="muted small">👑 هذي مملكتك</p>` : "") +
+        (k.attack ? (k.attack.ok ? `<button id="i-attack" class="btn wide">⚔️ هجوم</button>` :
+          `<div class="b-no" id="i-why">${reason(k.attack.reason)}</div>`) : "");
       $("sheet").classList.remove("hidden");
+      if ($("i-attack")) $("i-attack").onclick = () => { haptic(); showAttack(k, {}); };
     } catch (e) { toast(reason(e.message)); }
   }
   async function tip(section) {

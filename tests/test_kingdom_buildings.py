@@ -203,7 +203,7 @@ class BuildingServiceTests(ServiceCase):
         row = await self.svc.store.one("SELECT level FROM zk_buildings WHERE kingdom=? AND kind='castle'", (self.k["id"],))
         self.assertEqual(row[0], 2)
         self.assertEqual((await self.svc.building_detail(A["id"], "castle"))["building"]["level"], 2)
-        self.assertEqual(await self.svc.store.schema_version(), 2)
+        self.assertEqual(await self.svc.store.schema_version(), MIGRATIONS[-1][0])        # (آخر ترقية — صارت 3 بالمرحلة 3)
 
     async def test_old_v1_database_upgrades_without_losing_anything(self):
         """قاعدة السيرفر الحالية (v1 من المرحلة 1) ← تنفتح بالكود الجديد: تنضاف zk_builds بس، وكل شي باقي."""
@@ -299,7 +299,8 @@ class BuildingServiceTests(ServiceCase):
         self.clock.now += 3600
         k = (await self.svc.state(A["id"]))["kingdom"]
         self.assertEqual(k["resources"]["wood"], 100)
-        self.assertEqual(k["resources"]["food"], 120)
+        # المرحلة 2.2: المزرعة 120 ناقص أكل الجيش (20 مشاة + 10 حراس = 30) والسكان (50 × 0.2 = 10)
+        self.assertEqual(k["resources"]["food"], 120 - 30 - 10)
         self.assertEqual(k["resources"]["stone"], 10)
         self.assertEqual(k["resources"]["gems"], 5)
         self.assertEqual(k["rates"]["wood"], 100)

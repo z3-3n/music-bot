@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import aiosqlite
@@ -102,7 +103,43 @@ CREATE TABLE IF NOT EXISTS zk_builds (
 );
 CREATE INDEX IF NOT EXISTS zk_builds_finish ON zk_builds(kingdom, finish);
 """),
+    # المرحلة 3: طابور التدريب، سجل المعارك، ودرع ما بعد الخسارة الكبيرة
+    (3, """
+CREATE TABLE IF NOT EXISTS zk_training (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    kingdom INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    count   INTEGER NOT NULL,
+    started REAL NOT NULL,
+    finish  REAL NOT NULL,
+    paid    TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS zk_training_finish ON zk_training(kingdom, finish);
+CREATE TABLE IF NOT EXISTS zk_battles (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    world    INTEGER NOT NULL,
+    at       REAL NOT NULL,
+    attacker INTEGER NOT NULL,
+    defender INTEGER NOT NULL,
+    win      INTEGER NOT NULL,
+    data     TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS zk_battles_attacker ON zk_battles(attacker, at);
+CREATE INDEX IF NOT EXISTS zk_battles_defender ON zk_battles(defender, at);
+ALTER TABLE zk_kingdoms ADD COLUMN shield_until REAL NOT NULL DEFAULT 0;
+"""),
 ]
+
+
+_ADD_COLUMN = re.compile(r"^\s*ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)", re.I)
+
+
+async def _column_exists(db, statement: str) -> bool:
+    match = _ADD_COLUMN.match(statement)
+    if not match:
+        return False
+    async with db.execute(f"PRAGMA table_info({match.group(1)})") as cur:
+        return any(row[1] == match.group(2) for row in await cur.fetchall())
 
 
 def default_path() -> Path:
@@ -135,6 +172,8 @@ class Store:
             await db.execute("BEGIN IMMEDIATE")
             try:
                 for statement in filter(str.strip, sql.split(";")):
+                    if await _column_exists(db, statement):
+                        continue                    # (ALTER ADD لعمود موجود ← نتخطاه بدل ما توقف الترقية)
                     await db.execute(statement)
                 await db.execute("INSERT INTO zk_meta(key, value) VALUES('schema', ?) "
                                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(number),))

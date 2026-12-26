@@ -102,3 +102,25 @@ h2{margin:6px 0 4px;font-size:20px;color:var(--gold2)}h3{margin:18px 0 8px;font-
 .info-emb{width:58px;height:58px;border-radius:14px;display:grid;place-items:center;font-size:32px;flex:none}
 .info-rows{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
 .toast{position:fixed;left:50%;bottom:calc(90px + var(--safe-b));transform:translateX(-50%);z-index:30;background:#2b2118;border:1px solid var(--gold);color:var(--text);padding:10px 16px;border-radius:12px;max-width:90vw;text-align:center;animation:fade .2s}
+/* المرحلة 2.2: الغذاء والإلغاء */
+.res .r-r{font-size:11px;direction:ltr;color:var(--ok)}.res .r-r.neg{color:var(--bad)}.res .r-r.zero{color:var(--muted)}
+.food{margin-top:8px;display:grid;gap:4px}.food .f-head{display:flex;justify-content:space-between;align-items:center;font-weight:700}
+.food .f-net{direction:ltr}.food .f-net.neg{color:var(--bad)}.food .f-net.pos{color:var(--ok)}
+.food.hungry{background:#3a1d18;border-color:#a8433a}.food .f-warn{color:#ffb4a8}
+.btn.danger{background:transparent;color:#ff9d90;border:1px solid #a8433a;box-shadow:none;margin-top:8px}
+.refund{margin:10px 0 8px;border-color:#a8433a}
+/* المرحلة 3: الجيش والمعارك */
+.unit.tap{cursor:pointer}.unit.tap:active{transform:scale(.99)}.unit.off{opacity:.6}
+.unit .u-stats{display:block;font-size:11.5px;color:var(--muted)}
+.training{display:grid;gap:6px;margin-bottom:8px}
+.t-row{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#2a2418;border:1px solid var(--gold);border-radius:12px;padding:8px 10px}
+.t-row .btn{padding:6px 10px;font-size:12.5px}
+.counter{display:flex;gap:6px;align-items:center;margin:8px 0}.counter .input{text-align:center;font-weight:800}
+.counter .btn{padding:10px 14px}
+.reports{display:grid;gap:6px}
+.rep{display:flex;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:9px 10px;cursor:pointer}
+.rep.won{border-color:#2f6b45}.rep.lost{border-color:#a8433a}.rep .r-i{font-size:22px}
+.atk-row{display:grid;grid-template-columns:1fr 110px auto;gap:8px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 10px;margin-bottom:6px}
+.atk-row .input{padding:8px;font-size:15px;text-align:center}
+.warn{background:#3a2a14;border:1px solid #9c7330;border-radius:12px;padding:9px;margin:8px 0;font-size:13px}
+.result{font-size:22px;font-weight:800;text-align:center;margin:6px 0}.result.won{color:var(--ok)}.result.lost{color:var(--bad)}
