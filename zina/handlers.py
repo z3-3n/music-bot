@@ -297,6 +297,34 @@ async def _apply_message_reaction(bot, chat_id: int, message_id: int, emoji: str
             return
 
 
+
+class WordReactionMiddleware:
+    """Apply configured word reactions before any feature router can consume a message."""
+
+    async def __call__(self, handler, event, data):
+        if (
+            isinstance(event, Message)
+            and event.chat.type != "private"
+            and event.from_user
+            and not event.from_user.is_bot
+        ):
+            text = get_text(event)
+            if text and text.strip():
+                try:
+                    rows = await _word_reactions_for_chat(event.chat.id)
+                    emoji = _select_word_reaction(text, rows)
+                    if emoji:
+                        await _apply_message_reaction(
+                            event.bot, event.chat.id, event.message_id, emoji
+                        )
+                except Exception:
+                    logger.exception(
+                        "Could not apply word reaction to message %s in chat %s",
+                        event.message_id, event.chat.id,
+                    )
+        return await handler(event, data)
+
+
 def contains_link(text: str, entities=None) -> bool:
     if re.search(r"(https?://|(?:t|telegram)\.me/|www\.)", text or "", re.IGNORECASE):
         return True
@@ -2042,12 +2070,6 @@ async def text_handler(m: Message):
                 await apply_protection_punishment(m.bot, chat_id, uid)
                 await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة نشر روابط", "تم حذف رسالة تحتوي رابطاً ممنوعاً.")
                 return
-        reaction_rows = await _word_reactions_for_chat(chat_id)
-        selected_emoji = _select_word_reaction(text, reaction_rows)
-        # Only apply a reaction when a configured keyword, explicit group-wide
-        # reaction, or direct bot call matched; ordinary messages stay untouched.
-        if selected_emoji:
-            await _apply_message_reaction(m.bot, chat_id, m.message_id, selected_emoji)
         await record_message_activity(chat_id, uid, m.message_id)
 
     if text == ".قفل امر" or text.startswith(".قفل امر "):
