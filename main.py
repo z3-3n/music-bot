@@ -166,7 +166,6 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(AdminOnlyMiddleware())
     dp.edited_message.outer_middleware(AdminOnlyMiddleware())
     dp.callback_query.outer_middleware(AdminOnlyMiddleware())
-    dp.message.outer_middleware(WordReactionMiddleware())
     dp.message.outer_middleware(StatsMiddleware())               # R62: عدادات «إحصائيات زينا» (ما يوقف شي)
     # نايا (زينا الاجتماعية): أول فحص — يعد النشاط، ورسائل حساب نايا نفسها زينا يتجاهلها.
     dp.message.outer_middleware(SocialObserverMiddleware())
@@ -183,6 +182,8 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(AutoCleanMiddleware())
     # آخر شي: الحماية اشتغلت، بعدها الممنوع من البوت ما ينفذ له شي، والقروب الممنوع تغادره
     dp.message.outer_middleware(DeveloperBlocksMiddleware())
+    # Word reactions run after access/content guards but before feature routers can consume standalone words.
+    dp.message.outer_middleware(WordReactionMiddleware())
     dp.callback_query.outer_middleware(DeveloperBlocksMiddleware())
     dp.my_chat_member.outer_middleware(DeveloperBlocksMiddleware())
     # R70: سالفة نايا — آخر ميدلوير؛ يكمل معها بس لو زينا سكتت عن الرسالة (ما يوقف شي)
