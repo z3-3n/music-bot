@@ -26,6 +26,7 @@
     target_protected: "هالمملكة تحت حماية المبتدئ 🛡️", target_shielded: "هالمملكة عليها درع بعد خسارة كبيرة 🛡️",
     too_weak: "هالمملكة أضعف منك بكثير — ما ينفع تهاجمها", attack_limit: "هاجمتها 3 مرات اليوم — ارجع بكرة",
     no_units: "اختار جنود للهجوم", not_enough_units: "ما عندك جنود بهالعدد", cant_attack_with: "المدافعين للدفاع بس 🏯",
+    attack_cooldown: "جيشك يرتاح بعد آخر هجوم ⏳ (دفاعك شغال عادي)",
   };
   const TIPS = {
     kingdom: ["🏰 مملكتي", "هنا كل شي عن مملكتك: الموارد، المباني، الجيش، والقوة العامة.<br>" +
@@ -33,7 +34,8 @@
       "🛡️ الحماية تمنع أحد يهاجمك بأول أيامك."],
     army: ["⚔️ الجيش", "اضغط أي وحدة تشوف قوتها ودرّب منها (الثكنات تحدد أكبر دفعة وسرعتها).<br>" +
       "كل جندي ياكل غذاء بالساعة — انتبه للمزارع.<br>" +
-      "للهجوم: افتح الخريطة واضغط مملكة ← «⚔️ هجوم». المعركة من السيرفر، الخسائر محدودة، ولا تنمحي مملكة أبداً."],
+      "للهجوم: افتح الخريطة واضغط مملكة ← «⚔️ هجوم». المعركة لحظية من السيرفر، الخسائر محدودة، ولا تنمحي مملكة أبداً.<br>" +
+      "⏳ بعد كل هجوم تنتظر 30 دقيقة قبل الهجوم الجاي — بس <b>دفاعك شغال دايم</b> حتى وأنت تنتظر."],
     map: ["🗺️ خريطة العالم", "اسحب بإصبعك للتنقل، وكبّر وصغّر بإصبعين أو بالأزرار.<br>" +
       "كل لون أرض مملكة، والقلعة عاصمتها — اضغطها تشوف معلوماتها العامة.<br>" +
       "الوسط الذهبي «أرض الحياد»، والمربعات اللامعة موارد طبيعية للتوسع."],
@@ -326,7 +328,15 @@
     show("game"); renderKingdom(); setView(S.view); loadReports();
     clearInterval(clockTimer); clockTimer = setInterval(tick, 1000);
   }
-  function tick() { renderShield(); tickBuilds(); }
+  function tick() { renderShield(); tickBuilds(); renderAttackStatus(); }
+  /* توقيت الهجوم: الانتظار للهجوم بس — الدفاع ما له انتظار */
+  function renderAttackStatus() {
+    const k = S.k, el = $("atk-status"); if (!k || !el) return;
+    const left = (k.next_attack || 0) - nowSec();
+    const atk = left > 0 ? `<span class="chip wait" id="atk-wait">⏳ الهجوم الجاي بعد ${clock(left)}</span>` : `<span class="chip ready" id="atk-ready">⚔️ جاهز للهجوم</span>`;
+    const shield = k.shield_until > nowSec() ? `<span class="chip">🛡️ درع ${clock(k.shield_until - nowSec())} (ينشال لو هاجمت)</span>` : "";
+    el.innerHTML = atk + `<span class="chip ready">🛡️ دفاعك شغال دايم</span>` + shield;
+  }
   function renderShield() {
     const k = S.k, el = $("top-shield"), left = (k.protect_until * 1000) - (Date.now() + S.skew);
     if (left <= 0) { el.classList.add("hidden"); return; }
@@ -351,6 +361,7 @@
     renderBuildings();
     renderArmy();
     renderShield();
+    renderAttackStatus();
   }
   /* المرحلة 2.2: الغذاء — الجيش والسكان ياكلون كل ساعة (الأرقام كلها من السيرفر) */
   function renderFood() {
@@ -405,6 +416,13 @@
     if (e.message === "no_resources" && d.missing) return "💰 ناقصك: " + Object.entries(d.missing).map(([r, n]) => `${resName(r)} ${fmt(n)}`).join("، ");
     if (e.message === "need_barracks" && d.level) return `⚔️ تحتاج الثكنات مستوى ${d.level} أول`;
     if (e.message === "batch_too_big" && d.max) return `⚔️ أكبر دفعة الحين ${fmt(d.max)} (طوّر الثكنات تكبر)`;
+    if (d.until && ["attack_cooldown", "attack_limit", "target_shielded", "target_protected"].includes(e.message)) {
+      const left = clock(d.until - nowSec());
+      if (e.message === "attack_cooldown") return `⏳ جيشك يرتاح — تقدر تهاجم بعد ${left} (دفاعك شغال عادي)`;
+      if (e.message === "attack_limit") return `🔁 هاجمتها ${S.cat.rules.attacks_per_target} مرات اليوم — ترجع تقدر بعد ${left}`;
+      if (e.message === "target_shielded") return `🛡️ عليها درع بعد خسارة كبيرة — ينتهي بعد ${left}`;
+      return `🛡️ تحت حماية المبتدئ — تنتهي بعد ${left}`;
+    }
     if (e.message === "not_enough_units" && d.missing) return "⚔️ ناقصك جنود: " + Object.entries(d.missing).map(([u, n]) => `${unitName(u)} ${fmt(n)}`).join("، ");
     return reason(e.message);
   }
@@ -657,8 +675,10 @@
       `<button class="btn ghost" data-all="${u.key}">الكل</button></div>`).join("");
     const raw = list.reduce((sum, u) => sum + (picks[u.key] || 0) * u.atk, 0);
     h += `<p class="small">⚔️ هجومك قبل التفوّق والحظ: <b>${fmt(raw)}</b></p>` +
-      `<div class="warn">⚠️ المعركة من السيرفر لحظياً: الفايز يخسر 5–15% من جنوده والخسران 20–35%. لو فزت تنهب لين ${S.cat.rules.loot_pct}% من مواردهم غير المحمية (بحد اللي يشيله جيشك).` +
-      (k.attack && k.attack.ends_protection ? `<br>🛡️ <b>انتبه:</b> حماية المبتدئ حقتك بتنتهي لو هاجمت.` : "") + `</div>` +
+      `<div class="warn">⚠️ المعركة لحظية من السيرفر: الفايز يخسر 5–15% من جنوده والخسران 20–35%. لو فزت تنهب لين ${S.cat.rules.loot_pct}% من مواردهم غير المحمية (بحد اللي يشيله جيشك، وأقل لو انتهبت كثير اليوم).` +
+      `<br>⏳ بعدها تنتظر ${clock(S.cat.rules.attack_cooldown)} قبل هجومك الجاي — ودفاعك يبقى شغال.` +
+      (k.attack && k.attack.ends_protection ? `<br>🛡️ <b>انتبه:</b> حماية المبتدئ حقتك بتنتهي لو هاجمت.` : "") +
+      (k.attack && k.attack.ends_shield ? `<br>🛡️ <b>انتبه:</b> درعك بينشال لو هاجمت.` : "") + `</div>` +
       `<div class="b-actions"><button id="a-back" class="btn ghost">رجوع</button><button id="a-go" class="btn"${raw > 0 ? "" : " disabled"}>⚔️ هجوم!</button></div>`;
     return h;
   }
@@ -689,16 +709,21 @@
   }
   function reportHTML(r) {
     const att = r.attacker, def = r.defender, mine = r.mine === "attack";
-    return `<div class="result ${r.won ? "won" : "lost"}">${r.won ? "🏆 فزت" : "💔 خسرت"}</div>` +
-      `<p class="muted small" style="text-align:center">${mine ? `⚔️ هجومك على ${esc(def.emblem)} ${esc(def.name)}` : `🛡️ ${esc(att.emblem)} ${esc(att.name)} هاجمك`}</p>` +
-      `<div class="info-rows"><div class="card"><div class="stat-k">⚔️ قوة الهجوم</div><b>${fmt(Math.round(att.power))}</b></div>` +
-      `<div class="card"><div class="stat-k">🛡️ قوة الدفاع</div><b>${fmt(Math.round(def.power))}</b></div></div>` +
+    const top = Math.max(att.power, def.power, 1), luck = Math.round(((r.luck || 1) - 1) * 100);
+    return `<p class="muted small" style="text-align:center;margin:0">${mine ? `⚔️ هجومك على ${esc(def.emblem)} ${esc(def.name)}` : `🛡️ ${esc(att.emblem)} ${esc(att.name)} هاجمك`}</p>` +
+      `<div class="bars"><div class="bar att"><i style="width:${Math.round(att.power / top * 100)}%"></i><span>⚔️ ${esc(att.name)} — قوة الهجوم ${fmt(Math.round(att.power))}</span></div>` +
+      `<div class="bar def"><i style="width:${Math.round(def.power / top * 100)}%"></i><span>🛡️ ${esc(def.name)} — قوة الدفاع ${fmt(Math.round(def.power))}</span></div></div>` +
+      `<div class="result ${r.won ? "won" : "lost"}">${r.won ? "🏆 فزت" : "💔 خسرت"}</div>` +
+      `<p class="muted small" style="text-align:center;margin:0 0 6px">🎲 حظ المعركة ${luck > 0 ? "+" : ""}${luck}%</p>` +
       `<div class="card" style="margin-bottom:6px"><div class="stat-k">⚔️ طلع للهجوم</div><b class="small">${unitsText(att.sent)}</b></div>` +
       `<div class="card" style="margin-bottom:6px"><div class="stat-k">💀 خسائر المهاجم</div><b class="small">${unitsText(att.lost)}</b></div>` +
       `<div class="card" style="margin-bottom:6px"><div class="stat-k">💀 خسائر المدافع</div><b class="small">${unitsText(def.lost)}</b></div>` +
       `<div class="card" style="margin-bottom:6px"><div class="stat-k">💰 الغنايم</div><b class="small">${refundText(r.loot)}</b></div>` +
-      (r.shield ? `<p class="muted small">🛡️ المدافع أخذ درع ${S.cat.rules.shield_hours} ساعات بعد الخسارة الكبيرة</p>` : "") +
+      (r.loot_pct != null && r.win ? `<p class="muted small">💰 نسبة النهب بهالمعركة ${r.loot_pct}%${r.loot_pct < S.cat.rules.loot_pct ? " (أقل لأن المملكة انتهبت اليوم)" : ""}</p>` : "") +
+      (r.shield ? `<p class="muted small">🛡️ المدافع أخذ درع ${S.cat.rules.shield_hours} ساعة بعد الخسارة الكبيرة (ينشال لو هاجم)</p>` : "") +
       (r.ended_protection ? `<p class="muted small">⚠️ انتهت حماية المبتدئ حق المهاجم لأنه هاجم</p>` : "") +
+      (r.ended_shield ? `<p class="muted small">⚠️ انشال درع المهاجم لأنه هاجم</p>` : "") +
+      (mine && r.next_attack ? `<p class="muted small">⏳ هجومك الجاي بعد ${clock(r.next_attack - nowSec())} — ودفاعك شغال طول الوقت</p>` : "") +
       `<button id="r-enemy" class="btn ghost wide">${mine ? "🔎" : "⚔️ رد الهجوم —"} ${esc(mine ? def.emblem : att.emblem)} ${esc(mine ? def.name : att.name)}</button>`;
   }
   function showReport(r) {
@@ -733,7 +758,7 @@
         (k.shielded ? `<p class="muted small">🛡️ عليها درع بعد خسارة كبيرة</p>` : "") +
         (S.k && k.id === S.k.id ? `<p class="muted small">👑 هذي مملكتك</p>` : "") +
         (k.attack ? (k.attack.ok ? `<button id="i-attack" class="btn wide">⚔️ هجوم</button>` :
-          `<div class="b-no" id="i-why">${reason(k.attack.reason)}</div>`) : "");
+          `<div class="b-no" id="i-why">${why({ message: k.attack.reason, data: { until: k.attack.until } })}</div>`) : "");
       $("sheet").classList.remove("hidden");
       if ($("i-attack")) $("i-attack").onclick = () => { haptic(); showAttack(k, {}); };
     } catch (e) { toast(reason(e.message)); }

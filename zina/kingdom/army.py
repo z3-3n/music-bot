@@ -81,10 +81,16 @@ def _lose(units: dict, share: float) -> dict[str, int]:
     return {k: min(n, int(round(n * share))) for k, n in units.items() if n > 0 and int(round(n * share)) > 0}
 
 
-def loot(defender_res: dict, defender_buildings: dict, survivors: dict) -> dict[str, int]:
-    """النهب: ≤ LOOT_SHARE من اللي فوق الجزء المحمي لكل مورد (بدون الجواهر)، وبحد اللي يقدر الجيش يشيله."""
+def loot_factor(raids_today: int) -> float:
+    """كم من نسبة النهب تبقى لو المملكة انتهبت raids_today مرة بآخر 24 ساعة (1 ← 0.75 ← 0.5 ← 0.25 حد أدنى)."""
+    return max(C.LOOT_MIN_FACTOR, 1.0 - C.LOOT_FATIGUE * max(0, int(raids_today)))
+
+
+def loot(defender_res: dict, defender_buildings: dict, survivors: dict, factor: float = 1.0) -> dict[str, int]:
+    """النهب: ≤ LOOT_SHARE × factor من اللي فوق الجزء المحمي لكل مورد (بدون الجواهر)، وبحد اللي يقدر الجيش يشيله."""
     protected = E.storage(defender_buildings) * C.PROTECTED_SHARE
-    want = {r: int(math.floor(C.LOOT_SHARE * max(0.0, defender_res.get(r, 0.0) - protected)))
+    share = C.LOOT_SHARE * max(0.0, min(1.0, factor))
+    want = {r: int(math.floor(share * max(0.0, defender_res.get(r, 0.0) - protected)))
             for r in C.RESOURCE_KEYS if r != "gems"}
     want = {r: v for r, v in want.items() if v > 0}
     capacity = sum(n * C.UNIT_RULES[k]["carry"] for k, n in survivors.items() if n > 0)

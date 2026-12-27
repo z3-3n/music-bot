@@ -217,7 +217,7 @@ class Service:
                 "tax_cut": int(round((1 - C.STARVE_TAX) * 100))}
 
     def _private_view(self, k: dict, buildings: dict, units: dict, now: float, queue: list | None = None,
-                      training: list | None = None) -> dict:
+                      training: list | None = None, next_attack: float = 0.0) -> dict:
         food = self._food(k, buildings, units)
         per_hour = E.net_rates(buildings, units, food["starving"])
         return {
@@ -235,11 +235,19 @@ class Service:
             "shield_until": k["shield_until"], "shielded": k["shield_until"] > now,
             "training": list(training or []), "train_queue": C.TRAIN_QUEUE, "batch_max": A.batch_max(buildings),
             "train_speed": int(round(A.speed(buildings) * 100)),
+            # توقيت الهجوم (للهجوم بس — الدفاع شغال دايم)
+            "next_attack": next_attack, "attack_ready": next_attack <= now, "attack_cooldown": C.ATTACK_COOLDOWN,
         }
+
+    async def _next_attack(self, kingdom_id: int) -> float:
+        """متى تقدر هالمملكة تطلق هجوم جديد (آخر هجوم + ATTACK_COOLDOWN). 0 = ما هاجمت أبداً."""
+        row = await self.store.one("SELECT MAX(at) FROM zk_battles WHERE attacker=?", (kingdom_id,))
+        return (row[0] + C.ATTACK_COOLDOWN) if row and row[0] is not None else 0.0
 
     async def _view(self, k: dict, now: float) -> dict:
         buildings, units = await self._parts(k["id"])
-        return self._private_view(k, buildings, units, now, await self._queue(k["id"]), await self._training(k["id"]))
+        return self._private_view(k, buildings, units, now, await self._queue(k["id"]), await self._training(k["id"]),
+                                  await self._next_attack(k["id"]))
 
     # ─────────── الحساب ───────────
     async def login(self, user: dict) -> dict:
@@ -297,6 +305,7 @@ class Service:
                       "food_per_person": C.FOOD_PER_PERSON, "train_queue": C.TRAIN_QUEUE,
                       "min_target": int(round(C.MIN_TARGET_POWER * 100)), "attacks_per_target": C.ATTACKS_PER_TARGET,
                       "shield_hours": C.SHIELD_HOURS, "loot_pct": int(round(C.LOOT_SHARE * 100)),
+                      "attack_cooldown": C.ATTACK_COOLDOWN, "loot_fatigue": int(round(C.LOOT_FATIGUE * 100)),
                       "protected_pct": int(round(C.PROTECTED_SHARE * 100))},
         }
 
@@ -465,7 +474,7 @@ class Service:
             buildings, units = await self._parts(k["id"])
             queue = await self._queue(k["id"])
             return {"building": self._detail(kind, buildings, queue, k, await self._paid(k["id"])),
-                    "kingdom": self._private_view(k, buildings, units, now, queue, await self._training(k["id"]))}
+                    "kingdom": await self._view(k, now)}
 
     async def upgrade(self, user: dict, body: dict) -> dict:
         """تطوير/بناء مبنى: السيرفر يحسب التكلفة والوقت ويتأكد من الشروط والموارد، ويخصم ويبدأ بمعاملة وحدة."""
@@ -505,7 +514,7 @@ class Service:
             await self._op(uid, "upgrade", {"kingdom": k["id"], "kind": kind, "level": target, "cost": price}, now)
             k = await self._kingdom_row("id=?", (k["id"],))
             queue = await self._queue(k["id"])
-            result = {"kingdom": self._private_view(k, buildings, units, now, queue, await self._training(k["id"])),
+            result = {"kingdom": await self._view(k, now),
                       "started": {"kind": kind, "target": target, "finish": finish},
                       "building": self._detail(kind, buildings, queue, k, await self._paid(k["id"]))}
             await self._remember(uid, rid, result, now)
@@ -540,7 +549,7 @@ class Service:
             k = await self._kingdom_row("id=?", (k["id"],))
             buildings, units = await self._parts(k["id"])
             queue = await self._queue(k["id"])
-            result = {"kingdom": self._private_view(k, buildings, units, now, queue, await self._training(k["id"])),
+            result = {"kingdom": await self._view(k, now),
                       "cancelled": {"kind": kind, "target": item["target"], "refund": back},
                       "building": self._detail(kind, buildings, queue, k, await self._paid(k["id"]))}
             await self._remember(uid, rid, result, now)
@@ -649,22 +658,26 @@ class Service:
         return result
 
     # ─────────── المرحلة 3: المعارك ───────────
-    async def _attack_problem(self, me: dict, target: dict, now: float) -> str | None:
-        """ليش ما تقدر تهاجم هالمملكة (بالترتيب اللي يفهمه اللاعب)، أو None."""
+    async def _attack_problem(self, me: dict, target: dict, now: float) -> tuple[str, dict] | None:
+        """ليش ما تقدر تهاجم هالمملكة (بالترتيب اللي يفهمه اللاعب) مع التفاصيل، أو None.
+        ملاحظة: كل هذي شروط على **الهجوم** — الدفاع ما له أي انتظار ولا شرط."""
         if target["id"] == me["id"]:
-            return "self_attack"
+            return "self_attack", {}
         if target["protect_until"] > now:
-            return "target_protected"
+            return "target_protected", {"until": target["protect_until"]}
         if target["shield_until"] > now:
-            return "target_shielded"
+            return "target_shielded", {"until": target["shield_until"]}
         my_b, my_u = await self._parts(me["id"])
         their_b, their_u = await self._parts(target["id"])
         if self.power(their_b, their_u) < C.MIN_TARGET_POWER * self.power(my_b, my_u):
-            return "too_weak"
-        row = await self.store.one("SELECT COUNT(*) FROM zk_battles WHERE attacker=? AND defender=? AND at>?",
+            return "too_weak", {}
+        row = await self.store.one("SELECT COUNT(*), MIN(at) FROM zk_battles WHERE attacker=? AND defender=? AND at>?",
                                    (me["id"], target["id"], now - 86400))
         if row[0] >= C.ATTACKS_PER_TARGET:
-            return "attack_limit"
+            return "attack_limit", {"until": row[1] + 86400}
+        ready = await self._next_attack(me["id"])
+        if ready > now:
+            return "attack_cooldown", {"until": ready}
         return None
 
     async def attack(self, user: dict, body: dict) -> dict:
@@ -700,7 +713,7 @@ class Service:
                 raise KingdomError("not_enough_units", missing=short)
             problem = await self._attack_problem(me, target, now)
             if problem:
-                raise KingdomError(problem)
+                raise KingdomError(problem[0], **problem[1])
             their_b, their_u = await self._parts(target["id"])
             my_res = {r: me[r] for r in C.RESOURCE_KEYS}
             their_res = {r: target[r] for r in C.RESOURCE_KEYS}
@@ -711,7 +724,10 @@ class Service:
             for kid, lost in ((me["id"], fight["att_lost"]), (target["id"], fight["def_lost"])):
                 for kind, n in lost.items():
                     await db.run("UPDATE zk_units SET count=MAX(0, count-?) WHERE kingdom=? AND kind=?", (n, kid, kind))
-            taken = A.loot(their_res, their_b, fight["survivors"]) if fight["win"] else {}
+            row = await db.one("SELECT COUNT(*) FROM zk_battles WHERE defender=? AND win=1 AND at>?",
+                               (target["id"], now - 86400))
+            factor = A.loot_factor(row[0])                 # انتهبت كثير اليوم ← غنايم أقل (ما أحد ياخذ كل شي)
+            taken = A.loot(their_res, their_b, fight["survivors"], factor) if fight["win"] else {}
             if taken:
                 await db.run(f"UPDATE zk_kingdoms SET {', '.join(f'{r}=MAX(0, {r}-?)' for r in taken)} WHERE id=?",
                              (*taken.values(), target["id"]))
@@ -723,11 +739,17 @@ class Service:
             ended_protection = me["protect_until"] > now
             if ended_protection:                           # هاجم وهو تحت حماية المبتدئ ← تنتهي حمايته
                 await db.run("UPDATE zk_kingdoms SET protect_until=? WHERE id=?", (now, me["id"]))
+            ended_shield = me["shield_until"] > now
+            if ended_shield:                               # الدرع للي ما يهاجم: هاجم ← ينشال درعه
+                await db.run("UPDATE zk_kingdoms SET shield_until=? WHERE id=?", (now, me["id"]))
             side = lambda k: {"id": k["id"], "name": k["name"], "emblem": k["emblem"], "color": k["color"]}  # noqa: E731
             report = {"at": now, "win": fight["win"], "luck": round(luck, 3),
                       "attacker": {**side(me), "sent": clean, "lost": fight["att_lost"], "power": fight["attack"]},
                       "defender": {**side(target), "lost": fight["def_lost"], "power": fight["defense"]},
-                      "loot": taken, "shield": shield, "ended_protection": ended_protection}
+                      "loot": taken, "loot_pct": round(C.LOOT_SHARE * factor * 100), "shield": shield,
+                      "shield_until": now + C.SHIELD_HOURS * 3600 if shield else None,
+                      "ended_protection": ended_protection, "ended_shield": ended_shield,
+                      "next_attack": now + C.ATTACK_COOLDOWN}
             report["id"] = await db.run("INSERT INTO zk_battles(world, at, attacker, defender, win, data) VALUES(?,?,?,?,?,?)",
                                         (self.world_id, now, me["id"], target["id"], int(fight["win"]), db.dumps(report)))
             await self._event(me["id"], "attack", {"battle": report["id"], "target": target["id"], "win": fight["win"]}, now)
@@ -790,7 +812,9 @@ class Service:
             me = await self._kingdom_row("world=? AND owner=?", (self.world_id, int(viewer))) if viewer is not None else None
             if me is not None and me["id"] != k["id"]:
                 problem = await self._attack_problem(me, k, now)
-                attack = {"ok": problem is None, "reason": problem, "ends_protection": me["protect_until"] > now}
+                attack = {"ok": problem is None, "reason": problem and problem[0],
+                          "until": problem[1].get("until") if problem else None,
+                          "ends_protection": me["protect_until"] > now, "ends_shield": me["shield_until"] > now}
         return {"info": {
             "id": k["id"], "name": k["name"], "owner": owner[0] if owner else "—", "emblem": k["emblem"],
             "color": k["color"], "faction": k["faction"], "level": k["level"], "cities": 1,
