@@ -1,6 +1,6 @@
 // مشغّل واجهة ZEENA KINGDOM الحقيقية (index.html + city.js + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
 // يستخدمه tests/test_kingdom_buildings.py — يضغط المباني فعلياً ويرجع النتائج JSON.
-// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after | cancel | hungry | army | battle | map)
+// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after | cancel | hungry | army | battle | map | shop)
 "use strict";
 const path = require("path");
 const fs = require("fs");
@@ -250,6 +250,24 @@ async function main() {
     const frames2 = drawn.length; await wait(300); out.animatedAgain = drawn.length > frames2;
     click(d.querySelector('.tab[data-view="kingdom"]')); await wait(200);   // طلعت من الخريطة (وأنا بالمدينة) ← الحركة توقف
     const frames1 = drawn.length; await wait(300); out.stoppedOffMap = drawn.length === frames1;
+  }
+  if (SCENARIO === "shop") {
+    // متجر زينا: الأقسام والأغراض وسبب المنع ظاهر، شراء بتأكيد، والتعزيز يبين والحد ينقص
+    const items = () => Object.fromEntries([...d.querySelectorAll(".shop-item")].map((el) => [el.dataset.item, el.textContent]));
+    click(d.querySelector('.tab[data-view="shop"]'));
+    if (visible("tip")) click($("tip-ok"));
+    await until(() => d.querySelectorAll(".shop-item").length > 0, "shop items");
+    out.groups = [...d.querySelectorAll("#shop h3")].map((el) => el.textContent);
+    out.items = items();
+    click(d.querySelector('.shop-item[data-item="shields"]'));
+    await until(() => visible("sheet") && $("shop-buy"), "shop sheet");
+    out.sheet = $("sheet-body").textContent;
+    click($("shop-buy"));
+    await until(() => visible("toast") && $("toast").textContent.includes("✅"), "bought toast");
+    out.toast = $("toast").textContent;
+    out.boosts = $("shop-boosts").textContent;
+    out.items_after = items();
+    out.wallet_after = Object.fromEntries([...d.querySelectorAll("#shop-wallet span")].map((el) => [el.dataset.res, el.textContent.replace(/[^0-9]/g, "")]));
   }
   out.ok = errors.length === 0;
   process.stdout.write(JSON.stringify(out));

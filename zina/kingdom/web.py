@@ -38,6 +38,7 @@ ACTIONS = {
     "cancel_train": (True, lambda user, body: KINGDOM.cancel_train(user, body)),
     "attack": (True, lambda user, body: KINGDOM.attack(user, body)),
     "reports": (False, lambda user, body: KINGDOM.reports(user["id"])),
+    "buy": (True, lambda user, body: KINGDOM.buy(user, body)),
 }
 
 

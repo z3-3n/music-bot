@@ -27,6 +27,9 @@
     too_weak: "هالمملكة أضعف منك بكثير — ما ينفع تهاجمها", attack_limit: "هاجمتها 3 مرات اليوم — ارجع بكرة",
     no_units: "اختار جنود للهجوم", not_enough_units: "ما عندك جنود بهالعدد", cant_attack_with: "المدافعين للدفاع بس 🏯",
     attack_cooldown: "جيشك يرتاح بعد آخر هجوم ⏳ (دفاعك شغال عادي)",
+    shop_limit: "خلص حدّك اليومي من هالغرض 🛒", shop_cooldown: "اشتريته قريب — انتظر شوي ⏳",
+    boost_active: "عندك تعزيز شغال بنفس النوع ⏳ انتظر يخلص", already_protected: "مملكتك محمية أصلاً 🛡️",
+    nothing_to_speed: "ما فيه شي شغال تسرّعه ⏩", storage_full: "المخزن ما يكفي 📦 طوّر الخزينة أو اصرف من الموارد",
   };
   const TIPS = {
     kingdom: ["🏰 مملكتي", "هنا كل شي عن مملكتك: الموارد، المباني، الجيش، والقوة العامة.<br>" +
@@ -36,6 +39,10 @@
       "كل جندي ياكل غذاء بالساعة — انتبه للمزارع.<br>" +
       "للهجوم: افتح الخريطة واضغط مملكة ← «⚔️ هجوم». المعركة لحظية من السيرفر، الخسائر محدودة، ولا تنمحي مملكة أبداً.<br>" +
       "⏳ بعد كل هجوم تنتظر 30 دقيقة قبل الهجوم الجاي — بس <b>دفاعك شغال دايم</b> حتى وأنت تنتظر."],
+    shop: ["🛒 متجر زينا", "تشتري <b>بموارد مملكتك</b> (ذهب وحديد…) — ما له علاقة ببنك زينا ولا النقاط.<br>" +
+      "⚔️ الأسلحة والدروع تقوّي جيشك بالمعارك لوقت محدد، 🏳️ راية السلام تحميك 3 ساعات (تنشال لو هاجمت)، " +
+      "⏩ التسريع ينقّص وقت البناء والتدريب، و📦 الصناديق تبدّل ذهب بموارد.<br>" +
+      "السعر يكبر مع مستوى قلعتك، وكل غرض له حد يومي عشان تبقى اللعبة عادلة."],
     map: ["🗺️ خريطة العالم", "اسحب بإصبعك للتنقل، وكبّر وصغّر بإصبعين أو بالأزرار.<br>" +
       "🏰 تبدأ داخل مدينتك: مبانيك على الأرض بمستوياتها، والعمّال يشيلون الموارد والجنود يتدربون — <b>اضغط أي مبنى</b> تطوّره أو تدرّب منه، والأرض الفاضية تبني فيها.<br>" +
       "صغّر الخريطة (أو ⌖) تطلع للعالم: كل لون أرض مملكة، اضغط أي قلعة تشوف معلوماتها، واضغط قلعتك ترجع لمدينتك.<br>" +
@@ -426,7 +433,78 @@
     const left = (k.next_attack || 0) - nowSec();
     const atk = left > 0 ? `<span class="chip wait" id="atk-wait">⏳ الهجوم الجاي بعد ${clock(left)}</span>` : `<span class="chip ready" id="atk-ready">⚔️ جاهز للهجوم</span>`;
     const shield = k.shield_until > nowSec() ? `<span class="chip">🛡️ درع ${clock(k.shield_until - nowSec())} (ينشال لو هاجمت)</span>` : "";
-    el.innerHTML = atk + `<span class="chip ready">🛡️ دفاعك شغال دايم</span>` + shield;
+    el.innerHTML = atk + `<span class="chip ready">🛡️ دفاعك شغال دايم</span>` + shield + boostChips();
+    if (S.view === "shop") { const b = $("shop-boosts"); if (b) b.innerHTML = boostChips() || `<span class="chip">ما عندك تعزيزات شغالة الحين</span>`; }
+  }
+  /* ═══════════ متجر زينا: السيرفر يحدد السعر والحد وسبب المنع؛ هنا عرض ونية بس ═══════════ */
+  function boostChips() {
+    return (S.k.boosts || []).filter((b) => b.until > nowSec()).map((b) => {
+      const it = S.cat.shop.find((x) => x.key === b.item) || { emoji: "✨", name: b.item };
+      return `<span class="chip ready boost">${it.emoji} ${esc(it.name)} ${b.slot === "attack" ? "⚔️" : "🛡️"} +${Math.round(b.pct * 100)}% • ${clock(b.until - nowSec())}</span>`;
+    }).join("");
+  }
+  const priceText = (price, have) => Object.entries(price).map(([r, n]) => `<span class="${have && (have[r] || 0) < n ? "lack" : ""}">${resName(r)} ${fmt(n)}</span>`).join(" • ");
+  function renderShop() {
+    if (!S.k || !S.k.shop || !$("shop")) return;
+    const res = S.k.resources;
+    $("shop-wallet").innerHTML = S.cat.resources.filter((r) => r.key !== "gems").map((r) => `<span data-res="${r.key}">${r.emoji} ${fmt(res[r.key])}</span>`).join("");
+    renderAttackStatus();
+    const state = Object.fromEntries(S.k.shop.map((x) => [x.key, x]));
+    $("shop").innerHTML = S.cat.shop_groups.map((g) => {
+      const items = S.cat.shop.filter((it) => it.group === g.key && state[it.key]);
+      if (!items.length) return "";
+      return `<h3>${esc(g.name)}</h3>` + items.map((it) => {
+        const st = state[it.key], off = !!st.problem;
+        return `<div class="shop-item${off ? " off" : ""}" data-item="${it.key}"><div class="s-i">${it.emoji}</div><div class="s-b">` +
+          `<b>${esc(it.name)}</b><div class="s-d">${esc(it.desc)}</div><div class="s-p">${priceText(st.price, res)}</div>` +
+          `<div class="s-n">باقي لك اليوم ${st.left} من ${it.per_day}</div>` +
+          (off ? `<div class="s-why">${why({ message: st.problem.reason, data: st.problem })}</div>` : "") +
+          `</div><button class="btn s-go"${off ? " disabled" : ""}>شراء</button></div>`;
+      }).join("");
+    }).join("");
+    for (const el of document.querySelectorAll(".shop-item")) el.onclick = () => { haptic(); shopSheet(el.dataset.item); };
+  }
+  function shopSheet(key, busy) {
+    const it = S.cat.shop.find((x) => x.key === key), st = (S.k.shop || []).find((x) => x.key === key);
+    if (!it || !st) return;
+    S.open = null;
+    let h = `<div class="b-head"><div class="b-emoji">${it.emoji}</div><div><h3 style="margin:0">${esc(it.name)}</h3><div class="muted small">${esc(it.desc)}</div></div></div>` +
+      `<div class="card" style="margin:8px 0"><div class="stat-k">💰 السعر (لقلعتك مستوى ${S.k.level})</div><b class="small">${priceText(st.price, S.k.resources)}</b></div>` +
+      `<p class="muted small">باقي لك اليوم ${st.left} من ${it.per_day}</p>`;
+    if (st.problem) h += `<div class="b-no" id="shop-why">${why({ message: st.problem.reason, data: st.problem })}</div><button class="btn wide" disabled>شراء</button>`;
+    else h += `<div class="card confirm"><b>متأكد؟</b> بينخصم ${priceText(st.price)}</div>` +
+      `<div class="b-actions"><button id="shop-back" class="btn ghost">رجوع</button><button id="shop-buy" class="btn"${busy ? " disabled" : ""}>✅ تأكيد الشراء</button></div>`;
+    $("sheet-body").innerHTML = h; $("sheet").classList.remove("hidden");
+    const back = $("shop-back"), ok = $("shop-buy");
+    if (back) back.onclick = () => $("sheet").classList.add("hidden");
+    if (ok) ok.onclick = () => buy(key, ok);
+  }
+  function boughtText(b) {
+    const it = S.cat.shop.find((x) => x.key === b.item) || { emoji: "🛒", name: b.item };
+    let what = "";
+    if (b.slot) what = `${b.slot === "attack" ? "⚔️ هجومك" : "🛡️ دفاعك"} +${Math.round(b.pct * 100)}% لمدة ${clock(b.until - nowSec())}`;
+    else if (b.shield_until) what = `🏳️ محمي لمدة ${clock(b.shield_until - nowSec())}`;
+    else if (b.saved != null) what = `⏩ وفّرت ${clock(b.saved)}`;
+    else if (b.units) what = `⚔️ انضم لجيشك ${unitsText(b.units)}`;
+    else if (b.give) what = `📦 وصلك ${refundText(b.give)}`;
+    return `${it.emoji} ${it.name}: ${what}`;
+  }
+  async function buy(key, btn) {
+    btn.disabled = true;
+    const id = S.pendingBuy && S.pendingBuy.key === key ? S.pendingBuy.rid : rid();      // نفس rid لو النت انقطع (ما ينخصم مرتين)
+    S.pendingBuy = { key, rid: id };
+    try {
+      const res = await api("buy", { rid: id, item: key });
+      S.pendingBuy = null; haptic("heavy");
+      S.k = res.kingdom; renderKingdom(); renderShop();
+      $("sheet").classList.add("hidden");
+      toast("✅ " + boughtText(res.bought));
+    } catch (e) {
+      if (e.message !== "network") S.pendingBuy = null;
+      toast("❌ " + why(e));
+      try { const st = await api("me"); if (st.kingdom) { S.k = st.kingdom; renderKingdom(); renderShop(); } } catch (_) { /* يكفي التنبيه */ }
+      shopSheet(key);
+    }
   }
   function renderShield() {
     const k = S.k, el = $("top-shield"), left = (k.protect_until * 1000) - (Date.now() + S.skew);
@@ -453,6 +531,7 @@
     renderArmy();
     renderShield();
     renderAttackStatus();
+    if (S.view === "shop") renderShop();
   }
   /* المرحلة 2.2: الغذاء — الجيش والسكان ياكلون كل ساعة (الأرقام كلها من السيرفر) */
   function renderFood() {
@@ -472,8 +551,10 @@
     S.view = view;
     $("view-kingdom").classList.toggle("hidden", view !== "kingdom");
     $("view-map").classList.toggle("hidden", view !== "map");
+    $("view-shop").classList.toggle("hidden", view !== "shop");
     for (const t of document.querySelectorAll(".tab")) t.classList.toggle("active", t.dataset.view === view);
     if (view === "map") openWorld();
+    if (view === "shop") renderShop();
     tip(view);
   }
   async function openWorld() {
@@ -518,6 +599,13 @@
     if (e.message === "no_resources" && d.missing) return "💰 ناقصك: " + Object.entries(d.missing).map(([r, n]) => `${resName(r)} ${fmt(n)}`).join("، ");
     if (e.message === "need_barracks" && d.level) return `⚔️ تحتاج الثكنات مستوى ${d.level} أول`;
     if (e.message === "batch_too_big" && d.max) return `⚔️ أكبر دفعة الحين ${fmt(d.max)} (طوّر الثكنات تكبر)`;
+    if (d.until && ["shop_limit", "shop_cooldown", "boost_active"].includes(e.message)) {
+      const left = clock(d.until - nowSec());
+      if (e.message === "shop_limit") return `🛒 خلص حدّك اليومي — يرجع بعد ${left}`;
+      if (e.message === "shop_cooldown") return `⏳ تقدر تشتريه مرة ثانية بعد ${left}`;
+      return `⏳ عندك تعزيز شغال من نفس النوع — يخلص بعد ${left}`;
+    }
+    if (e.message === "storage_full" && d.resource) return `📦 مخزن ${resName(d.resource)} ما يكفي — طوّر الخزينة أو اصرف منه`;
     if (d.until && ["attack_cooldown", "attack_limit", "target_shielded"].includes(e.message)) {
       const left = clock(d.until - nowSec());
       if (e.message === "attack_cooldown") return `⏳ جيشك يرتاح — تقدر تهاجم بعد ${left} (دفاعك شغال عادي)`;
@@ -817,6 +905,10 @@
       `<div class="bar def"><i style="width:${Math.round(def.power / top * 100)}%"></i><span>🛡️ ${esc(def.name)} — قوة الدفاع ${fmt(Math.round(def.power))}</span></div></div>` +
       `<div class="result ${r.won ? "won" : "lost"}">${r.won ? "🏆 فزت" : "💔 خسرت"}</div>` +
       `<p class="muted small" style="text-align:center;margin:0 0 6px">🎲 حظ المعركة ${luck > 0 ? "+" : ""}${luck}%</p>` +
+      ["attack", "defense"].filter((slot) => r.boosts && r.boosts[slot]).map((slot) => {
+        const it = S.cat.shop.find((x) => x.key === r.boosts[slot]) || { emoji: "✨", name: r.boosts[slot] };
+        return `<p class="muted small" style="text-align:center;margin:0 0 6px">🛒 ${slot === "attack" ? "المهاجم" : "المدافع"} استخدم ${it.emoji} ${esc(it.name)}</p>`;
+      }).join("") +
       `<div class="card" style="margin-bottom:6px"><div class="stat-k">⚔️ طلع للهجوم</div><b class="small">${unitsText(att.sent)}</b></div>` +
       `<div class="card" style="margin-bottom:6px"><div class="stat-k">💀 خسائر المهاجم</div><b class="small">${unitsText(att.lost)}</b></div>` +
       `<div class="card" style="margin-bottom:6px"><div class="stat-k">💀 خسائر المدافع</div><b class="small">${unitsText(def.lost)}</b></div>` +

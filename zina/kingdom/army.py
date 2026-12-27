@@ -102,10 +102,12 @@ def loot(defender_res: dict, defender_buildings: dict, survivors: dict, factor: 
 
 
 def battle(sent: dict, att_buildings: dict, att_hungry: bool,
-           home: dict, def_buildings: dict, def_hungry: bool, luck: float) -> dict:
-    """نتيجة المعركة (luck بين 1-LUCK و 1+LUCK من السيرفر). ما تلمس القاعدة."""
-    attack = attack_power(sent, home, att_buildings, att_hungry) * luck
-    defense = defense_power(home, sent, def_buildings, def_hungry)
+           home: dict, def_buildings: dict, def_hungry: bool, luck: float,
+           att_boost: float = 0.0, def_boost: float = 0.0) -> dict:
+    """نتيجة المعركة (luck بين 1-LUCK و 1+LUCK من السيرفر). ما تلمس القاعدة.
+    att_boost/def_boost: تعزيزات متجر زينا الشغالة (0.10 = +10%)."""
+    attack = attack_power(sent, home, att_buildings, att_hungry) * (1 + att_boost) * luck
+    defense = defense_power(home, sent, def_buildings, def_hungry) * (1 + def_boost)
     win = attack > defense
     close = min(attack, defense) / max(attack, defense) if max(attack, defense) > 0 else 1.0
     win_share = C.LOSS_WIN[0] + C.LOSS_WIN[1] * close

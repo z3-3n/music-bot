@@ -246,8 +246,12 @@ class Service:
 
     async def _view(self, k: dict, now: float) -> dict:
         buildings, units = await self._parts(k["id"])
-        return self._private_view(k, buildings, units, now, await self._queue(k["id"]), await self._training(k["id"]),
-                                  await self._next_attack(k["id"]))
+        queue, training = await self._queue(k["id"]), await self._training(k["id"])
+        view = self._private_view(k, buildings, units, now, queue, training, await self._next_attack(k["id"]))
+        boosts = await self._boosts(k["id"], now)
+        view["boosts"] = [{"slot": slot, **b} for slot, b in boosts.items()]
+        view["shop"] = await self._shop_state(k, buildings, units, now, queue, training, boosts)
+        return view
 
     # ─────────── الحساب ───────────
     async def login(self, user: dict) -> dict:
@@ -299,6 +303,8 @@ class Service:
                        **{f: C.UNIT_RULES[k][f] for f in ("cost", "time", "barracks", "atk", "def", "carry", "strong", "attack")}}
                       for k, e, n, _p in C.UNITS],
             "terrain": world.TERRAIN,
+            "shop": [{"key": key, **{f: r[f] for f in ("emoji", "name", "group", "desc", "per_day")}} for key, r in C.SHOP.items()],
+            "shop_groups": [{"key": key, "name": name} for key, name in C.SHOP_GROUPS],
             "rules": {"name_min": C.NAME_MIN, "name_max": C.NAME_MAX, "protection_hours": C.PROTECTION_HOURS,
                       "spacing": C.MIN_SPACING, "edge": C.EDGE_MARGIN, "neutral_radius": C.NEUTRAL_RADIUS,
                       "max_level": C.MAX_LEVEL, "refund_pct": int(round(C.CANCEL_REFUND * 100)),
@@ -718,9 +724,12 @@ class Service:
             my_res = {r: me[r] for r in C.RESOURCE_KEYS}
             their_res = {r: target[r] for r in C.RESOURCE_KEYS}
             luck = self.rng.uniform(1 - C.LUCK, 1 + C.LUCK)
+            att_boost = (await self._boosts(me["id"], now)).get("attack")      # متجر زينا: سيوف/راية الحرب…
+            def_boost = (await self._boosts(target["id"], now)).get("defense")  # …ودروع الحديد للمدافع
             fight = A.battle(clean, my_b, E.is_starving(my_res, my_b, my_u),
                              {k: n for k, n in their_u.items() if n > 0}, their_b,
-                             E.is_starving(their_res, their_b, their_u), luck)
+                             E.is_starving(their_res, their_b, their_u), luck,
+                             att_boost["pct"] if att_boost else 0.0, def_boost["pct"] if def_boost else 0.0)
             for kid, lost in ((me["id"], fight["att_lost"]), (target["id"], fight["def_lost"])):
                 for kind, n in lost.items():
                     await db.run("UPDATE zk_units SET count=MAX(0, count-?) WHERE kingdom=? AND kind=?", (n, kid, kind))
@@ -749,7 +758,9 @@ class Service:
                       "loot": taken, "loot_pct": round(C.LOOT_SHARE * factor * 100), "shield": shield,
                       "shield_until": now + C.SHIELD_HOURS * 3600 if shield else None,
                       "ended_protection": ended_protection, "ended_shield": ended_shield,
-                      "next_attack": now + C.ATTACK_COOLDOWN}
+                      "next_attack": now + C.ATTACK_COOLDOWN,
+                      "boosts": {"attack": att_boost["item"] if att_boost else None,
+                                 "defense": def_boost["item"] if def_boost else None}}
             report["id"] = await db.run("INSERT INTO zk_battles(world, at, attacker, defender, win, data) VALUES(?,?,?,?,?,?)",
                                         (self.world_id, now, me["id"], target["id"], int(fight["win"]), db.dumps(report)))
             await self._event(me["id"], "attack", {"battle": report["id"], "target": target["id"], "win": fight["win"]}, now)
@@ -782,6 +793,138 @@ class Service:
                 continue
             out.append(self._report_for({**data, "id": battle_id}, k["id"]))
         return {"reports": out}
+
+    # ─────────── المرحلة 3.4: متجر زينا (بموارد المملكة بس) ───────────
+    @staticmethod
+    def shop_price(item: str, castle: int) -> dict:
+        rule = C.SHOP[item]
+        scale = 1 + C.SHOP_SCALE * (max(1, castle) - 1) if rule.get("scale") else 1
+        return {r: int(round(v * scale)) for r, v in rule["cost"].items()}
+
+    async def _boosts(self, kingdom_id: int, now: float) -> dict:
+        rows = await self.store.all("SELECT slot, item, pct, until FROM zk_boosts WHERE kingdom=? AND until>?",
+                                    (kingdom_id, now))
+        return {r[0]: {"item": r[1], "pct": r[2], "until": r[3]} for r in rows}
+
+    async def _shop_state(self, k: dict, buildings: dict, units: dict, now: float, queue: list, training: list,
+                          boosts: dict) -> list:
+        """لكل غرض: سعره لقلعتك، كم باقي لك اليوم، وسبب المنع (لو فيه) — نفس فحوصات الشراء بالضبط."""
+        rows = await self.store.all("SELECT item, COUNT(*), MIN(at), MAX(at) FROM zk_purchases WHERE kingdom=? AND at>? "
+                                    "GROUP BY item", (k["id"], now - 86400))
+        bought = {r[0]: (r[1], r[2], r[3]) for r in rows}
+        out = []
+        for item in C.SHOP:
+            problem = self._shop_problem(item, k, buildings, units, now, queue, training, boosts, bought.get(item))
+            used = bought.get(item, (0, 0, 0))[0]
+            out.append({"key": item, "price": self.shop_price(item, buildings.get("castle", 1)), "left": max(0, C.SHOP[item]["per_day"] - used),
+                        "problem": problem})
+        return out
+
+    def _shop_problem(self, item, k, buildings, units, now, queue, training, boosts, bought) -> dict | None:
+        rule = C.SHOP[item]
+        count, first, last = bought or (0, 0, 0)
+        if rule.get("barracks") and buildings.get("barracks", 0) < rule["barracks"]:
+            return {"reason": "need_barracks", "level": rule["barracks"]}
+        if rule.get("cooldown") and last and last + rule["cooldown"] > now:
+            return {"reason": "shop_cooldown", "until": last + rule["cooldown"]}
+        if count >= rule["per_day"]:
+            return {"reason": "shop_limit", "until": first + 86400}
+        boost = rule.get("boost")
+        if boost and boost[0] in boosts:
+            return {"reason": "boost_active", "until": boosts[boost[0]]["until"]}
+        if item == "peace" and (k["protect_until"] > now or k["shield_until"] > now):
+            return {"reason": "already_protected"}
+        if item == "builders" and not queue:
+            return {"reason": "nothing_to_speed"}
+        if item == "drill" and not training:
+            return {"reason": "nothing_to_speed"}
+        if rule.get("units") and E.is_starving({r: k[r] for r in C.RESOURCE_KEYS}, buildings, units):
+            return {"reason": "hungry"}
+        cap = E.storage(buildings)
+        for r, n in (rule.get("give") or {}).items():
+            if k[r] + n > cap:
+                return {"reason": "storage_full", "resource": r}
+        lack = E.missing({r: k[r] for r in C.RESOURCE_KEYS}, self.shop_price(item, buildings.get("castle", 1)))
+        if lack:
+            return {"reason": "no_resources", "missing": lack}
+        return None
+
+    async def buy(self, user: dict, body: dict) -> dict:
+        """شراء من متجر زينا: السيرفر يفحص كل شي (الحد اليومي، الانتظار، الخانة، المخزن، الموارد)، يخصم، ويطبّق الأثر
+        — بمعاملة وحدة ومع منع التكرار (rid)."""
+        uid = int(user["id"])
+        rid = self._rid(body)
+        item = body.get("item")
+        if not isinstance(item, str) or item not in C.SHOP:
+            raise KingdomError("bad_request")
+        rule = C.SHOP[item]
+        now = self.clock()
+        async with self.tx() as db:
+            replay = await self._replay(uid, rid)
+            if replay is not None:
+                return replay
+            k = await self._mine(uid, now)
+            buildings, units = await self._parts(k["id"])
+            queue, training = await self._queue(k["id"]), await self._training(k["id"])
+            boosts = await self._boosts(k["id"], now)
+            row = await db.one("SELECT COUNT(*), MIN(at), MAX(at) FROM zk_purchases WHERE kingdom=? AND item=? AND at>?",
+                               (k["id"], item, now - 86400))
+            problem = self._shop_problem(item, k, buildings, units, now, queue, training, boosts,
+                                         (row[0], row[1] or 0, row[2] or 0) if row and row[0] else None)
+            if problem:
+                raise KingdomError(problem.pop("reason"), **problem)
+            price = self.shop_price(item, buildings.get("castle", 1))
+            sets = ", ".join(f"{r}={r}-?" for r in price)
+            guards = " AND ".join(f"{r}>=?" for r in price)
+            cur = await db.db.execute(f"UPDATE zk_kingdoms SET {sets} WHERE id=? AND {guards}",
+                                      (*price.values(), k["id"], *price.values()))
+            changed = cur.rowcount
+            await cur.close()
+            if changed != 1:
+                raise KingdomError("no_resources", missing=E.missing(k, price))
+            effect = {}
+            if rule.get("boost"):
+                slot, pct, seconds = rule["boost"]
+                await db.run("INSERT INTO zk_boosts(kingdom, slot, item, pct, until) VALUES(?,?,?,?,?) "
+                             "ON CONFLICT(kingdom, slot) DO UPDATE SET item=excluded.item, pct=excluded.pct, "
+                             "until=excluded.until", (k["id"], slot, item, pct, now + seconds))
+                effect = {"slot": slot, "pct": pct, "until": now + seconds}
+            elif item == "peace":
+                until = now + C.PEACE_HOURS * 3600
+                await db.run("UPDATE zk_kingdoms SET shield_until=? WHERE id=?", (until, k["id"]))
+                effect = {"shield_until": until}
+                self._map_cache = None
+            elif item == "builders":
+                first = min(queue, key=lambda q: q["finish"])
+                finish = max(now, first["finish"] - C.SHOP_SPEEDUP)
+                await db.run("UPDATE zk_builds SET finish=? WHERE kingdom=? AND kind=?", (finish, k["id"], first["kind"]))
+                effect = {"kind": first["kind"], "saved": first["finish"] - finish, "finish": finish}
+            elif item == "drill":
+                first = training[0]
+                saved = first["finish"] - max(now, first["finish"] - C.SHOP_SPEEDUP)
+                await db.run("UPDATE zk_training SET finish=finish-? WHERE id=?", (saved, first["id"]))
+                for later in training[1:]:                 # الدفعات اللي وراها تتقدّم بنفس المقدار
+                    await db.run("UPDATE zk_training SET started=started-?, finish=finish-? WHERE id=?",
+                                 (saved, saved, later["id"]))
+                effect = {"kind": first["kind"], "saved": saved, "finish": first["finish"] - saved}
+            elif rule.get("units"):
+                for kind, n in rule["units"].items():
+                    await db.run("INSERT INTO zk_units(kingdom, kind, count) VALUES(?,?,?) "
+                                 "ON CONFLICT(kingdom, kind) DO UPDATE SET count=count+excluded.count", (k["id"], kind, n))
+                effect = {"units": dict(rule["units"])}
+            elif rule.get("give"):
+                give = rule["give"]
+                await db.run(f"UPDATE zk_kingdoms SET {', '.join(f'{r}={r}+?' for r in give)} WHERE id=?",
+                             (*give.values(), k["id"]))
+                effect = {"give": dict(give)}
+            await db.run("INSERT INTO zk_purchases(kingdom, item, at, cost) VALUES(?,?,?,?)",
+                         (k["id"], item, now, db.dumps(price)))
+            await self._event(k["id"], "buy", {"item": item, **effect}, now)
+            await self._op(uid, "buy", {"kingdom": k["id"], "item": item, "cost": price, "effect": effect}, now)
+            result = await self._result(k, now, bought={"item": item, "cost": price, **effect})
+            await self._remember(uid, rid, result, now)
+        log.info("🛒 شراء %s", item)
+        return result
 
     # ─────────── الخريطة والمعلومات العامة ───────────
     async def map_data(self) -> dict:

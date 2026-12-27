@@ -414,7 +414,7 @@ class BattleTests(Base):
         self.svc = Service(Store(self.path))
         self.svc.clock = self.clock
         await self.svc.open()
-        self.assertEqual(await self.svc.store.schema_version(), 3)
+        self.assertEqual(await self.svc.store.schema_version(), store_mod.MIGRATIONS[-1][0])   # لين آخر نسخة
         k = (await self.svc.state(A["id"]))["kingdom"]
         self.assertEqual((k["id"], k["name"], k["resources"]), (made["kingdom"]["id"], "مملكة النور", made["kingdom"]["resources"]))
         self.assertFalse(k["shielded"])
