@@ -218,7 +218,7 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
     async def test_sending_from_private_preview_wipes_sender_copy_of_whisper(self):
         whisper_id = await self.make_whisper(state="draft_ready", content="محتوى سري")
         whispers._SENDER_TRAIL.pop(whisper_id, None)
-        # sender's own input message + heading + preview were tracked earlier
+        # Only the sender's input is tracked; confirmation no longer echoes a preview.
         whispers._remember_trail(whisper_id, 500, 501, 502)
         query, bot = self.callback_fixture(whisper_id, user_id=11, chat_id=11, action="send", message_id=502)
         bot.get_me = AsyncMock(return_value=SimpleNamespace(username="zeena_bot"))
@@ -250,7 +250,7 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(message_id=446, edit_reply_markup=AsyncMock()),
         ])
         await whispers.whisper_content_input(message)
-        self.assertEqual(whispers._SENDER_TRAIL[whisper_id], [444, 445])
+        self.assertEqual(whispers._SENDER_TRAIL[whisper_id], [444])
 
     async def test_whisper_command_accepts_known_username_and_removes_target_marker_from_text(self):
         from aiogram.types import User
