@@ -172,6 +172,25 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((state, text), ("draft_ready", "هذه همسة خاصة"))
 
+    async def test_owner_confirmation_does_not_echo_whisper_content(self):
+        whisper_id = await self.make_whisper(state="draft_ready", content="سر لا يجب تكراره")
+        whisper = await whispers._get_whisper(whisper_id)
+        bot = SimpleNamespace(send_message=AsyncMock())
+        self.assertTrue(await whispers._present_whisper(bot, whisper))
+        bot.send_message.assert_awaited_once()
+        sent_text = bot.send_message.await_args.args[1]
+        self.assertNotIn("سر لا يجب تكراره", sent_text)
+        self.assertIn("تم حفظ همستك", sent_text)
+        buttons = [button.callback_data for row in bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard for button in row]
+        self.assertIn(f"wh:send:{whisper_id}", buttons)
+
+    def test_private_whisper_link_has_one_button_with_requested_label(self):
+        keyboard = whispers._private_whisper_keyboard("zeena_bot", 123)
+        buttons = [button for row in keyboard.inline_keyboard for button in row]
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(buttons[0].text, "ارسل همستك هنا")
+        self.assertEqual(buttons[0].url, "https://t.me/zeena_bot?start=whisper_123")
+
     async def test_private_preview_send_button_requires_sender_confirmation(self):
         whisper_id = await self.make_whisper(state="draft_ready", content="محتوى سري")
         await db.execute(
@@ -231,7 +250,7 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(message_id=446, edit_reply_markup=AsyncMock()),
         ])
         await whispers.whisper_content_input(message)
-        self.assertEqual(whispers._SENDER_TRAIL[whisper_id], [444, 445, 446])
+        self.assertEqual(whispers._SENDER_TRAIL[whisper_id], [444, 445])
 
     async def test_whisper_command_accepts_known_username_and_removes_target_marker_from_text(self):
         from aiogram.types import User
@@ -251,7 +270,7 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
             patch.object(whispers, "_create_whisper", new=AsyncMock()) as create,
         ):
             await whispers.whisper_start(message)
-        message.delete.assert_awaited_once()
+        message.delete.assert_not_awaited()
         create.assert_awaited_once_with(message, target, "مرحباً")
 
     async def test_numeric_target_id_is_not_included_in_whisper_payload(self):
@@ -476,7 +495,7 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
         whispers._whisper_rate.clear()
         with patch.object(whispers, "_whispers_enabled", new=AsyncMock(return_value=True)):
             await whispers.whisper_start(message)
-        message.delete.assert_awaited_once()
+        message.delete.assert_not_awaited()
         row = await db.one("SELECT id,recipient_id,recipient_name,state FROM whispers WHERE sender_id=11")
         self.assertEqual(row[1:], (0, "الجميع", "choosing_type"))
         self.assertEqual(await whispers._public_info(row[0]), (None, 0))
