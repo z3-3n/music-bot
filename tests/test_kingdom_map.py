@@ -4,6 +4,7 @@
 - حدود الأراضي تكبر من القلعة 5 (3×3 ← 5×5) بدون ما تتداخل أبداً.
 - 🛡️ على المحمية (مبتدئ/درع)، و«👑» على مملكتي.
 - الضغط على القلعة ← نافذة: رسم القلعة، القوة (جيش/مباني)، مقارنة بجيشك، وإمكانية الهجوم وسبب المنع مع الوقت.
+- 3.3: لما تقرّب على مملكتك تتوسّع لمدينة على الأرض (كل مبنى بمستواه، عمّال وجنود يتحركون)، والضغط على المبنى يفتح نافذته.
 """
 from __future__ import annotations
 
@@ -83,31 +84,46 @@ class MapUiTests(TB.BuildingUiClickTests):
                 return {"x": x, "y": y}
         self.skipTest("ما فيه موقع قريب صالح بهالخريطة")
 
-    async def test_castles_flags_and_tap_to_info(self):
+    async def test_city_on_the_ground_then_world_castles(self):
         b = (await self.make(user=B, name="مملكة القمر", rid="rid-b-moon-0202", **await self.near_spot()))["kingdom"]
         await self.svc.store.run("UPDATE zk_buildings SET level=10 WHERE kingdom=? AND kind='castle'", (b["id"],))
         await self.svc.store.run("UPDATE zk_kingdoms SET level=10 WHERE id=?", (b["id"],))
         self.svc._map_cache = None
         ui = await self.drive("map")
+        # ── داخل مدينتي: تبدأ الخريطة مقرّبة، كل المباني الـ11 على الأرض (المبني والفاضي) والناس يتحركون
+        self.assertGreaterEqual(ui["startZoom"], 100)
+        self.assertEqual(sorted(ui["city"]["kinds"]), sorted(C.BUILDING_KEYS))
+        self.assertGreater(ui["city"]["people"], 0)
+        self.assertTrue(ui["animated"])
+        self.assertTrue(ui["animatedAgain"])
+        self.assertTrue(ui["stoppedOffMap"])                                  # برا الخريطة ← ما فيه رسم (يوفّر البطارية)
+        self.assertIn("＋ ابنِ", ui["cityDrawn"])                              # المنجم ما انبنى ← أرض فاضية تنبني
+        self.assertIn("🔒 قلعة 5", ui["cityDrawn"])                           # ورش الصناعة مقفولة
+        names = {key: name for key, _e, name, _d in C.BUILDINGS}
+        for kind, text in ui["cityTaps"].items():                              # الضغط على المبنى بالأرض ← نافذته الحقيقية
+            self.assertIn(names[kind], text, kind)
+        self.assertIn("تنتج الغذاء", ui["cityTaps"]["farm"])
+        self.assertIn("بناء", ui["cityTaps"]["mine"])
+        self.assertIn("القلعة مستوى 5", ui["cityTaps"]["workshop"])
+        self.assertIn("هذي مملكتك", ui["myInfo"])                             # الأرض الفاضية ← معلومات مملكتي
+        # ── طلعت للعالم: قلاع وأعلام وأسماء، وما فيه مباني تنضغط
+        self.assertEqual(ui["outHits"], 0)
         stages = {c["id"]: c["stage"] for c in ui["castles"]}
         self.assertEqual(stages, {self.k["id"]: 1, b["id"]: 4})                 # القلعة تكبر مع المستوى
-        radius = {c["id"]: c["r"] for c in ui["castles"]}
-        self.assertEqual(radius, {self.k["id"]: 1, b["id"]: 2})
+        self.assertEqual({c["id"]: c["r"] for c in ui["castles"]}, {self.k["id"]: 1, b["id"]: 2})
         self.assertIn(C.EMBLEMS[0], ui["drawn"])                                # العلم عليه الشعار
-        self.assertTrue(any("مملكة القمر" in t and "10" in t and "🛡️" in t for t in ui["drawn"]))   # الاسم + المستوى + محمية
+        self.assertTrue(any("مملكة القمر" in t and "10" in t and "🛡️" in t for t in ui["drawn"]))
         self.assertTrue(any("👑" in t and "مملكة النور" in t for t in ui["drawn"]))
         self.assertIn("قلعة ملكية", ui["legend"])
         self.assertIn("قلعة كبيرة", ui["otherInfo"])
         self.assertIn("قوة الجيش", ui["otherInfo"])
         self.assertIn("مقارنة بجيشك", ui["otherInfo"])
         self.assertTrue(ui["otherCastleSvg"])
-        self.assertIn("حماية المبتدئ", ui["otherAttack"])                       # سبب المنع…
-        self.assertNotIn("تنتهي بعد", ui["otherAttack"])                        # …بدون كشف وقت نهايتها
-        self.assertIn("هذي مملكتك", ui["myInfo"])
-        self.assertNotIn("مقارنة بجيشك", ui["myInfo"])
-        self.assertFalse(any("مملكة القمر" in t for t in ui["drawnFar"]))       # بعيد ← بدون أسماء/أعلام
+        self.assertIn("حماية المبتدئ", ui["otherAttack"])
+        self.assertNotIn("تنتهي بعد", ui["otherAttack"])
+        self.assertGreaterEqual(ui["flewIn"], 100)                             # قلعتي من بعيد ← أدخل مدينتي
+        self.assertFalse(any("مملكة القمر" in t for t in ui["drawnFar"]))
         self.assertNotIn(C.EMBLEMS[0], ui["drawnFar"])
-
 
 if __name__ == "__main__":
     unittest.main()

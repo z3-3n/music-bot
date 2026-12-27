@@ -359,7 +359,8 @@ class ApiTests(ServiceCase):
         self.assertIn("script-src 'self' https://telegram.org", resp.headers["Content-Security-Policy"])
         html = await resp.text()
         self.assertIn('src="s/app.js"', html)
-        for name in ("app.js", "app.css"):
+        self.assertLess(html.index('src="s/city.js"'), html.index('src="s/app.js"'))   # رسم المدينة قبل الواجهة
+        for name in ("app.js", "city.js", "app.css"):
             self.assertEqual((await self.client.get(f"/zk/s/{name}")).status, 200)
         for bad in ("index.html", "..%2Fservice.py", "x.js"):
             self.assertEqual((await self.client.get(f"/zk/s/{bad}")).status, 404)

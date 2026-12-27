@@ -1,7 +1,7 @@
 """واجهة ZEENA KINGDOM على سيرفر النفق نفسه (probe.build_app) — مسارات /zk/ بس، مستقلة عن /zp/play/:
 
   GET  /zk/              صفحة الـMini App
-  GET  /zk/s/<ملف>        app.js / app.css (قائمة ثابتة)
+  GET  /zk/s/<ملف>        app.js / city.js / app.css (قائمة ثابتة)
   POST /zk/api/<عملية>    JSON. الهوية من هيدر X-Init-Data (initData تلجرام) — تتحقق بكل طلب (HMAC)
 
 ما فيه اتصال مفتوح لكل لاعب: كل عملية طلب قصير ← أخف على رام الاستضافة، ويرجع تلقائياً بعد انقطاع النت.
@@ -19,7 +19,7 @@ from zina.kingdom.service import KINGDOM, KingdomError
 log = logging.getLogger("zina.kingdom.web")
 
 STATIC = Path(__file__).resolve().parent / "static"
-FILES = {"app.js": "application/javascript", "app.css": "text/css"}
+FILES = {"app.js": "application/javascript", "city.js": "application/javascript", "app.css": "text/css"}
 
 # العملية ← (تعدّل؟، الدالة)
 ACTIONS = {
