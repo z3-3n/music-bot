@@ -180,4 +180,43 @@ MAX_BODY = 4096
 REQUEST_KEEP_SECONDS = 2 * 24 * 3600   # سجل منع التكرار (rid) يبقى يومين
 
 # أقسام لها شرح أول دخول
-SECTIONS = ("kingdom", "map", "army")
+SECTIONS = ("kingdom", "map", "army", "shop")
+
+# ─────────── المرحلة 3.4: متجر زينا (بموارد المملكة بس — ما له علاقة ببنك زينا ولا النقاط) ───────────
+# كل غرض له أثر حقيقي بالسيرفر. cost: سعر القلعة 1، ويزيد 25% لكل مستوى قلعة (scale=True) عشان يبقى له قيمة للكبار.
+# per_day: كم مرة تشتريه خلال 24 ساعة (نافذة متحركة) • cooldown: لازم يمر هالوقت بين شرائين
+# boost: (الخانة، النسبة، الثواني) — خانة وحدة للهجوم ووحدة للدفاع؛ ما تشتري لخانة فيها تعزيز شغال
+# group: weapons / protect / speed / crates
+SHOP_SCALE = 0.25
+SHOP_SPEEDUP = 15 * 60               # التسريع ينقّص 15 دقيقة
+PEACE_HOURS = 3                      # راية السلام: 3 ساعات ما أحد يهاجمك (تنشال لو هاجمت — مثل الدرع)
+SHOP = {
+    "blades": {"emoji": "🗡️", "name": "سيوف مصقولة", "group": "weapons", "desc": "هجوم جيشك +10% لمدة 8 ساعات",
+               "cost": {"gold": 300, "iron": 80}, "scale": True, "per_day": 2, "boost": ("attack", 0.10, 8 * 3600),
+               "barracks": 1},
+    "banner": {"emoji": "🚩", "name": "راية الحرب", "group": "weapons", "desc": "هجوم جيشك +20% لمدة ساعتين",
+               "cost": {"gold": 600, "iron": 150}, "scale": True, "per_day": 2, "boost": ("attack", 0.20, 2 * 3600),
+               "barracks": 1},
+    "shields": {"emoji": "🛡️", "name": "دروع حديد", "group": "weapons", "desc": "دفاع مملكتك +15% لمدة 8 ساعات",
+                "cost": {"gold": 300, "iron": 100, "stone": 100}, "scale": True, "per_day": 2,
+                "boost": ("defense", 0.15, 8 * 3600)},
+    "peace": {"emoji": "🏳️", "name": "راية السلام", "group": "protect",
+              "desc": f"ما أحد يقدر يهاجمك {PEACE_HOURS} ساعات (تنشال لو هاجمت) — مرة كل 24 ساعة",
+              "cost": {"gold": 800}, "scale": True, "per_day": 1, "cooldown": 24 * 3600},
+    "builders": {"emoji": "👷", "name": "عمّال إضافيين", "group": "speed", "desc": "ينقّص 15 دقيقة من أقرب تطوير شغال",
+                 "cost": {"gold": 150}, "scale": True, "per_day": 6},
+    "drill": {"emoji": "📯", "name": "مدرّب حربي", "group": "speed", "desc": "ينقّص 15 دقيقة من دفعة التدريب الحالية",
+              "cost": {"gold": 150}, "scale": True, "per_day": 6},
+    "mercs": {"emoji": "⚔️", "name": "مرتزقة", "group": "speed", "desc": "20 مشاة ينضمون لجيشك فوراً",
+              "cost": {"gold": 500, "food": 300}, "scale": True, "per_day": 2, "units": {"infantry": 20}, "barracks": 1},
+    "wood": {"emoji": "🪵", "name": "صندوق خشب", "group": "crates", "desc": "500 خشب مقابل ذهب",
+             "cost": {"gold": 250}, "per_day": 5, "give": {"wood": 500}},
+    "stone": {"emoji": "🪨", "name": "صندوق حجر", "group": "crates", "desc": "500 حجر مقابل ذهب",
+              "cost": {"gold": 250}, "per_day": 5, "give": {"stone": 500}},
+    "food": {"emoji": "🌾", "name": "صندوق غذاء", "group": "crates", "desc": "600 غذاء مقابل ذهب",
+             "cost": {"gold": 200}, "per_day": 5, "give": {"food": 600}},
+    "iron": {"emoji": "⛓️", "name": "صندوق حديد", "group": "crates", "desc": "200 حديد مقابل ذهب",
+             "cost": {"gold": 300}, "per_day": 5, "give": {"iron": 200}},
+}
+SHOP_GROUPS = (("weapons", "⚔️ أسلحة ومعدات"), ("protect", "🏳️ حماية"), ("speed", "⏩ تسريع وجنود"),
+               ("crates", "📦 صناديق موارد"))

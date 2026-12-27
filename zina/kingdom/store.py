@@ -128,6 +128,25 @@ CREATE INDEX IF NOT EXISTS zk_battles_attacker ON zk_battles(attacker, at);
 CREATE INDEX IF NOT EXISTS zk_battles_defender ON zk_battles(defender, at);
 ALTER TABLE zk_kingdoms ADD COLUMN shield_until REAL NOT NULL DEFAULT 0;
 """),
+    # المرحلة 3.4: متجر زينا — التعزيزات الشغالة (خانة هجوم وخانة دفاع) وسجل المشتريات (للحدود اليومية والتدقيق)
+    (4, """
+CREATE TABLE IF NOT EXISTS zk_boosts (
+    kingdom INTEGER NOT NULL,
+    slot    TEXT NOT NULL,
+    item    TEXT NOT NULL,
+    pct     REAL NOT NULL,
+    until   REAL NOT NULL,
+    PRIMARY KEY (kingdom, slot)
+);
+CREATE TABLE IF NOT EXISTS zk_purchases (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    kingdom INTEGER NOT NULL,
+    item    TEXT NOT NULL,
+    at      REAL NOT NULL,
+    cost    TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS zk_purchases_kingdom ON zk_purchases(kingdom, item, at);
+"""),
 ]
 
 
