@@ -18,7 +18,8 @@ class ReactionWordTests(unittest.TestCase):
 
     def test_other_words_and_phrases(self):
         self.assertEqual(self.pick("يا بوت"), "❤️")
-        self.assertEqual(self.pick("زيناااا تعالي"), "❤️")
+        self.assertEqual(self.pick("زينا تعالي"), "❤️")
+        self.assertIsNone(self.pick("زيناااا تعالي"))                   # R90: نفس الحروف بالضبط
         self.assertIsNone(self.pick("بوتات كثير"))
         rows = [("صباح الخير", "🔥"), ("😂", "😂")]
         self.assertEqual(self.pick("صباح الخير يا حلوين", rows), "🔥")
