@@ -124,3 +124,16 @@ h2{margin:6px 0 4px;font-size:20px;color:var(--gold2)}h3{margin:18px 0 8px;font-
 .atk-row .input{padding:8px;font-size:15px;text-align:center}
 .warn{background:#3a2a14;border:1px solid #9c7330;border-radius:12px;padding:9px;margin:8px 0;font-size:13px}
 .result{font-size:22px;font-weight:800;text-align:center;margin:6px 0}.result.won{color:var(--ok)}.result.lost{color:var(--bad)}
+/* توقيت الهجوم + تقرير المعركة (الأشرطة تتحرك بـCSS بس — النتيجة موجودة من أول لحظة) */
+.atk-status{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.atk-status .chip{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12.5px}
+.atk-status .chip.ready{border-color:#2f6b45;color:var(--ok)}.atk-status .chip.wait{border-color:#9c7330;color:var(--gold2)}
+.bars{display:grid;gap:6px;margin:8px 0}
+.bar{position:relative;height:26px;background:#0006;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+.bar i{position:absolute;inset:0 auto 0 0;border-radius:8px;animation:grow 1.1s ease-out both}
+.bar.att i{background:linear-gradient(90deg,#a8433a,#ef6b5b)}.bar.def i{background:linear-gradient(90deg,#2a5d8a,#5b9bd5)}
+.bar span{position:relative;display:block;padding:2px 8px;font-size:12.5px;font-weight:700;text-shadow:0 1px 2px #000}
+@keyframes grow{from{width:0}}
+.result{animation:pop .5s .9s ease-out both}
+@keyframes pop{from{opacity:0;transform:scale(.6)}70%{transform:scale(1.12)}to{opacity:1;transform:none}}
+

@@ -180,6 +180,11 @@ async function main() {
     await until(() => d.querySelectorAll("#reports .rep").length >= 2, "two reports");
     out.reportsAfter = [...d.querySelectorAll("#reports .rep")].map((el) => el.textContent);
     out.unitsAfter = $("units").textContent;
+    // توقيت الهجوم: بعد الهجوم «الهجوم الجاي بعد…» والدفاع شغال؛ وزر الهجوم على نفس المملكة يقول متى
+    out.atkStatus = $("atk-status").textContent;
+    out.bars = [...d.querySelectorAll("#sheet-body .bar span")].map((el) => el.textContent);
+    click($("r-enemy")); await until(() => $("i-why"), "cooldown reason in info");
+    out.cooldownWhy = $("i-why").textContent;
   }
   out.ok = errors.length === 0;
   process.stdout.write(JSON.stringify(out));

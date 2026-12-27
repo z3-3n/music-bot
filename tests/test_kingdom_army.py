@@ -351,6 +351,7 @@ class BattleTests(Base):
         await self.set_units(self.b["id"], guard=60)                          # يخسر المهاجم ← بدون درع
         for _ in range(3):
             await self.attack({"infantry": 1})
+            self.clock.now += C.ATTACK_COOLDOWN                                # (انتظار الهجوم بين كل وحدة)
         self.assertEqual(await self.reason(self.attack({"infantry": 1})), "attack_limit")
         self.clock.now += 86400 + 1
         self.assertTrue(await self.attack({"infantry": 1}))
@@ -358,7 +359,8 @@ class BattleTests(Base):
     async def test_attacking_ends_my_newbie_protection(self):
         await self.svc.store.run("UPDATE zk_kingdoms SET protect_until=? WHERE id=?", (self.clock.now + 3600, self.k["id"]))
         info = (await self.svc.public_info(self.b["id"], A["id"]))["info"]
-        self.assertEqual(info["attack"], {"ok": True, "reason": None, "ends_protection": True})
+        self.assertEqual(info["attack"], {"ok": True, "reason": None, "until": None, "ends_protection": True,
+                                          "ends_shield": False})
         r = (await self.attack({"infantry": 5}))["report"]
         self.assertTrue(r["ended_protection"])
         k = (await self.svc.state(A["id"]))["kingdom"]
@@ -369,6 +371,7 @@ class BattleTests(Base):
         first = await self.attack({"infantry": 20}, rid="atk-same-0001")
         self.assertEqual(await self.attack({"infantry": 20}, rid="atk-same-0001"), first)
         self.assertEqual(len(await self.svc.store.all("SELECT 1 FROM zk_battles")), 1)
+        self.clock.now += C.ATTACK_COOLDOWN
         results = await asyncio.gather(*(self.attack({"guard": 10}) for _ in range(5)), return_exceptions=True)
         self.assertEqual(sum(isinstance(r, dict) for r in results), 1)
         self.assertGreaterEqual((await self.units()).get("guard", 0), 0)
@@ -514,6 +517,13 @@ class ArmyUiTests(TB.BuildingUiClickTests):
         self.assertIn("خسائر المدافع", ui["attackReport"])
         self.assertIn("المعركة", ui["battleToast"])
         self.assertEqual(len(ui["reportsAfter"]), 2)
+        self.assertIn("الهجوم الجاي بعد", ui["atkStatus"])                     # الانتظار للهجوم…
+        self.assertIn("دفاعك شغال دايم", ui["atkStatus"])                       # …والدفاع شغال
+        self.assertEqual(len(ui["bars"]), 2)
+        self.assertIn("قوة الهجوم", ui["bars"][0])
+        now_reason = (await self.svc.public_info(b["id"], A["id"]))["info"]["attack"]["reason"]
+        self.assertIn(now_reason, ("attack_cooldown", "target_shielded"))     # (الدرع يجي قبل لو المدافع خسر كثير)
+        self.assertIn("تقدر تهاجم بعد" if now_reason == "attack_cooldown" else "ينتهي بعد", ui["cooldownWhy"])
         battles = await self.svc.store.all("SELECT attacker, defender FROM zk_battles ORDER BY id")
         self.assertEqual([tuple(r) for r in battles], [(b["id"], self.k["id"]), (self.k["id"], b["id"])])
 
