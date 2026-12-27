@@ -1,4 +1,4 @@
-// مشغّل واجهة ZEENA KINGDOM الحقيقية (index.html + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
+// مشغّل واجهة ZEENA KINGDOM الحقيقية (index.html + city.js + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
 // يستخدمه tests/test_kingdom_buildings.py — يضغط المباني فعلياً ويرجع النتائج JSON.
 // env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after | cancel | hungry | army | battle | map)
 "use strict";
@@ -43,6 +43,7 @@ async function main() {
   const errors = [];
   w.addEventListener("error", (e) => errors.push(String(e.message)));
   w.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
+  w.eval(fs.readFileSync(path.join(__dirname, "..", "zina", "kingdom", "static", "city.js"), "utf8"));
   w.eval(fs.readFileSync(path.join(__dirname, "..", "zina", "kingdom", "static", "app.js"), "utf8"));
 
   const $ = (id) => d.getElementById(id);
@@ -200,33 +201,55 @@ async function main() {
     out.cooldownWhy = $("i-why").textContent;
   }
   if (SCENARIO === "map") {
-    // الخريطة: قلعة حقيقية لكل مملكة (شكلها حسب المستوى) + علم بالشعار + الاسم؛ الضغط على القلعة يفتح معلوماتها
+    // الخريطة تبدأ داخل مدينتي: المباني على الأرض والناس يمشون؛ الضغط على مبنى يفتح نافذته.
+    // تصغير ← العالم: قلعة لكل مملكة (شكلها حسب المستوى) + علم بالشعار + الاسم؛ الضغط على قلعة غيري يفتح معلوماتها،
+    // والضغط على قلعتي من بعيد يدخلني مدينتي.
     const me = await (await fetch(new URL("api/me", BASE), { method: "POST", headers: { "X-Init-Data": INIT, "Content-Type": "application/json" }, body: "{}" })).json();
-    click(d.querySelector('.tab[data-view="map"]'));
-    if (visible("tip")) click($("tip-ok"));
-    await until(() => $("world-map").castles && $("world-map").castles.length >= 2, "castles drawn");
-    out.castles = $("world-map").castles;
-    out.drawn = drawn.slice();
-    click($("map-legend-btn")); out.legend = $("map-legend").textContent;
-    const tap = (tx, ty) => {                          // ضغطة على مربع (tx, ty): الكاميرا بمركز مملكتي بحجم 16
-      const px = 180 + (tx - me.kingdom.x) * 16, py = 240 + (ty - me.kingdom.y) * 16;
+    const map = () => $("world-map"), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const press = (px, py) => {
       for (const type of ["pointerdown", "pointerup"]) {
         const ev = new w.Event(type, { bubbles: true });
         Object.defineProperties(ev, { offsetX: { value: px }, offsetY: { value: py }, pointerId: { value: 1 } });
-        $("world-map").dispatchEvent(ev);
+        map().dispatchEvent(ev);
       }
     };
+    const tap = (tx, ty) => { const cam = map().cam; press(180 + (tx + 0.5 - cam.x) * cam.s, 240 + (ty + 0.5 - cam.y) * cam.s); };
+    const box = (kind) => map().hits.find((h) => h.kind === kind);
+    click(d.querySelector('.tab[data-view="map"]'));
+    if (visible("tip")) click($("tip-ok"));
+    await until(() => map().city && map().city.people > 0, "city drawn");
+    out.startZoom = map().cam.s; out.city = map().city; out.cityDrawn = drawn.slice();
+    const frames0 = drawn.length; await wait(400); out.animated = drawn.length > frames0;    // الناس يتحركون (إطارات جديدة)
+    out.cityTaps = {};
+    for (const kind of ["farm", "mine", "barracks", "workshop"]) {
+      const b = box(kind); press((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+      await until(() => visible("sheet") && $("sheet-body").textContent.length > 20, `${kind} sheet`);
+      out.cityTaps[kind] = $("sheet-body").textContent; click($("sheet-close")); await wait(30);
+    }
+    const g = map().city.half;                            // أرض فاضية بمدينتي (مو مبنى) ← معلومات مملكتي
+    press(180 - 0.88 * g, 240 + 0.05 * g); await until(() => visible("sheet") && $("i-castle"), "my kingdom info");
+    out.myInfo = $("sheet-body").textContent; click($("sheet-close"));
+    click($("map-home"));                                 // طلوع من المدينة للعالم
+    await until(() => map().cam.s < 20 && map().castles.length >= 2, "castles drawn"); await wait(600);
+    out.castles = map().castles; out.outHits = map().hits.length;
+    out.drawn = drawn.slice();
+    click($("map-legend-btn")); out.legend = $("map-legend").textContent;
     const other = out.castles.find((c) => c.id !== me.kingdom.id);
     tap(other.x, other.y); await until(() => visible("sheet") && $("i-castle"), "other kingdom info");
     out.otherInfo = $("sheet-body").textContent; out.otherCastleSvg = !!d.querySelector("#i-castle svg");
     out.otherAttack = $("i-attack") ? "attack" : ($("i-why") ? $("i-why").textContent : null);
     click($("sheet-close"));
-    tap(me.kingdom.x, me.kingdom.y); await until(() => visible("sheet") && $("i-castle"), "my kingdom info");
-    out.myInfo = $("sheet-body").textContent;
-    click($("sheet-close"));
-    for (let i = 0; i < 6; i++) click(d.querySelector('#view-map .tool[data-zoom="-1"]'));   // بعيد ← نقاط بدل القلاع
-    drawn.length = 0; click(d.querySelector('#view-map .tool[data-zoom="-1"]'));             // (آخر إطار بس)
+    tap(me.kingdom.x, me.kingdom.y);                       // قلعتي من بعيد ← يدخل مدينتي
+    await until(() => map().cam.s > 100, "fly into my city"); out.flewIn = map().cam.s;
+    click($("map-home")); await until(() => map().cam.s < 20, "out again"); await wait(600);
+    drawn.length = 0;
+    for (let i = 0; i < 7; i++) click(d.querySelector('#view-map .tool[data-zoom="-1"]'));   // بعيد ← نقاط بدل القلاع
+    drawn.length = 0; click(d.querySelector('#view-map .tool[data-zoom="-1"]'));
     out.drawnFar = drawn.slice();
+    click($("map-home")); await until(() => map().cam.s > 100, "back into my city"); await wait(300);
+    const frames2 = drawn.length; await wait(300); out.animatedAgain = drawn.length > frames2;
+    click(d.querySelector('.tab[data-view="kingdom"]')); await wait(200);   // طلعت من الخريطة (وأنا بالمدينة) ← الحركة توقف
+    const frames1 = drawn.length; await wait(300); out.stoppedOffMap = drawn.length === frames1;
   }
   out.ok = errors.length === 0;
   process.stdout.write(JSON.stringify(out));

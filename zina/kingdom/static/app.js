@@ -37,7 +37,8 @@
       "للهجوم: افتح الخريطة واضغط مملكة ← «⚔️ هجوم». المعركة لحظية من السيرفر، الخسائر محدودة، ولا تنمحي مملكة أبداً.<br>" +
       "⏳ بعد كل هجوم تنتظر 30 دقيقة قبل الهجوم الجاي — بس <b>دفاعك شغال دايم</b> حتى وأنت تنتظر."],
     map: ["🗺️ خريطة العالم", "اسحب بإصبعك للتنقل، وكبّر وصغّر بإصبعين أو بالأزرار.<br>" +
-      "كل لون أرض مملكة، والقلعة عاصمتها — اضغطها تشوف معلوماتها العامة.<br>" +
+      "🏰 تبدأ داخل مدينتك: مبانيك على الأرض بمستوياتها، والعمّال يشيلون الموارد والجنود يتدربون — <b>اضغط أي مبنى</b> تطوّره أو تدرّب منه، والأرض الفاضية تبني فيها.<br>" +
+      "صغّر الخريطة (أو ⌖) تطلع للعالم: كل لون أرض مملكة، اضغط أي قلعة تشوف معلوماتها، واضغط قلعتك ترجع لمدينتك.<br>" +
       "الوسط الذهبي «أرض الحياد»، والمربعات اللامعة موارد طبيعية للتوسع."],
   };
   const reason = (r) => REASONS[r] || REASONS.server;
@@ -133,6 +134,8 @@
   }
 
   /* ═══════════ الخريطة ═══════════ */
+  const CITY_S = 34;                                    // من هالتكبير وفوق ← المملكة تتوسّع لمدينة (مباني وناس)
+  const CITY_ZOOM = 110;                                // تكبير «ادخل مدينتي»
   class WorldMap {
     constructor(canvas, opts) {
       this.c = canvas; this.ctx = canvas.getContext("2d"); this.opts = opts || {};
@@ -161,9 +164,28 @@
     }
     center(x, y, s) { this.cam.x = x + 0.5; this.cam.y = y + 0.5; if (s) this.cam.s = s; this.clamp(); this.draw(); }
     zoom(f, px, py) {
-      const before = this.toTile(px, py), s = Math.max(3, Math.min(44, this.cam.s * f));
+      const before = this.toTile(px, py), s = Math.max(3, Math.min(this.opts.maxZoom || 44, this.cam.s * f));
       this.cam.s = s; const after = this.toTile(px, py);
       this.cam.x += before.x - after.x; this.cam.y += before.y - after.y; this.clamp(); this.draw();
+    }
+    flyTo(x, y, s, ms) {                                // حركة ناعمة للكاميرا (دخول المدينة)
+      const a = { ...this.cam }, b = { x: x + 0.5, y: y + 0.5, s }, t0 = performance.now(), dur = ms || 450;
+      const step = (ts) => {
+        const p = Math.max(0, Math.min(1, (ts - t0) / dur)), e = 1 - Math.pow(1 - p, 3);
+        this.cam.x = a.x + (b.x - a.x) * e; this.cam.y = a.y + (b.y - a.y) * e;
+        this.cam.s = Math.exp(Math.log(a.s) + (Math.log(b.s) - Math.log(a.s)) * e);
+        this.clamp(); this.draw();
+        if (p < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }
+    animate() {                                         // حركة الناس بالمدينة: ~20 إطار/ثانية وبس لما المدينة ظاهرة
+      if (this.raf) return;
+      this.raf = requestAnimationFrame((ts) => {
+        this.raf = null;
+        if (!this.cityOn || document.hidden || (this.opts.active && !this.opts.active())) return;
+        if (ts - (this.lastFrame || 0) >= 50) { this.lastFrame = ts; this.draw(); } else this.animate();
+      });
     }
     clamp() { if (!this.map) return; this.cam.x = Math.max(0, Math.min(this.map.w, this.cam.x)); this.cam.y = Math.max(0, Math.min(this.map.h, this.cam.y)); }
     toTile(px, py) {
@@ -190,6 +212,8 @@
       const up = (e) => {
         this.pointers.delete(e.pointerId);
         if (moved < 8 && start && this.pointers.size === 0) {
+          const hit = (this.hits || []).find((h) => start.x >= h.x0 && start.x <= h.x1 && start.y >= h.y0 && start.y <= h.y1);
+          if (hit && this.opts.onBuilding) { this.opts.onBuilding(hit.kind); start = null; return; }
           const t = this.toTile(start.x, start.y), x = Math.floor(t.x), y = Math.floor(t.y);
           if (this.map && x >= 0 && y >= 0 && x < this.map.w && y < this.map.h && this.opts.onTap) this.opts.onTap(x, y, this.owner.get(y * this.map.w + x));
         }
@@ -222,7 +246,8 @@
       ctx.strokeStyle = "#f7d98b"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
       ctx.strokeRect(ox + (Math.ceil(cx - n)) * s, oy + (Math.ceil(cx - n)) * s, (2 * n + 1) * s, (2 * n + 1) * s); ctx.setLineDash([]);
       if (s >= 6) { ctx.font = `bold ${Math.max(11, s * 0.9)}px sans-serif`; ctx.fillStyle = "#5b4316"; ctx.textAlign = "center"; ctx.fillText("⚖️ أرض الحياد", ox + (cx + 0.5) * s, oy + (cx + 0.5) * s); }
-      const now = nowSec(), castles = [];
+      const castles = [], hits = [], city = s >= CITY_S, t = performance.now() / 1000;
+      let cityOn = false;
       for (const k of m.kingdoms) {                     // أراضي الممالك وحدودها (تكبر مع القلعة)
         const r = k.r, px = ox + (k.x - r) * s, py = oy + (k.y - r) * s, size = (2 * r + 1) * s;
         if (px > W || py > H || px + size < 0 || py + size + s * 3 < 0) continue;
@@ -232,9 +257,22 @@
         ctx.strokeRect(px, py, size, size); ctx.setLineDash([]);
         if (mine) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(px - 2, py - 2, size + 4, size + 4); }
         const kx = ox + (k.x + 0.5) * s, ky = oy + (k.y + 0.5) * s, stage = castleStage(k.l || 1);
-        castles.push({ id: k.id, stage, x: k.x, y: k.y, r });
+        castles.push({ id: k.id, stage, x: k.x, y: k.y, r, city });
         let labelY = ky + Math.max(5, s * 0.5) + 10;
-        if (s >= 6) {                                  // قلعة حقيقية (تكبر مع المستوى) + علم بشعار المملكة
+        if (city && window.ZKCity) {                    // قريب ← المملكة تتوسّع: مباني حقيقية حسب مستوياتها + ناس يشتغلون
+          const half = (r + 0.5) * s, B = {};
+          if (mine) for (const b of S.k.buildings || []) B[b.kind] = b.level;
+          const units = {};
+          if (mine) for (const u of S.k.units || []) units[u.kind] = u.count;
+          const stats = {};
+          const got = window.ZKCity.draw(ctx, { cx: kx, cy: ky, half, color: k.c, emblem: k.e, castle: k.l || 1, t, now: nowSec(),
+            buildings: mine ? B : null, queue: mine ? S.k.queue : [], units, stats, drawCastle, castleStage,
+            emoji: this.emoji || (this.emoji = Object.fromEntries(S.cat.buildings.map((b) => [b.key, b.emoji]))),
+            locks: this.locks || (this.locks = Object.fromEntries(S.cat.buildings.map((b) => [b.key, b.castle]))) });
+          if (mine) { hits.push(...got); this.c.city = { kinds: got.map((h) => h.kind), people: stats.people || 0, half }; }
+          cityOn = true;
+          labelY = ky - half - 12;
+        } else if (s >= 6) {                                  // قلعة حقيقية (تكبر مع المستوى) + علم بشعار المملكة
           const cw = Math.max(16, s * (1.8 + stage * 0.15)), base = ky + s * 0.45;
           drawCastle(ctx, kx, base, cw, k.c, stage, k.e);
           labelY = base + 12;
@@ -250,6 +288,8 @@
         }
       }
       this.c.castles = castles;                         // (اللي انرسم بآخر إطار — للاختبارات)
+      this.hits = hits; this.c.hits = hits; this.c.cam = this.cam; this.cityOn = cityOn;
+      if (cityOn) this.animate();
       if (this.sel) {                                   // اختيار الموقع
         const { x, y, ok } = this.sel, r = (this.opts.radius || 1);
         ctx.fillStyle = ok ? "rgba(111,207,134,.35)" : "rgba(239,107,91,.35)";
@@ -438,9 +478,18 @@
   }
   async function openWorld() {
     if (!worldMap) {
-      worldMap = new WorldMap($("world-map"), { onTap: (x, y, k) => { if (k) { haptic(); info(k.id); } } });
+      worldMap = new WorldMap($("world-map"), {
+        maxZoom: 140, active: () => S.view === "map",
+        onTap: (x, y, k) => {
+          if (!k) return;
+          haptic();
+          if (k.id === S.k.id && worldMap.cam.s < CITY_S) return worldMap.flyTo(k.x, k.y, CITY_ZOOM);   // ادخل مدينتك
+          info(k.id);
+        },
+        onBuilding: (kind) => { haptic(); openBuilding(kind); },          // اضغط أي مبنى بالمدينة ← نافذته (تطوير/تدريب)
+      });
       for (const b of document.querySelectorAll("#view-map .tool[data-zoom]")) b.onclick = () => worldMap.zoom(b.dataset.zoom > 0 ? 1.4 : 1 / 1.4);
-      $("map-home").onclick = () => worldMap.center(S.k.x, S.k.y, 18);
+      $("map-home").onclick = () => worldMap.flyTo(S.k.x, S.k.y, worldMap.cam.s >= CITY_S ? 16 : CITY_ZOOM);   // دخول/طلوع من المدينة
       $("map-legend-btn").onclick = () => $("map-legend").classList.toggle("hidden");
       $("map-legend").innerHTML = Object.entries(S.cat.terrain).map(([key, name]) => `<span><i style="background:${TILE[key]}"></i>${esc(name)}</span>`).join("") +
         `<span><i style="background:${S.k.color}"></i>أراضي الممالك (تكبر من القلعة 5)</span>` +
@@ -449,7 +498,7 @@
     }
     try { S.map = await api("map"); } catch (e) { if (!S.map) return toast(reason(e.message)); }
     worldMap.setData(S.map); worldMap.resize();
-    if (!openWorld.centered) { worldMap.center(S.k.x, S.k.y, 16); openWorld.centered = true; }
+    if (!openWorld.centered) { worldMap.center(S.k.x, S.k.y, CITY_ZOOM); openWorld.centered = true; }   // تبدأ داخل مدينتك
   }
   /* ═══════════ المباني: كل مبنى ينضغط ويفتح نافذته (المستوى، الوظيفة، الإنتاج، التطوير) ═══════════ */
   const levelOf = (kind) => ((S.k.buildings.find((b) => b.kind === kind) || {}).level || 0);
