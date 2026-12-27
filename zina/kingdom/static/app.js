@@ -95,6 +95,43 @@
     </svg>`;
   }
 
+  /* ═══════════ قلاع الخريطة: شكل القلعة يكبر مع مستواها (5 أطوار) + علم المملكة بشعارها ═══════════ */
+  const castleStage = (level) => (level >= 15 ? 5 : level >= 10 ? 4 : level >= 6 ? 3 : level >= 3 ? 2 : 1);
+  const STAGE_NAME = ["", "حصن صغير", "حصن بأبراج", "قلعة بسور", "قلعة كبيرة", "قلعة ملكية"];
+  function drawCastle(ctx, cx, by, size, color, stage, emblem) {
+    // cx = الوسط، by = خط الأرض، size = العرض. كله Path بسيط (خفيف على الجوال)
+    const u = size / 10, stone = "#cdbb9e", dark = "#2a2118", roof = stage >= 5 ? "#e6b85c" : color;
+    ctx.lineWidth = Math.max(1, u * 0.35); ctx.strokeStyle = dark;
+    const block = (x, w, h) => {                       // برج/جدار بشرفات
+      ctx.fillStyle = stone; ctx.fillRect(x, by - h, w, h); ctx.strokeRect(x, by - h, w, h);
+      const n = Math.max(2, Math.round(w / (u * 1.2))), cw = w / (n * 2 - 1);
+      ctx.fillStyle = "#9c8b74";
+      for (let i = 0; i < n; i++) { ctx.fillRect(x + i * 2 * cw, by - h - u * 0.7, cw, u * 0.7); ctx.strokeRect(x + i * 2 * cw, by - h - u * 0.7, cw, u * 0.7); }
+    };
+    const cone = (x, w, top) => {                      // سقف مخروطي بلون المملكة
+      ctx.fillStyle = roof; ctx.beginPath(); ctx.moveTo(x - u * 0.3, top); ctx.lineTo(x + w / 2, top - w * 0.9); ctx.lineTo(x + w + u * 0.3, top); ctx.closePath(); ctx.fill(); ctx.stroke();
+    };
+    ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.beginPath(); ctx.ellipse(cx, by, size * 0.55, u * 0.9, 0, 0, Math.PI * 2); ctx.fill();
+    const keepW = u * (stage >= 3 ? 3.6 : 3), keepH = u * (3 + stage * 0.9);
+    if (stage >= 3) block(cx - u * 4.6, u * 9.2, u * 3);              // السور
+    if (stage >= 2) {                                                   // برجين جانبيين
+      const tw = u * 1.8, th = u * (3.2 + stage * 0.5);
+      for (const x of [cx - u * 4.8, cx + u * 3]) { block(x, tw, th); if (stage >= 4) cone(x, tw, by - th - u * 0.7); }
+    }
+    if (stage >= 4) for (const x of [cx - u * 2.9, cx + u * 1.6]) block(x, u * 1.3, u * (4 + stage * 0.4));
+    block(cx - keepW / 2, keepW, keepH);                                // البرج الرئيسي
+    if (stage >= 3) cone(cx - keepW / 2, keepW, by - keepH - u * 0.7);
+    ctx.fillStyle = "#3b2714"; ctx.fillRect(cx - u * 0.7, by - u * 1.8, u * 1.4, u * 1.8);   // البوابة
+    const poleTop = by - keepH - (stage >= 3 ? keepW * 0.9 : 0) - u * 4.2, poleX = cx + u * 0.1;
+    ctx.strokeStyle = dark; ctx.lineWidth = Math.max(1, u * 0.3);
+    ctx.beginPath(); ctx.moveTo(poleX, by - keepH - u * 0.7); ctx.lineTo(poleX, poleTop); ctx.stroke();
+    const fw = u * 3.4, fh = u * 2.2;                                   // العلم بلون المملكة وشعارها
+    ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(poleX, poleTop); ctx.lineTo(poleX + fw, poleTop + fh * 0.15);
+    ctx.lineTo(poleX + fw * 0.85, poleTop + fh * 0.55); ctx.lineTo(poleX + fw, poleTop + fh); ctx.lineTo(poleX, poleTop + fh); ctx.closePath(); ctx.fill(); ctx.stroke();
+    if (emblem && size >= 26) { ctx.font = `${Math.floor(fh * 0.8)}px sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(emblem, poleX + fw * 0.45, poleTop + fh * 0.55); }
+    return poleTop;
+  }
+
   /* ═══════════ الخريطة ═══════════ */
   class WorldMap {
     constructor(canvas, opts) {
@@ -185,20 +222,34 @@
       ctx.strokeStyle = "#f7d98b"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
       ctx.strokeRect(ox + (Math.ceil(cx - n)) * s, oy + (Math.ceil(cx - n)) * s, (2 * n + 1) * s, (2 * n + 1) * s); ctx.setLineDash([]);
       if (s >= 6) { ctx.font = `bold ${Math.max(11, s * 0.9)}px sans-serif`; ctx.fillStyle = "#5b4316"; ctx.textAlign = "center"; ctx.fillText("⚖️ أرض الحياد", ox + (cx + 0.5) * s, oy + (cx + 0.5) * s); }
-      for (const k of m.kingdoms) {                     // أراضي الممالك وحدودها
+      const now = nowSec(), castles = [];
+      for (const k of m.kingdoms) {                     // أراضي الممالك وحدودها (تكبر مع القلعة)
         const r = k.r, px = ox + (k.x - r) * s, py = oy + (k.y - r) * s, size = (2 * r + 1) * s;
-        if (px > W || py > H || px + size < 0 || py + size < 0) continue;
-        ctx.fillStyle = k.c + "66"; ctx.fillRect(px, py, size, size);
-        ctx.strokeStyle = k.c; ctx.lineWidth = Math.max(1.5, s / 8); ctx.strokeRect(px, py, size, size);
-        const kx = ox + (k.x + 0.5) * s, ky = oy + (k.y + 0.5) * s, rad = Math.max(3, s * 0.48);
-        ctx.beginPath(); ctx.arc(kx, ky, rad, 0, Math.PI * 2); ctx.fillStyle = k.c; ctx.fill();
-        ctx.lineWidth = 2; ctx.strokeStyle = S.k && k.id === S.k.id ? "#fff" : "#1c1712"; ctx.stroke();
-        if (s >= 10) { ctx.font = `${Math.floor(s * 0.6)}px sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(k.e, kx, ky + 1); }
-        if (s >= 16) {
-          ctx.font = `bold ${Math.min(14, s * 0.45)}px sans-serif`; ctx.lineWidth = 3; ctx.strokeStyle = "#000a";
-          ctx.strokeText(k.n, kx, ky + rad + 10); ctx.fillStyle = "#fff"; ctx.fillText(k.n, kx, ky + rad + 10);
+        if (px > W || py > H || px + size < 0 || py + size + s * 3 < 0) continue;
+        const mine = S.k && k.id === S.k.id;
+        ctx.fillStyle = k.c + "55"; ctx.fillRect(px, py, size, size);
+        ctx.strokeStyle = k.c; ctx.lineWidth = Math.max(1.5, s / 7); ctx.setLineDash([Math.max(3, s / 2), Math.max(2, s / 4)]);
+        ctx.strokeRect(px, py, size, size); ctx.setLineDash([]);
+        if (mine) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(px - 2, py - 2, size + 4, size + 4); }
+        const kx = ox + (k.x + 0.5) * s, ky = oy + (k.y + 0.5) * s, stage = castleStage(k.l || 1);
+        castles.push({ id: k.id, stage, x: k.x, y: k.y, r });
+        let labelY = ky + Math.max(5, s * 0.5) + 10;
+        if (s >= 6) {                                  // قلعة حقيقية (تكبر مع المستوى) + علم بشعار المملكة
+          const cw = Math.max(16, s * (1.8 + stage * 0.15)), base = ky + s * 0.45;
+          drawCastle(ctx, kx, base, cw, k.c, stage, k.e);
+          labelY = base + 12;
+        } else {                                        // بعيد كثير ← نقطة بلون المملكة
+          ctx.beginPath(); ctx.arc(kx, ky, Math.max(2.5, s * 0.6), 0, Math.PI * 2); ctx.fillStyle = k.c; ctx.fill();
+          ctx.lineWidth = 1.5; ctx.strokeStyle = mine ? "#fff" : "#1c1712"; ctx.stroke();
+        }
+        if (s >= 12) {
+          const tag = k.s ? "🛡️ " : "";
+          ctx.font = `bold ${Math.min(14, Math.max(10, s * 0.42))}px sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.lineWidth = 3; ctx.strokeStyle = "#000a"; const label = `${tag}${mine ? "👑 " : ""}${k.n} • ${k.l || 1}`;
+          ctx.strokeText(label, kx, labelY); ctx.fillStyle = "#fff"; ctx.fillText(label, kx, labelY);
         }
       }
+      this.c.castles = castles;                         // (اللي انرسم بآخر إطار — للاختبارات)
       if (this.sel) {                                   // اختيار الموقع
         const { x, y, ok } = this.sel, r = (this.opts.radius || 1);
         ctx.fillStyle = ok ? "rgba(111,207,134,.35)" : "rgba(239,107,91,.35)";
@@ -392,7 +443,9 @@
       $("map-home").onclick = () => worldMap.center(S.k.x, S.k.y, 18);
       $("map-legend-btn").onclick = () => $("map-legend").classList.toggle("hidden");
       $("map-legend").innerHTML = Object.entries(S.cat.terrain).map(([key, name]) => `<span><i style="background:${TILE[key]}"></i>${esc(name)}</span>`).join("") +
-        `<span><i style="background:${S.k.color}"></i>أراضي الممالك</span>`;
+        `<span><i style="background:${S.k.color}"></i>أراضي الممالك (تكبر من القلعة 5)</span>` +
+        `<span class="wide">🏰 القلعة تكبر مع مستواها: ${STAGE_NAME.slice(1).map((n, i) => `${n} (${[1, 3, 6, 10, 15][i]}+)`).join("، ")}</span>` +
+        `<span class="wide">🛡️ = محمية الحين (مبتدئ أو درع)</span>`;
     }
     try { S.map = await api("map"); } catch (e) { if (!S.map) return toast(reason(e.message)); }
     worldMap.setData(S.map); worldMap.resize();
@@ -416,12 +469,12 @@
     if (e.message === "no_resources" && d.missing) return "💰 ناقصك: " + Object.entries(d.missing).map(([r, n]) => `${resName(r)} ${fmt(n)}`).join("، ");
     if (e.message === "need_barracks" && d.level) return `⚔️ تحتاج الثكنات مستوى ${d.level} أول`;
     if (e.message === "batch_too_big" && d.max) return `⚔️ أكبر دفعة الحين ${fmt(d.max)} (طوّر الثكنات تكبر)`;
-    if (d.until && ["attack_cooldown", "attack_limit", "target_shielded", "target_protected"].includes(e.message)) {
+    if (d.until && ["attack_cooldown", "attack_limit", "target_shielded"].includes(e.message)) {
       const left = clock(d.until - nowSec());
       if (e.message === "attack_cooldown") return `⏳ جيشك يرتاح — تقدر تهاجم بعد ${left} (دفاعك شغال عادي)`;
       if (e.message === "attack_limit") return `🔁 هاجمتها ${S.cat.rules.attacks_per_target} مرات اليوم — ترجع تقدر بعد ${left}`;
       if (e.message === "target_shielded") return `🛡️ عليها درع بعد خسارة كبيرة — ينتهي بعد ${left}`;
-      return `🛡️ تحت حماية المبتدئ — تنتهي بعد ${left}`;
+      return reason(e.message);
     }
     if (e.message === "not_enough_units" && d.missing) return "⚔️ ناقصك جنود: " + Object.entries(d.missing).map(([u, n]) => `${unitName(u)} ${fmt(n)}`).join("، ");
     return reason(e.message);
@@ -742,20 +795,30 @@
   }
   $("reports").onclick = (e) => { const el = e.target.closest("[data-rep]"); if (el && S.reports) showReport(S.reports[Number(el.dataset.rep)]); };
 
+  function compareArmy(theirs) {                     // تقدير بس (أنواع جنودهم ما تنكشف)
+    const mine = S.cat.units.reduce((sum, u) => sum + countOf(u.key) * (u.power || 0), 0);
+    if (!theirs && !mine) return "متساوين";
+    const r = theirs / Math.max(1, mine);
+    return r > 1.5 ? "🔴 أقوى منك بكثير" : r > 1.1 ? "🟠 أقوى منك" : r >= 0.9 ? "🟡 قريب منك" : r >= 0.5 ? "🟢 أضعف منك" : "🟢 أضعف منك بكثير";
+  }
   async function info(id) {
     S.open = null;
     try {
       const { info: k } = await api("info", { id }); const f = factionOf(k.faction);
       $("sheet-body").innerHTML = `<div class="info-head"><div class="info-emb" style="background:${esc(k.color)}">${esc(k.emblem)}</div>` +
         `<div><h2 style="margin:0">${esc(k.name)}</h2><div class="muted">👤 ${esc(k.owner)}</div></div></div>` +
+        `<div class="info-castle" id="i-castle">${castleSVG(k.color, k.emblem, k.level)}<div class="muted small">🏰 ${STAGE_NAME[castleStage(k.level)]} — القلعة مستوى ${k.castle || k.level}</div></div>` +
         `<div class="info-rows"><div class="card"><div class="stat-k">⚔️ الفصيل</div><b>${esc(f.emblem)} ${esc(f.name)}</b></div>` +
         `<div class="card"><div class="stat-k">⭐ المستوى</div><b>${k.level}</b></div>` +
         `<div class="card"><div class="stat-k">🏙️ المدن</div><b>${k.cities}</b></div>` +
         `<div class="card"><div class="stat-k">⚡ القوة العامة</div><b>${fmt(k.power)}</b></div>` +
+        `<div class="card"><div class="stat-k">⚔️ قوة الجيش</div><b id="i-army">${fmt(k.army_power)}</b></div>` +
+        `<div class="card"><div class="stat-k">🏗️ قوة المباني</div><b>${fmt(k.building_power)}</b></div>` +
+        (S.k && k.id !== S.k.id ? `<div class="card"><div class="stat-k">📊 مقارنة بجيشك</div><b id="i-compare">${compareArmy(k.army_power)}</b></div>` : "") +
         `<div class="card"><div class="stat-k">🤝 التحالف</div><b>${k.alliance ? esc(k.alliance) : "بدون تحالف"}</b></div>` +
         `<div class="card"><div class="stat-k">📍 الموقع</div><b dir="ltr">(${k.x}, ${k.y})</b></div></div>` +
-        (k.protected ? `<p class="muted small">🛡️ تحت حماية المبتدئ</p>` : "") +
-        (k.shielded ? `<p class="muted small">🛡️ عليها درع بعد خسارة كبيرة</p>` : "") +
+        (k.protected ? `<p class="muted small">🛡️ تحت حماية المبتدئ (72 ساعة من تأسيسها، وتنتهي لو هاجمت)</p>` : "") +
+        (k.shielded ? `<p class="muted small">🛡️ عليها درع بعد خسارة كبيرة — ينتهي بعد ${clock(k.shield_until - nowSec())}</p>` : "") +
         (S.k && k.id === S.k.id ? `<p class="muted small">👑 هذي مملكتك</p>` : "") +
         (k.attack ? (k.attack.ok ? `<button id="i-attack" class="btn wide">⚔️ هجوم</button>` :
           `<div class="b-no" id="i-why">${why({ message: k.attack.reason, data: { until: k.attack.until } })}</div>`) : "");

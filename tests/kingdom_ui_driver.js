@@ -1,6 +1,6 @@
 // مشغّل واجهة ZEENA KINGDOM الحقيقية (index.html + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
 // يستخدمه tests/test_kingdom_buildings.py — يضغط المباني فعلياً ويرجع النتائج JSON.
-// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after | cancel | hungry | army | battle)
+// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after | cancel | hungry | army | battle | map)
 "use strict";
 const path = require("path");
 const fs = require("fs");
@@ -27,6 +27,19 @@ async function main() {
   w.fetch = (u, o) => fetch(new URL(u, BASE), o);
   w.Telegram = { WebApp: { initData: INIT, ready() {}, expand() {}, setHeaderColor() {}, setBackgroundColor() {},
     HapticFeedback: { impactOccurred() {} } } };
+  // jsdom ما فيه canvas: سياق وهمي يسجّل اللي ينكتب (fillText) عشان نتأكد إن القلاع والأعلام انرسمت فعلاً
+  const drawn = [];
+  const ctx2d = new Proxy({}, { get(target, key) {
+    if (key in target) return target[key];
+    if (key === "fillText") return (t) => drawn.push(String(t));
+    if (key === "createImageData") return (cw, ch) => ({ data: new Uint8ClampedArray(cw * ch * 4) });
+    if (key === "measureText") return () => ({ width: 10 });
+    return () => {};
+  }, set(target, key, value) { target[key] = value; return true; } });
+  w.HTMLCanvasElement.prototype.getContext = () => ctx2d;
+  w.HTMLCanvasElement.prototype.setPointerCapture = () => {};
+  w.HTMLCanvasElement.prototype.getBoundingClientRect = () => ({ width: 360, height: 480, top: 0, left: 0, right: 360, bottom: 480 });
+  w.ResizeObserver = class { observe() {} };
   const errors = [];
   w.addEventListener("error", (e) => errors.push(String(e.message)));
   w.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
@@ -185,6 +198,35 @@ async function main() {
     out.bars = [...d.querySelectorAll("#sheet-body .bar span")].map((el) => el.textContent);
     click($("r-enemy")); await until(() => $("i-why"), "cooldown reason in info");
     out.cooldownWhy = $("i-why").textContent;
+  }
+  if (SCENARIO === "map") {
+    // الخريطة: قلعة حقيقية لكل مملكة (شكلها حسب المستوى) + علم بالشعار + الاسم؛ الضغط على القلعة يفتح معلوماتها
+    const me = await (await fetch(new URL("api/me", BASE), { method: "POST", headers: { "X-Init-Data": INIT, "Content-Type": "application/json" }, body: "{}" })).json();
+    click(d.querySelector('.tab[data-view="map"]'));
+    if (visible("tip")) click($("tip-ok"));
+    await until(() => $("world-map").castles && $("world-map").castles.length >= 2, "castles drawn");
+    out.castles = $("world-map").castles;
+    out.drawn = drawn.slice();
+    click($("map-legend-btn")); out.legend = $("map-legend").textContent;
+    const tap = (tx, ty) => {                          // ضغطة على مربع (tx, ty): الكاميرا بمركز مملكتي بحجم 16
+      const px = 180 + (tx - me.kingdom.x) * 16, py = 240 + (ty - me.kingdom.y) * 16;
+      for (const type of ["pointerdown", "pointerup"]) {
+        const ev = new w.Event(type, { bubbles: true });
+        Object.defineProperties(ev, { offsetX: { value: px }, offsetY: { value: py }, pointerId: { value: 1 } });
+        $("world-map").dispatchEvent(ev);
+      }
+    };
+    const other = out.castles.find((c) => c.id !== me.kingdom.id);
+    tap(other.x, other.y); await until(() => visible("sheet") && $("i-castle"), "other kingdom info");
+    out.otherInfo = $("sheet-body").textContent; out.otherCastleSvg = !!d.querySelector("#i-castle svg");
+    out.otherAttack = $("i-attack") ? "attack" : ($("i-why") ? $("i-why").textContent : null);
+    click($("sheet-close"));
+    tap(me.kingdom.x, me.kingdom.y); await until(() => visible("sheet") && $("i-castle"), "my kingdom info");
+    out.myInfo = $("sheet-body").textContent;
+    click($("sheet-close"));
+    for (let i = 0; i < 6; i++) click(d.querySelector('#view-map .tool[data-zoom="-1"]'));   // بعيد ← نقاط بدل القلاع
+    drawn.length = 0; click(d.querySelector('#view-map .tool[data-zoom="-1"]'));             // (آخر إطار بس)
+    out.drawnFar = drawn.slice();
   }
   out.ok = errors.length === 0;
   process.stdout.write(JSON.stringify(out));

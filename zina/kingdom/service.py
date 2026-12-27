@@ -230,7 +230,7 @@ class Service:
             "buildings": [{"kind": kind, "level": buildings[kind]} for kind in C.BUILDING_KEYS if buildings.get(kind)],
             "queue": list(queue or []), "slots": E.slots(buildings),
             "units": [{"kind": kind, "count": units[kind]} for kind in C.UNIT_KEYS if units.get(kind)],
-            "power": self.power(buildings, units), "cities": 1, "radius": C.TERRITORY_RADIUS,
+            "power": self.power(buildings, units), "cities": 1, "radius": world.territory_radius(k["level"]),
             "food": food,
             "shield_until": k["shield_until"], "shielded": k["shield_until"] > now,
             "training": list(training or []), "train_queue": C.TRAIN_QUEUE, "batch_max": A.batch_max(buildings),
@@ -295,7 +295,7 @@ class Service:
             "resources": [{"key": k, "emoji": e, "name": n} for k, e, n in C.RESOURCES],
             "buildings": [{"key": k, "emoji": e, "name": n, "desc": d, "role": C.BUILDING_RULES[k]["role"],
                            "castle": C.BUILDING_RULES[k]["castle"]} for k, e, n, d in C.BUILDINGS],
-            "units": [{"key": k, "emoji": e, "name": n, "food": C.UNIT_FOOD.get(k, 0.0),
+            "units": [{"key": k, "emoji": e, "name": n, "food": C.UNIT_FOOD.get(k, 0.0), "power": C.UNIT_POWER[k],
                        **{f: C.UNIT_RULES[k][f] for f in ("cost", "time", "barracks", "atk", "def", "carry", "strong", "attack")}}
                       for k, e, n, _p in C.UNITS],
             "terrain": world.TERRAIN,
@@ -664,7 +664,7 @@ class Service:
         if target["id"] == me["id"]:
             return "self_attack", {}
         if target["protect_until"] > now:
-            return "target_protected", {"until": target["protect_until"]}
+            return "target_protected", {}                # (وقت نهاية حماية المبتدئ ما ينكشف للناس)
         if target["shield_until"] > now:
             return "target_shielded", {"until": target["shield_until"]}
         my_b, my_u = await self._parts(me["id"])
@@ -758,6 +758,7 @@ class Service:
                                            "sent": clean, "win": fight["win"], "loot": taken}, now)
             result = await self._result(me, now, report=self._report_for(report, me["id"]))
             await self._remember(uid, rid, result, now)
+        self._map_cache = None                             # الدرع/الحماية تغيّرت ← الخريطة تتحدث
         log.info("⚔️ معركة #%s", report["id"])
         return result
 
@@ -787,15 +788,19 @@ class Service:
         if self._map_cache is None:
             async with self.lock:
                 rows = await self.store.all(
-                    "SELECT id, x, y, color, emblem, name, faction, level FROM zk_kingdoms WHERE world=? ORDER BY id",
-                    (self.world_id,))
+                    "SELECT id, x, y, color, emblem, name, faction, level, protect_until, shield_until FROM zk_kingdoms "
+                    "WHERE world=? ORDER BY id", (self.world_id,))
             self._map_cache = {
                 "w": self.world["width"], "h": self.world["height"], "terrain": self.terrain,
                 "neutral": C.NEUTRAL_RADIUS,
+                # l = مستوى القلعة (شكلها بالخريطة يكبر معه)
                 "kingdoms": [{"id": r[0], "x": r[1], "y": r[2], "c": r[3], "e": r[4], "n": r[5], "f": r[6],
-                              "r": C.TERRITORY_RADIUS} for r in rows],
+                              "r": world.territory_radius(r[7]), "l": r[7], "_until": max(r[8], r[9])} for r in rows],
             }
-        return self._map_cache
+        # s = محمية الحين (مبتدئ أو درع) — تنحسب بكل طلب (الكاش ما يقدم)، وأوقات النهاية نفسها ما تطلع
+        now = self.clock()
+        return {**self._map_cache, "kingdoms": [{**{key: v for key, v in k.items() if key != "_until"}, "s": k["_until"] > now}
+                                                for k in self._map_cache["kingdoms"]]}
 
     async def public_info(self, kingdom_id, viewer: int | None = None) -> dict:
         """اللي يشوفه أي أحد: بدون موارد ولا تفاصيل جيش ولا دفاعات. (المرحلة 3: هل يقدر الشايف يهاجمها؟)"""
@@ -819,7 +824,11 @@ class Service:
             "id": k["id"], "name": k["name"], "owner": owner[0] if owner else "—", "emblem": k["emblem"],
             "color": k["color"], "faction": k["faction"], "level": k["level"], "cities": 1,
             "power": self.power(buildings, units), "alliance": None, "x": k["x"], "y": k["y"],
+            # القوة مقسومة (جيش/مباني) بدون كشف أنواع الجنود وأعدادهم
+            "army_power": self.power({}, units), "building_power": self.power(buildings, {}),
+            "castle": buildings.get("castle", 1),
             "protected": k["protect_until"] > now, "shielded": k["shield_until"] > now, "attack": attack,
+            "shield_until": k["shield_until"],
         }}
 
 

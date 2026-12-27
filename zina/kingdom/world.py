@@ -107,3 +107,13 @@ def suggest(terrain: str, capitals, rng: random.Random | None = None,
     cx, cy = w / 2, h / 2
     spots.sort(key=lambda s: abs(math.hypot(s[0] - cx, s[1] - cy) - C.NEUTRAL_RADIUS * 2.2))
     return spots[rng.randrange(min(len(spots), 40))]
+
+
+def territory_radius(castle_level: int) -> int:
+    """نصف قطر أرض المملكة حول عاصمتها حسب مستوى القلعة (رسم الحدود بالخريطة)."""
+    radius = C.TERRITORY_RADIUS
+    for level, r in C.TERRITORY_GROWTH:
+        if castle_level >= level:
+            radius = r
+    return radius
+
