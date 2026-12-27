@@ -55,7 +55,7 @@ from zina.football import router as football_router
 from zina.gender import router as gender_router
 from zina.games import router as games_router
 from zina.group_controls import router as group_controls_router
-from zina.handlers import router as core_router
+from zina.handlers import WordReactionMiddleware, router as core_router
 from zina.handlers import welcome_router
 from zina.media_commands import router as media_router
 from zina.member_replies import router as member_replies_router
@@ -166,6 +166,7 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(AdminOnlyMiddleware())
     dp.edited_message.outer_middleware(AdminOnlyMiddleware())
     dp.callback_query.outer_middleware(AdminOnlyMiddleware())
+    dp.message.outer_middleware(WordReactionMiddleware())
     dp.message.outer_middleware(StatsMiddleware())               # R62: عدادات «إحصائيات زينا» (ما يوقف شي)
     # نايا (زينا الاجتماعية): أول فحص — يعد النشاط، ورسائل حساب نايا نفسها زينا يتجاهلها.
     dp.message.outer_middleware(SocialObserverMiddleware())
