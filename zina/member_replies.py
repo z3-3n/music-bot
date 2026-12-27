@@ -235,27 +235,6 @@ async def save_member_reply_keyword(message: Message):
     )
 
 
-async def _notify_reply_owner(message: Message, owner_id: int):
-    if not message.from_user or message.from_user.id == owner_id:
-        return
-    from zina.config import OWNER_IDS
-
-    if owner_id in OWNER_IDS:      # طلب المطور: ما ينبهه إلا «نادي المطور» و«صيح»
-        return
-    requester = message.from_user
-    requester_link = f'<a href="tg://user?id={requester.id}">{html.escape(requester.full_name)}</a>'
-    group_link = ""
-    if getattr(message.chat, "username", None):
-        group_link = f"\nالمجموعة: https://t.me/{message.chat.username}/{message.message_id}"
-    elif str(message.chat.id).startswith("-100"):
-        group_link = f"\nالمجموعة: https://t.me/c/{str(message.chat.id)[4:]}/{message.message_id}"
-    notice = f"🔔 أحدهم ناداك بكلمة ردك في {html.escape(message.chat.title or 'المجموعة')}: {requester_link}{group_link}"
-    try:
-        await message.bot.send_message(owner_id, notice)
-    except TelegramAPIError:
-        await message.answer(f"🔔 نادى {requester_link} صاحب هذا الرد.")
-
-
 async def _send_profile_card(message: Message, owner_id: int, snapshot=""):
     profile = None
     try:
@@ -474,8 +453,6 @@ async def _send_saved_reply(message: Message, content_type: str, content: str, c
             except TelegramAPIError:
                 await message.reply("تعذر إرسال الرد المحفوظ؛ ربما حُذفت الوسائط من خوادم تيليجرام.")
                 return
-    if owner_id:
-        await _notify_reply_owner(message, owner_id)
 
 
 class MemberReplyTriggerFilter(BaseFilter):
