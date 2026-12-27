@@ -20,6 +20,16 @@ class OutgoingProfileBlurTests(unittest.IsolatedAsyncioTestCase):
             reply=AsyncMock(),
         )
 
+
+    async def test_enabling_blur_never_resends_a_replied_member_photo(self):
+        message = self.message(text="تفعيل التشويش")
+        message.reply_to_message = SimpleNamespace(photo=[SimpleNamespace(file_id="member-photo")])
+        with patch.object(blur_commands, "_set_auto_blur", new=AsyncMock()) as enable:
+            await blur_commands.enable_auto_blur(message)
+        enable.assert_awaited_once_with(message, True)
+        message.answer_photo.assert_not_awaited()
+        message.reply_photo.assert_not_awaited()
+
     async def test_profile_photo_helper_preserves_original_for_native_spoiler_delivery(self):
         message = self.message()
         upload = await blur_commands.outgoing_photo_upload(message, "profile-photo")

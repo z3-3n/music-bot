@@ -1,12 +1,10 @@
 import logging
-from io import BytesIO
 
 from aiogram import F, Router
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
-from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import BaseFilter
 from aiogram.methods import SendMediaGroup, SendPhoto
-from aiogram.types import BufferedInputFile, Message
+from aiogram.types import Message
 
 from zina.db import execute, one
 from zina.roles import ROLE_POWER, power
@@ -64,32 +62,6 @@ class OutgoingPhotoBlurMiddleware(BaseRequestMiddleware):
         return await make_request(bot, method)
 
 
-def _image_file_id(message: Message):
-    if message is None:
-        return None
-    if message.photo:
-        return max(message.photo, key=lambda item: item.width * item.height).file_id
-    document = message.document
-    if document and (document.mime_type or "").startswith("image/"):
-        return document.file_id
-    return None
-
-
-async def _spoiler_photo_input(message: Message):
-    """Return an image input that can be sent as a Telegram spoiler photo."""
-    if message.photo:
-        return max(message.photo, key=lambda item: item.width * item.height).file_id
-    document = message.document
-    if not document or not (document.mime_type or "").startswith("image/"):
-        return None
-    downloaded = BytesIO()
-    await message.bot.download(document.file_id, destination=downloaded)
-    return BufferedInputFile(
-        downloaded.getvalue(),
-        filename=document.file_name or "zeena-spoiler-image",
-    )
-
-
 async def _set_auto_blur(message: Message, enabled: bool):
     if not message.from_user or message.chat.type == "private" or await power(
         message.bot, message.chat.id, message.from_user.id
@@ -104,56 +76,15 @@ async def _set_auto_blur(message: Message, enabled: bool):
     await message.answer("✅ تم تفعيل تشويش الصور تلقائياً." if enabled else "⛔ تم تعطيل التشويش التلقائي.")
 
 
+
 @router.message(F.text.in_({".تفعيل التشويش", "تفعيل التشويش"}))
-@router.message(F.caption.in_({".تفعيل التشويش", "تفعيل التشويش"}))
-async def blur_replied_photo(message: Message):
-    source = (
-        message.reply_to_message
-        if message.reply_to_message and _image_file_id(message.reply_to_message)
-        else message
-    )
-    file_id = _image_file_id(source)
-    if not file_id:
-        await _set_auto_blur(message, True)
-        return
-    try:
-        photo = await _spoiler_photo_input(source)
-        await message.answer_photo(
-            photo,
-            caption="🌀 اضغط على الصورة لإظهارها.",
-            has_spoiler=True,
-        )
-    except TelegramAPIError:
-        await message.answer("تعذر إرسال الصورة المخفية. جرّب مرة أخرى.")
+async def enable_auto_blur(message: Message):
+    # التشويش يطبّق على صور البوت الصادرة فقط عبر OutgoingPhotoBlurMiddleware.
+    # لا نعيد إرسال صور الأعضاء إطلاقاً.
+    await _set_auto_blur(message, True)
 
 
 @router.message(F.text.in_({".تعطيل التشويش", "تعطيل التشويش"}))
 async def disable_auto_blur(message: Message):
     await _set_auto_blur(message, False)
 
-
-class AutoBlurFilter(BaseFilter):
-    async def __call__(self, message: Message) -> bool:
-        if message.chat.type == "private" or not _image_file_id(message):
-            return False
-        setting = await one(
-            "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='auto_blur'",
-            (message.chat.id,),
-        )
-        return bool(setting and setting[0])
-
-
-@router.message(AutoBlurFilter())
-async def auto_blur_photos(message: Message):
-    file_id = _image_file_id(message)
-    if not file_id:
-        return
-    try:
-        photo = await _spoiler_photo_input(message)
-        await message.reply_photo(
-            photo,
-            caption="🌀 اضغط على الصورة لإظهارها.",
-            has_spoiler=True,
-        )
-    except TelegramAPIError:
-        await message.reply("تعذر إرسال الصورة المخفية.")
