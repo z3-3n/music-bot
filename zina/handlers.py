@@ -302,25 +302,27 @@ class WordReactionMiddleware:
     """Apply configured word reactions before any feature router can consume a message."""
 
     async def __call__(self, handler, event, data):
+        chat = getattr(event, "chat", None)
+        user = getattr(event, "from_user", None)
         if (
-            isinstance(event, Message)
-            and event.chat.type != "private"
-            and event.from_user
-            and not event.from_user.is_bot
+            chat is not None
+            and getattr(chat, "type", None) != "private"
+            and user is not None
+            and not getattr(user, "is_bot", False)
         ):
             text = get_text(event)
-            if text and text.strip():
+            if text:
                 try:
-                    rows = await _word_reactions_for_chat(event.chat.id)
+                    rows = await _word_reactions_for_chat(chat.id)
                     emoji = _select_word_reaction(text, rows)
                     if emoji:
                         await _apply_message_reaction(
-                            event.bot, event.chat.id, event.message_id, emoji
+                            event.bot, chat.id, event.message_id, emoji
                         )
                 except Exception:
                     logger.exception(
                         "Could not apply word reaction to message %s in chat %s",
-                        event.message_id, event.chat.id,
+                        getattr(event, "message_id", "?"), chat.id,
                     )
         return await handler(event, data)
 
