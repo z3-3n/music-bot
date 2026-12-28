@@ -619,7 +619,11 @@
     const castle = S.k.buildings.find((b) => b.kind === "castle");
     if (castle) village.centerOn(castle.x, castle.y, 4);
     showTip();
-    if (!S.timer) { S.timer = setInterval(tick, 500); setInterval(refresh, 60000); }
+    if (!S.timer) {
+      S.timer = setInterval(tick, 500);
+      setInterval(() => { if (!document.hidden) refresh(); }, 60000);        // (بالخلفية ما نطلب شي)
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });   // رجع ← آخر حالة فوراً
+    }
   }
   let nameTimer = 0, nameSeq = 0;
   function createScreen() {
