@@ -189,7 +189,7 @@ class ResourceTests(Case):
             self.assertEqual(total, k["res"][res], res)
 
     async def test_clock_going_back_does_not_reverse_production(self):
-        k = (await self.make())["kingdom"]
+        await self.make()
         self.clock.now += 3600
         before = self.first((await self.svc.state(A["id"]))["kingdom"], "gold_mine")["stored"]
         self.clock.now -= 1800                              # ساعة السيرفر رجعت لورا

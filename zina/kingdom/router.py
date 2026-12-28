@@ -70,7 +70,9 @@ async def backup_status(message: Message) -> None:
     if message.chat.type != "private":
         await message.reply("أوامر المملكة الإدارية بخاص زينا بس 🔒")
         return
-    info = await asyncio.to_thread(legacy_backup.run)
+    from zina.kingdom.service import KINGDOM
+
+    info = await asyncio.to_thread(legacy_backup.run, KINGDOM.legacy_dir)      # (نفس مجلد اللعبة)
     await message.answer("\n".join(legacy_backup.summary_lines(info)))
 
 
