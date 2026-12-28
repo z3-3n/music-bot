@@ -119,10 +119,9 @@ def _input_keyboard(whisper_id: int):
 def _private_whisper_keyboard(bot_username: str, whisper_id: int):
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
-            text="📩 أرسلها للبوت بالخاص",
+            text="ارسل همستك هنا",
             url=f"https://t.me/{bot_username}?start=whisper_{whisper_id}",
         ),
-        InlineKeyboardButton(text="⏹ إلغاء", callback_data=f"wh:cancel_input:{whisper_id}"),
     ]])
 
 
@@ -440,11 +439,19 @@ async def _send_sent_card(bot, whisper, note: str = "") -> None:
 
 
 async def _present_whisper(bot, whisper) -> bool:
-    if whisper["state"] == "confirm_edit" and whisper["pending_content_type"] == "text":
-        return await _send_owner_preview(bot, whisper)
-    if whisper["state"] != "confirm_edit" and whisper["content_type"] == "text":
-        return await _send_owner_preview(bot, whisper)
-    return await _send_owner_media_preview(bot, whisper)
+    """اعرض طلب تأكيد بلا إعادة عرض محتوى الهمسة داخل محادثة البوت."""
+    try:
+        if whisper["state"] == "confirm_edit":
+            heading = f"✏️ تم حفظ التعديل على الهمسة #{whisper['id']}."
+        else:
+            heading = f"💌 تم حفظ همستك إلى {html.escape(whisper['recipient_name'])}."
+        await bot.send_message(
+            whisper["sender_id"], heading, reply_markup=_owner_keyboard(whisper)
+        )
+        return True
+    except TelegramAPIError:
+        logger.info("Could not send whisper confirmation to sender %s", whisper["sender_id"])
+        return False
 
 
 async def _whispers_enabled(chat_id: int) -> bool:
@@ -890,12 +897,7 @@ async def whisper_start(message: Message):
             flags=re.IGNORECASE,
         ).strip()
         payload = re.sub(r"^(?:باليوزر|باسم المستخدم)\s*", "", payload, flags=re.IGNORECASE)
-    # Remove the command immediately: legacy syntax may carry private text.
-    try:
-        await message.delete()
-    except TelegramAPIError:
-        await message.answer("الهمس يتطلب صلاحية حذف الرسائل لدى زينا؛ لم أبدأ حفظ المحتوى.")
-        return
+    # لا نحذف رسالة بدء الهمس؛ تبقى «ه/اهمس/همس/همسة» ظاهرة في المجموعة.
     if not await _whispers_enabled(message.chat.id):
         await message.answer("الهمسات معطلة في هذه المجموعة حالياً.")
         return

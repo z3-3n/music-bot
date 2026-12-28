@@ -453,7 +453,6 @@ async def _send_saved_reply(message: Message, content_type: str, content: str, c
             except TelegramAPIError:
                 await message.reply("تعذر إرسال الرد المحفوظ؛ ربما حُذفت الوسائط من خوادم تيليجرام.")
                 return
-    # طلب المطور: النداء بكلمة الرد (أو بالرد) ما يرسل لصاحبه خاص — الخاص بس لـ«صيح» (community.py)
 
 
 class MemberReplyTriggerFilter(BaseFilter):

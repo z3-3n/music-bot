@@ -327,10 +327,6 @@ async def _apply_message_reaction(bot, chat_id: int, message_id: int, emoji: str
             return
 
 
-_REACTED: dict[tuple[int, int], bool] = {}
-_REACTION_SETUP = re.compile(r"^\.?(?:ضع تفاعل|مسح تفاعل|التفاعلات)(?:\s|$)")
-
-
 async def _manage_word_reactions(m: Message, text: str) -> None:
     """«التفاعلات» = القائمة، «مسح تفاعل #كلمة» لهالقروب، «مسح تفاعل عام #كلمة» من كل القروبات."""
     chat_id, uid = m.chat.id, m.from_user.id
@@ -379,19 +375,15 @@ async def _manage_word_reactions(m: Message, text: str) -> None:
     await m.reply(f"🗑 تم مسح تفاعل «{html.escape(keyword)}»{' من كل القروبات' if general else ''}.")
 
 
-async def react_to_keywords(message, text: str, *, from_middleware: bool = False) -> None:
-    """تفاعل الكلمات — مرة وحدة لكل رسالة: الميدلوير أول شي ويعلّم الرسالة، وtext_handler
-    يتفاعل بس لو الرسالة ما مرّت على الميدلوير (مثلاً لو أحد ناداه مباشرة)."""
-    key = (message.chat.id, message.message_id)
-    if from_middleware:
-        if len(_REACTED) > 4096:
-            _REACTED.clear()
-        _REACTED[key] = True
-    elif _REACTED.pop(key, None):
-        return
+_REACTION_SETUP = re.compile(r"^\.?(?:ضع تفاعل|مسح تفاعل|التفاعلات)(?:\s|$)")
+
+
+async def react_to_keywords(message, text: str) -> None:
+    """تفاعل الكلمات (من WordReactionMiddleware بس — مسجّل مرة وحدة في build_dispatcher)."""
     if not text or _REACTION_SETUP.match(text.strip()):
         return
-    if message.from_user and (message.chat.id, message.from_user.id) in pending_word_reaction:
+    user = getattr(message, "from_user", None)
+    if user and (message.chat.id, user.id) in pending_word_reaction:
         return                                         # هذي رسالة الإيموجي نفسها
     selected = _select_word_reaction(text, await _word_reactions_for_chat(message.chat.id))
     if selected:
@@ -399,21 +391,28 @@ async def react_to_keywords(message, text: str, *, from_middleware: bool = False
 
 
 class WordReactionMiddleware(BaseMiddleware):
-    """R90: التفاعل قبل أي معالج — قبل كانت الكلمة لحالها تمسكها ميزة ثانية (رد محفوظ، ردي، أمر…)
+    """التفاعل قبل أي راوتر — قبل كانت الكلمة لحالها تمسكها ميزة ثانية (رد محفوظ، ردي، أمر…)
     وتوقف قبل ما توصل لـ text_handler، فما يصير تفاعل. داخل جملة كانت توصل فتشتغل."""
 
     async def __call__(self, handler, event, data):
+        chat = getattr(event, "chat", None)
+        user = getattr(event, "from_user", None)
         if (
-            isinstance(event, Message)
-            and event.chat.type != "private"
-            and event.from_user and not event.from_user.is_bot
-            and (event.text or event.caption)
+            chat is not None
+            and getattr(chat, "type", None) != "private"
+            and user is not None
+            and not getattr(user, "is_bot", False)
         ):
             source = data.get(COMMAND_SOURCE_TEXT_KEY) if isinstance(data, dict) else None
-            try:
-                await react_to_keywords(event, source or event.text or event.caption or "", from_middleware=True)
-            except Exception:  # noqa: BLE001 — التفاعل ما يوقف الرسالة
-                logger.exception("word reaction failed in chat %s", event.chat.id)
+            text = source or get_text(event)
+            if text:
+                try:
+                    await react_to_keywords(event, text)
+                except Exception:  # noqa: BLE001 — التفاعل ما يوقف الرسالة
+                    logger.exception(
+                        "Could not apply word reaction to message %s in chat %s",
+                        getattr(event, "message_id", "?"), chat.id,
+                    )
         return await handler(event, data)
 
 
@@ -2171,9 +2170,7 @@ async def text_handler(m: Message):
                 await apply_protection_punishment(m.bot, chat_id, uid)
                 await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة نشر روابط", "تم حذف رسالة تحتوي رابطاً ممنوعاً.")
                 return
-        # Only apply a reaction when a configured keyword or direct bot call matched;
-        # normally WordReactionMiddleware already did it (once per message).
-        await react_to_keywords(m, text)
+        # تفاعل الكلمات صار في WordReactionMiddleware (قبل كل الراوترات)
         await record_message_activity(chat_id, uid, m.message_id)
 
     if text == ".قفل امر" or text.startswith(".قفل امر "):

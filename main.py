@@ -55,9 +55,8 @@ from zina.football import router as football_router
 from zina.gender import router as gender_router
 from zina.games import router as games_router
 from zina.group_controls import router as group_controls_router
-from zina.handlers import router as core_router
+from zina.handlers import WordReactionMiddleware, router as core_router
 from zina.handlers import welcome_router
-from zina.handlers import WordReactionMiddleware
 from zina.media_commands import router as media_router
 from zina.member_replies import router as member_replies_router
 from zina.group_owner import router as group_owner_router
@@ -183,10 +182,10 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(AutoCleanMiddleware())
     # آخر شي: الحماية اشتغلت، بعدها الممنوع من البوت ما ينفذ له شي، والقروب الممنوع تغادره
     dp.message.outer_middleware(DeveloperBlocksMiddleware())
+    # Word reactions run after access/content guards but before feature routers can consume standalone words.
+    dp.message.outer_middleware(WordReactionMiddleware())
     dp.callback_query.outer_middleware(DeveloperBlocksMiddleware())
     dp.my_chat_member.outer_middleware(DeveloperBlocksMiddleware())
-    # R90: تفاعل الكلمات قبل أي معالج (الكلمة لحالها كانت تنمسك بميزة ثانية وما يصير تفاعل)
-    dp.message.outer_middleware(WordReactionMiddleware())
     # R70: سالفة نايا — آخر ميدلوير؛ يكمل معها بس لو زينا سكتت عن الرسالة (ما يوقف شي)
     dp.message.outer_middleware(NayaConversationMiddleware())
     dp.my_chat_member.outer_middleware(AdminOnlyMiddleware())       # رفعوها/نزلوها ← تحدّث الحالة وتنبّه

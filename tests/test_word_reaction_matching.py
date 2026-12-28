@@ -258,20 +258,41 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
         message.reply.assert_awaited_once_with("<b>أهلاً</b>")
         general_ai.assert_not_awaited()
 
-    async def test_configured_keyword_reacts_when_it_appears_in_a_sentence(self):
-        message = self.message("اليوم الجو لطيف جداً في صنعاء")
+    async def test_middleware_reacts_to_a_keyword_sent_alone(self):
+        message = self.message("اسود")
+        next_handler = AsyncMock(return_value="handled")
         with (
-            patch.object(handlers, "ensure_group", new=AsyncMock()),
-            patch.object(handlers, "one", new=AsyncMock(return_value=None)),
+            patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[("اسود", "🔥")])),
+            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()) as apply_reaction,
+        ):
+            result = await handlers.WordReactionMiddleware()(next_handler, message, {})
+        self.assertEqual(result, "handled")
+        apply_reaction.assert_awaited_once_with(message.bot, -100789, 51, "🔥")
+        next_handler.assert_awaited_once_with(message, {})
+
+    async def test_middleware_reacts_even_if_an_earlier_router_will_handle_the_message(self):
+        message = self.message("اليوم الجو لطيف جداً")
+        next_handler = AsyncMock(return_value="handled")
+        with (
             patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[("#الجو", "🔥")])),
             patch.object(handlers, "_apply_message_reaction", new=AsyncMock()) as apply_reaction,
-            patch.object(handlers, "record_message_activity", new=AsyncMock()),
-            patch.object(handlers, "all_rows", new=AsyncMock(return_value=[])),
         ):
-            await handlers.text_handler(message)
+            await handlers.WordReactionMiddleware()(next_handler, message, {})
         apply_reaction.assert_awaited_once_with(message.bot, -100789, 51, "🔥")
 
-    async def test_exact_keyword_reaction_is_attempted_even_when_saved_reply_matches(self):
+    async def test_middleware_does_not_react_to_incoming_photos_without_text(self):
+        message = self.message("")
+        message.photo = [SimpleNamespace(file_id="member-photo")]
+        next_handler = AsyncMock(return_value="handled")
+        with (
+            patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock()) as load_rows,
+            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()) as apply_reaction,
+        ):
+            await handlers.WordReactionMiddleware()(next_handler, message, {})
+        load_rows.assert_not_awaited()
+        apply_reaction.assert_not_awaited()
+
+    async def test_exact_keyword_saved_reply_still_runs_in_core_handler(self):
         message = self.message("اسود")
         with (
             patch.object(handlers, "ensure_group", new=AsyncMock()),
@@ -280,13 +301,10 @@ class WordReactionHandlerTests(unittest.IsolatedAsyncioTestCase):
                 "one",
                 new=AsyncMock(side_effect=[None, None, ("هذا رد الكلمة", "text", None, "")]),
             ),
-            patch.object(handlers, "_word_reactions_for_chat", new=AsyncMock(return_value=[("اسود", "🔥")])),
-            patch.object(handlers, "_apply_message_reaction", new=AsyncMock()) as apply_reaction,
             patch.object(handlers, "record_message_activity", new=AsyncMock()),
             patch.object(handlers, "_send_filter_response", new=AsyncMock()) as send_reply,
         ):
             await handlers.text_handler(message)
-        apply_reaction.assert_awaited_once_with(message.bot, -100789, 51, "🔥")
         send_reply.assert_awaited_once()
 
     async def test_setup_commands_accept_hash_with_plain_and_general_forms(self):

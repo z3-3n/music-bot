@@ -178,3 +178,12 @@ class ManageTests(Base):
         handlers._word_reaction_cache.clear()
         self.assertEqual(await self.reacted("اسود"), [])
         self.assertEqual(await self.reacted("اسود", chat=GROUP2), ["❤️‍🔥"])   # بس بهالقروب
+
+
+class RegistrationTests(Base):
+    async def test_reaction_middleware_registered_exactly_once(self):
+        """الدمج مع main سجّله مرتين (تفاعلين لكل رسالة) — لازم يكون مرة وحدة."""
+        found = [mw for mw in self.dp.message.outer_middleware._middlewares
+                 if isinstance(mw, handlers.WordReactionMiddleware)]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(await self.reacted("زينا"), ["❤️"])
