@@ -9,7 +9,7 @@ import aiosqlite
 from aiogram.enums import ChatMemberStatus
 
 import zina.db as db_module
-from zina import developer_alerts, group_reports, member_replies, owner_notify
+from zina import developer_alerts, group_reports, owner_notify
 from zina.db import SCHEMA, execute, one
 
 
@@ -49,20 +49,6 @@ class DbCase(unittest.IsolatedAsyncioTestCase):
 
 
 class OwnerNotSpammedTests(unittest.IsolatedAsyncioTestCase):
-    async def test_member_reply_keyword_does_not_dm_bot_owner(self):
-        message = _message("كلمة", user_id=22)
-        with patch("zina.config.OWNER_IDS", {77}):
-            await member_replies._notify_reply_owner(message, 77)
-        message.bot.send_message.assert_not_awaited()
-        message.answer.assert_not_awaited()
-
-    async def test_member_reply_keyword_still_dms_normal_members(self):
-        message = _message("كلمة", user_id=22)
-        with patch("zina.config.OWNER_IDS", {77}):
-            await member_replies._notify_reply_owner(message, 33)
-        message.bot.send_message.assert_awaited_once()
-        self.assertEqual(message.bot.send_message.await_args.args[0], 33)
-
     async def test_owner_mention_goes_to_group_log_not_dm(self):
         message = _message("@owner", user_id=22)
         with (

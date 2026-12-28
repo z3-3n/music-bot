@@ -9,7 +9,7 @@ import unicodedata
 from collections import defaultdict, deque
 from datetime import UTC, datetime
 
-from aiogram import Bot, F, Router
+from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
@@ -25,6 +25,7 @@ from aiogram.types import (
 from zina.bank import record_message_activity
 from zina.command_locks import (
     BUILTIN_ALIASES,
+    COMMAND_SOURCE_TEXT_KEY,
     CONTENT_LOCK_TYPES,
     content_lock_state,
     effective_content_locks,
@@ -150,8 +151,11 @@ async def _word_reactions_for_chat(chat_id: int):
         "INSERT OR IGNORE INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES " + defaults,
         values,
     )
-    rows = await all_rows(          # تفاعلات القروب أولاً ثم العامة (chat_id=0) لكل القروبات
-        "SELECT keyword,emoji FROM word_reactions WHERE chat_id IN (?,0) ORDER BY chat_id=0", (chat_id,)
+    # R90: نفس الكلمة بأكثر من مكان ← اللي حطه أحد لهالقروب، بعده العام (chat_id=0)، وآخر شي الافتراضي.
+    # (قبل كان الافتراضي «اسود ❤️‍🔥» يغطي على «ضع تفاعل عام #اسود»)
+    rows = await all_rows(
+        "SELECT keyword,emoji FROM word_reactions WHERE chat_id IN (?,0) "
+        "ORDER BY CASE WHEN chat_id!=0 AND created_by!=0 THEN 0 WHEN chat_id=0 THEN 1 ELSE 2 END", (chat_id,)
     )
     if len(_word_reaction_cache) > 1024:
         _word_reaction_cache.clear()
@@ -172,7 +176,6 @@ def _normalize_word_reaction_text(value: str) -> str:
 _REPEATS = re.compile(r"(.)\1+")
 _HAS_LETTER = re.compile(r"\w")
 _WORDS = re.compile(r"\w+")
-_ONLY_WAW = re.compile(r"^و+$")
 _ONLY_HA = re.compile(r"^ه+$")
 
 
@@ -180,13 +183,17 @@ def _squash(word: str) -> str:
     return _REPEATS.sub(r"\1", word)                 # «ههههه» = «هه» ، «متتتت» = «متت»
 
 
+_STRETCHY_LAUGHS = frozenset({"متت"})              # ضحك افتراضي: «متتتت» = «متت»
+
+
 def _word_equal(wanted: str, word: str) -> bool:
-    """R73: «وو» = وو بالضبط (مو «و» ولا «ووو»)، والضحك «هه/ههههه» = أي عدد هاءات من 2 وفوق (كلمة لحالها)."""
-    if _ONLY_WAW.match(wanted):
-        return word == wanted
+    """R90: نفس الحروف بالضبط — «اسود» ✅ «اسودد» ❌ «الاسود» ❌.
+    الاستثناء الوحيد الضحك: «هه/ههههه» = أي عدد هاءات من 2 وفوق، و«متت» = «متتتت» (R73)."""
     if _ONLY_HA.match(wanted):
         return bool(_ONLY_HA.match(word)) and len(word) >= 2
-    return _squash(word) == _squash(wanted)
+    if wanted in _STRETCHY_LAUGHS:
+        return _squash(word) == _squash(wanted)
+    return word == wanted
 
 
 def _reaction_word_match(keyword: str, text: str) -> bool:
@@ -211,6 +218,8 @@ def _select_word_reaction(text: str, reaction_rows) -> str | None:
     normalized_text = _normalize_word_reaction_text(text)
     matches = []
     for keyword, emoji in reaction_rows:
+        if not emoji:                                  # «مسح تفاعل» لكلمة افتراضية
+            continue
         normalized_keyword = _normalize_word_reaction_text(keyword)
         # Ignore legacy global rules: they made every group message react.
         if normalized_keyword in {"عام", "للجميع", "كل الرسائل"}:
@@ -220,6 +229,26 @@ def _select_word_reaction(text: str, reaction_rows) -> str | None:
     if matches:
         return max(matches, key=lambda match: match[0])[1]
     return "❤️" if BOT_CALL_PATTERN.fullmatch(normalized_text) else None
+
+
+# قائمة تيليجرام الرسمية لتفاعلات البوتات (بدون حرف التنسيق U+FE0F — الكيبورد يرسل «❤️» وتيليجرام يكتبها «❤»)
+TELEGRAM_REACTIONS = frozenset((
+    "❤", "👍", "👎", "🔥", "🥰", "👏", "😁", "🤔", "🤯", "😱", "🤬", "😢", "🎉", "🤩", "🤮", "💩", "🙏", "👌",
+    "🕊", "🤡", "🥱", "🥴", "😍", "🐳", "❤‍🔥", "🌚", "🌭", "💯", "🤣", "⚡", "🍌", "🏆", "💔", "🤨", "😐",
+    "🍓", "🍾", "💋", "🖕", "😈", "😴", "😭", "🤓", "👻", "👨‍💻", "👀", "🎃", "🙈", "😇", "😨", "🤝", "✍",
+    "🤗", "🫡", "🎅", "🎄", "☃", "💅", "🤪", "🗿", "🆒", "💘", "🙉", "🦄", "😘", "💊", "🙊", "😎", "👾",
+    "🤷‍♂", "🤷", "🤷‍♀", "😡",
+))
+
+
+def canonical_reaction(emoji: str) -> str:
+    return (emoji or "").strip().replace("\ufe0f", "")
+
+
+def _emoji_forms(emoji: str) -> list[str]:
+    """«❤️» ← نجرب «❤️» وبعدها «❤» (لو تيليجرام رفض شكل يجرب الثاني)."""
+    canon = canonical_reaction(emoji)
+    return [emoji] if emoji == canon else [emoji, canon]
 
 
 async def _available_reaction_emojis(bot, chat_id: int):
@@ -251,13 +280,14 @@ async def _apply_message_reaction(bot, chat_id: int, message_id: int, emoji: str
 
     candidates = []
     if allowed is None:
-        candidates.append(emoji)
-        if emoji != "❤️":
-            candidates.append("❤️")
+        for form in _emoji_forms(emoji) + _emoji_forms("❤️"):
+            if form not in candidates:
+                candidates.append(form)
     else:
-        if emoji in allowed:
-            candidates.append(emoji)
-        fallback = "❤️" if "❤️" in allowed else allowed[0]
+        by_canon = {canonical_reaction(item): item for item in allowed}   # القروب يرجعها بشكل تيليجرام
+        if canonical_reaction(emoji) in by_canon:
+            candidates.append(by_canon[canonical_reaction(emoji)])
+        fallback = by_canon.get("❤", allowed[0])
         if fallback not in candidates:
             candidates.append(fallback)
 
@@ -297,9 +327,72 @@ async def _apply_message_reaction(bot, chat_id: int, message_id: int, emoji: str
             return
 
 
+async def _manage_word_reactions(m: Message, text: str) -> None:
+    """«التفاعلات» = القائمة، «مسح تفاعل #كلمة» لهالقروب، «مسح تفاعل عام #كلمة» من كل القروبات."""
+    chat_id, uid = m.chat.id, m.from_user.id
+    if not await _can_manage_word_reactions(m.bot, chat_id, uid):
+        await m.reply("إعداد تفاعلات الكلمات لصاحب المجموعة والمطورين فقط.")
+        return
+    private = m.chat.type == "private"
+    if text == ".التفاعلات":
+        rows = await all_rows(
+            "SELECT chat_id,keyword,emoji FROM word_reactions WHERE chat_id IN (?,0) AND emoji!='' "
+            "ORDER BY chat_id=0, keyword", (0 if private else chat_id,))
+        here = [f"• {html.escape(k)} ← {e}" for c, k, e in rows if c != 0]
+        everywhere = [f"• {html.escape(k)} ← {e}" for c, k, e in rows if c == 0]
+        lines = ["✨ <b>تفاعلات الكلمات</b>"]
+        if not private:
+            lines += ["", "<b>هالقروب:</b>", *(here[:60] or ["لا يوجد"])]
+        lines += ["", "<b>🌐 العامة (كل القروبات):</b>", *(everywhere[:60] or ["لا يوجد"]),
+                  "", "للحذف: مسح تفاعل #الكلمة — أو مسح تفاعل عام #الكلمة"]
+        await m.reply("\n".join(lines))
+        return
+    keyword = after(text, ".مسح تفاعل").strip()
+    parts = keyword.split(maxsplit=1)
+    general = private or bool(parts and parts[0] == "عام")
+    if parts and parts[0] == "عام":
+        keyword = parts[1] if len(parts) > 1 else ""
+    keyword = keyword.lstrip("#").strip()
+    if not keyword:
+        await m.reply("الصيغة: مسح تفاعل #الكلمة أو مسح تفاعل عام #الكلمة")
+        return
+    if general:
+        if not (uid in OWNER_IDS or await is_developer(uid) or await developer_group_power(uid)):
+            await m.reply("التفاعلات العامة للمطورين بس.")
+            return
+        found = await one("SELECT 1 FROM word_reactions WHERE chat_id=0 AND keyword=?", (keyword,))
+        await execute("DELETE FROM word_reactions WHERE chat_id=0 AND keyword=?", (keyword,))
+        _word_reaction_cache.clear()
+    else:
+        found = await one("SELECT 1 FROM word_reactions WHERE chat_id=? AND keyword=? AND emoji!=''", (chat_id, keyword))
+        # إيموجي فاضي بدل الحذف — عشان الكلمات الافتراضية ما ترجع تنضاف لحالها
+        await execute("UPDATE word_reactions SET emoji='',created_by=? WHERE chat_id=? AND keyword=?",
+                      (uid, chat_id, keyword))
+        _word_reaction_cache.pop((id(asyncio.get_running_loop()), chat_id), None)
+    if not found:
+        await m.reply(f"ما فيه تفاعل{' عام' if general else ''} للكلمة «{html.escape(keyword)}».")
+        return
+    await m.reply(f"🗑 تم مسح تفاعل «{html.escape(keyword)}»{' من كل القروبات' if general else ''}.")
 
-class WordReactionMiddleware:
-    """Apply configured word reactions before any feature router can consume a message."""
+
+_REACTION_SETUP = re.compile(r"^\.?(?:ضع تفاعل|مسح تفاعل|التفاعلات)(?:\s|$)")
+
+
+async def react_to_keywords(message, text: str) -> None:
+    """تفاعل الكلمات (من WordReactionMiddleware بس — مسجّل مرة وحدة في build_dispatcher)."""
+    if not text or _REACTION_SETUP.match(text.strip()):
+        return
+    user = getattr(message, "from_user", None)
+    if user and (message.chat.id, user.id) in pending_word_reaction:
+        return                                         # هذي رسالة الإيموجي نفسها
+    selected = _select_word_reaction(text, await _word_reactions_for_chat(message.chat.id))
+    if selected:
+        await _apply_message_reaction(message.bot, message.chat.id, message.message_id, selected)
+
+
+class WordReactionMiddleware(BaseMiddleware):
+    """التفاعل قبل أي راوتر — قبل كانت الكلمة لحالها تمسكها ميزة ثانية (رد محفوظ، ردي، أمر…)
+    وتوقف قبل ما توصل لـ text_handler، فما يصير تفاعل. داخل جملة كانت توصل فتشتغل."""
 
     async def __call__(self, handler, event, data):
         chat = getattr(event, "chat", None)
@@ -310,16 +403,12 @@ class WordReactionMiddleware:
             and user is not None
             and not getattr(user, "is_bot", False)
         ):
-            text = get_text(event)
+            source = data.get(COMMAND_SOURCE_TEXT_KEY) if isinstance(data, dict) else None
+            text = source or get_text(event)
             if text:
                 try:
-                    rows = await _word_reactions_for_chat(chat.id)
-                    emoji = _select_word_reaction(text, rows)
-                    if emoji:
-                        await _apply_message_reaction(
-                            event.bot, chat.id, event.message_id, emoji
-                        )
-                except Exception:
+                    await react_to_keywords(event, text)
+                except Exception:  # noqa: BLE001 — التفاعل ما يوقف الرسالة
                     logger.exception(
                         "Could not apply word reaction to message %s in chat %s",
                         getattr(event, "message_id", "?"), chat.id,
@@ -1920,31 +2009,40 @@ async def text_handler(m: Message):
             pending_word_reaction.pop((chat_id, uid), None)
             await m.reply("انتهت مهلة اختيار التفاعل. ابدأ من جديد.")
             return
-        actor_power = await power(m.bot, chat_id, uid)
-        if actor_power < BASIC_POWER:
-            pending_word_reaction.pop((chat_id, uid), None)
-            await m.reply("لم تعد تملك صلاحية تعديل التفاعلات لهذه المجموعة.")
-            return
-        target_chat, scope_note = chat_id, ""
-        if general and actor_power >= ROLE_POWER["مطور"]:
-            target_chat, scope_note = 0, " 🌐 بكل القروبات"          # العام: chat_id=0
-        elif general:
-            scope_note = "\nملاحظة: التفاعل العام للمطورين بس، فحفظته لهذه المجموعة."
+        if m.chat.type == "private":                  # بالخاص = عام لكل القروبات (المطورين بس، تحقّقنا فوق)
+            target_chat, scope_note = 0, " 🌐 بكل القروبات"
+        else:
+            actor_power = await power(m.bot, chat_id, uid)
+            if actor_power < BASIC_POWER:
+                pending_word_reaction.pop((chat_id, uid), None)
+                await m.reply("لم تعد تملك صلاحية تعديل التفاعلات لهذه المجموعة.")
+                return
+            target_chat, scope_note = chat_id, ""
+            if general and actor_power >= ROLE_POWER["مطور"]:
+                target_chat, scope_note = 0, " 🌐 بكل القروبات"          # العام: chat_id=0
+            elif general:
+                scope_note = "\nملاحظة: التفاعل العام للمطورين بس، فحفظته لهذه المجموعة."
         emoji = text.strip()
         if not emoji or len(emoji) > 16:
             await m.reply("أرسل إيموجي واحداً فقط.")
             return
-        try:
-            chat = await m.bot.get_chat(chat_id)
-            allowed = getattr(chat, "available_reactions", None)
-            if allowed is not None:
-                allowed_emojis = {getattr(item, "emoji", None) for item in allowed}
-                if emoji not in allowed_emojis:
-                    await m.reply("هذا الإيموجي غير متاح كتفاعل في هذه المجموعة. اختر إيموجياً من تفاعلات المجموعة.")
-                    return
-        except TelegramAPIError:
-            await m.reply("تعذر قراءة التفاعلات المتاحة في المجموعة.")
+        # R90: تيليجرام يقبل للبوتات قائمة محددة بس (😂 و🌹 و🖤 مثلاً مو منها) — نرفض من الحين بدل ما «يحفظ وما يتفاعل»
+        if canonical_reaction(emoji) not in TELEGRAM_REACTIONS:
+            await m.reply("هذا الإيموجي تيليجرام ما يسمح للبوتات تتفاعل فيه. أرسل واحد من هذي:\n"
+                          + " ".join(sorted(TELEGRAM_REACTIONS)))
             return
+        if target_chat != 0:
+            try:
+                chat = await m.bot.get_chat(chat_id)
+                allowed = getattr(chat, "available_reactions", None)
+                if allowed is not None:
+                    allowed_emojis = {canonical_reaction(getattr(item, "emoji", None) or "") for item in allowed}
+                    if canonical_reaction(emoji) not in allowed_emojis:
+                        await m.reply("هذا الإيموجي غير متاح كتفاعل في هذه المجموعة. اختر إيموجياً من تفاعلات المجموعة.")
+                        return
+            except TelegramAPIError:
+                await m.reply("تعذر قراءة التفاعلات المتاحة في المجموعة.")
+                return
         await execute(
             "INSERT INTO word_reactions(chat_id,keyword,emoji,created_by) VALUES(?,?,?,?) "
             "ON CONFLICT(chat_id,keyword) DO UPDATE SET emoji=excluded.emoji,created_by=excluded.created_by",
@@ -2072,6 +2170,7 @@ async def text_handler(m: Message):
                 await apply_protection_punishment(m.bot, chat_id, uid)
                 await notify_group_event(m.bot, m.chat, m.from_user, None, "مخالفة نشر روابط", "تم حذف رسالة تحتوي رابطاً ممنوعاً.")
                 return
+        # تفاعل الكلمات صار في WordReactionMiddleware (قبل كل الراوترات)
         await record_message_activity(chat_id, uid, m.message_id)
 
     if text == ".قفل امر" or text.startswith(".قفل امر "):
@@ -2136,8 +2235,11 @@ async def text_handler(m: Message):
         await m.reply("أرسل الأمر القديم الذي تريد إنشاء اسم بديل له." + (" 🌐 (عام لكل القروبات)" if general else "") + note)
         return
 
-    if m.chat.type == "private" and text.startswith("ضع تفاعل عام"):
+    if m.chat.type == "private" and text.startswith(("ضع تفاعل", "مسح تفاعل", "التفاعلات")):
         text = "." + text                     # بالخاص ما تنضاف النقطة تلقائي
+    if text == ".التفاعلات" or text.startswith(".مسح تفاعل"):
+        await _manage_word_reactions(m, text)
+        return
     if text.startswith(".ضع تفاعل "):
         if not m.from_user or not await _can_manage_word_reactions(m.bot, chat_id, uid):
             await m.reply("إعداد تفاعلات الكلمات لصاحب المجموعة والمطورين فقط.")
@@ -2151,9 +2253,8 @@ async def text_handler(m: Message):
         if not keyword or len(keyword) > 50:
             await m.reply("الصيغة: ضع تفاعل #الكلمة أو ضع تفاعل عام #الكلمة")
             return
-        if m.chat.type == "private" and not general:
-            await m.reply("بالخاص اكتب: ضع تفاعل عام #الكلمة (يشتغل بكل القروبات).")
-            return
+        if m.chat.type == "private":
+            general = True                     # بالخاص دايم عام لكل القروبات
         pending_word_reaction[(chat_id, uid)] = (keyword, time.monotonic() + 300, general)
         await m.reply(f"أرسل الإيموجي المتاح الذي تريد وضعه كتفاعل للكلمة «{html.escape(keyword)}».")
         return

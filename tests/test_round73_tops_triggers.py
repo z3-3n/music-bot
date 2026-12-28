@@ -42,9 +42,11 @@ class TriggerTests(unittest.TestCase):
         for text in ("هههاي", "ههههاي شباب", "ه", "اهههه", "وجهه", "هههههيه"):
             self.assertFalse(self.match("هه", text), text)
 
-    def test_other_words_still_squash(self):
+    def test_only_laughs_stretch(self):
+        """R90 (طلب المطور): نفس الحروف بالضبط — «اسودد» ما يتفاعل. الضحك بس يتمدد."""
         self.assertTrue(self.match("متت", "متتتتت"))
-        self.assertTrue(self.match("اسود", "اسوود"))
+        self.assertFalse(self.match("اسود", "اسوود"))
+        self.assertFalse(self.match("اسود", "اسودد"))
 
     def test_naya_does_not_see_laugh_inside_a_word(self):
         self.assertTrue(style._LAUGH_TEXT.search("ههههه صح"))

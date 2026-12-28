@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.methods import SendPhoto
-from aiogram.types import BufferedInputFile, InputMediaPhoto
+from aiogram.types import InputMediaPhoto
 
 from zina import blur_commands, handlers
 
@@ -64,57 +64,23 @@ class AutoBlurOutgoingMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         lookup.assert_not_awaited()
 
 
-class TapToRevealCommandTests(unittest.IsolatedAsyncioTestCase):
-    async def test_manual_blur_sends_original_photo_with_spoiler(self):
+class NoMemberPhotoResendTests(unittest.IsolatedAsyncioTestCase):
+    """#64: التشويش للصور اللي ترسلها زينا بس — صور الأعضاء ما تنعاد (لا بالأمر ولا تلقائي)."""
+
+    async def test_enable_command_only_turns_the_setting_on(self):
         message = SimpleNamespace(
             reply_to_message=SimpleNamespace(
-                photo=[SimpleNamespace(file_id="original-id", width=80, height=80)],
-                document=None,
-            ),
-            photo=None,
-            document=None,
-            answer_photo=AsyncMock(),
-            answer=AsyncMock(),
+                photo=[SimpleNamespace(file_id="original-id", width=80, height=80)], document=None),
+            photo=None, document=None, answer_photo=AsyncMock(), answer=AsyncMock(),
         )
-        await blur_commands.blur_replied_photo(message)
-        message.answer_photo.assert_awaited_once_with(
-            "original-id",
-            caption="🌀 اضغط على الصورة لإظهارها.",
-            has_spoiler=True,
-        )
+        with patch.object(blur_commands, "_set_auto_blur", new=AsyncMock()) as set_blur:
+            await blur_commands.enable_auto_blur(message)
+        set_blur.assert_awaited_once_with(message, True)
+        message.answer_photo.assert_not_awaited()
 
-    async def test_image_document_is_uploaded_as_a_spoiler_photo_without_pixel_blurring(self):
-        payload = b"original-image-bytes"
-
-        async def download(_file_id, destination):
-            destination.write(payload)
-            return destination
-
-        message = SimpleNamespace(
-            photo=None,
-            document=SimpleNamespace(
-                file_id="document-id", mime_type="image/png", file_name="original.png"
-            ),
-            bot=SimpleNamespace(download=download),
-        )
-        upload = await blur_commands._spoiler_photo_input(message)
-        self.assertIsInstance(upload, BufferedInputFile)
-        self.assertEqual(upload.data, payload)
-        self.assertEqual(upload.filename, "original.png")
-
-    async def test_auto_blur_filter_reply_uses_spoiler_instead_of_reencoded_blur(self):
-        message = SimpleNamespace(
-            photo=[SimpleNamespace(file_id="source-id", width=64, height=64)],
-            document=None,
-            reply_photo=AsyncMock(),
-            reply=AsyncMock(),
-        )
-        await blur_commands.auto_blur_photos(message)
-        message.reply_photo.assert_awaited_once_with(
-            "source-id",
-            caption="🌀 اضغط على الصورة لإظهارها.",
-            has_spoiler=True,
-        )
+    def test_no_handler_reposts_member_photos(self):
+        names = [handler.callback.__name__ for handler in blur_commands.router.message.handlers]
+        self.assertEqual(sorted(names), ["disable_auto_blur", "enable_auto_blur"])
 
 
 class WelcomeMessageTests(unittest.IsolatedAsyncioTestCase):

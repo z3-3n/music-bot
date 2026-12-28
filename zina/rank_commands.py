@@ -382,26 +382,63 @@ async def inspect_member(m: Message):
     )
 
 
-@router.message(F.text.regexp(r"^\.?(?:افتار|افتاري|اا|صورتي)(?:\s|$)"))   # «ااااه» / «صورتيه» مو أمر
-async def member_avatar(m: Message):
+# كلمات الافتار: «لي» = صورتي أنا حتى لو راد على أحد • «له» = صورة اللي راد عليه • «افتار» = زي ما كان (الرد ← هو)
+# ورقم بعدها = رقم الصورة بالملف («صورته 3» = ثالث صورة).
+AVATAR_SELF_WORDS = frozenset({"افتاري", "اا", "صورتي"})
+AVATAR_OTHER_WORDS = frozenset({"صورته", "افتاره"})
+AVATAR_WORDS = AVATAR_SELF_WORDS | AVATAR_OTHER_WORDS | {"افتار"}
+ID_OTHER_WORDS = frozenset({"ايده"})
+MAX_PHOTO_INDEX = 100
+
+
+def typed_command(m: Message, data: dict, words) -> tuple[str | None, str]:
+    """الكلمة اللي كتبها العضو فعلاً (قبل ما تتحول «صورتي» ← «.افتار» بالاختصارات) + اللي بعدها."""
+    from zina.command_locks import COMMAND_SOURCE_TEXT_KEY, strip_zeena_command_prefix
+
+    for raw in (data.get(COMMAND_SOURCE_TEXT_KEY), m.text):
+        text = (raw or "").strip()
+        text = strip_zeena_command_prefix(text) or text
+        parts = text.lstrip(".").split(maxsplit=1)
+        if parts and parts[0] in words:
+            return parts[0], (parts[1].strip() if len(parts) > 1 else "")
+    return None, ""
+
+
+def _photo_index(arg: str) -> int | None:
+    """«3» ← رقم صورة (1..100). الآيدي الطويل مو رقم صورة."""
+    return int(arg) if arg.isdigit() and len(arg) <= 3 and 1 <= int(arg) <= MAX_PHOTO_INDEX else None
+
+
+@router.message(F.text.regexp(r"^\.?(?:افتار|افتاري|اا|صورتي|صورته|افتاره)(?:\s|$)"))   # «ااااه» / «صورتيه» مو أمر
+async def member_avatar(m: Message, **data):
+    word, arg = typed_command(m, data, AVATAR_WORDS)
+    word = word or "افتار"
+    index = _photo_index(arg)
     target_id = None
     target_user = None
-    if m.reply_to_message and m.reply_to_message.from_user:
-        target_user = m.reply_to_message.from_user
-        target_id = target_user.id
-    else:
-        parts = (m.text or "").split(maxsplit=1)
-        if len(parts) == 2:
-            raw = parts[1].strip().lstrip("@")
-            if raw.isdigit():
-                target_id = int(raw)
-            else:
-                try:
-                    target_user = await m.bot.get_chat("@" + raw)
-                    target_id = target_user.id
-                except TelegramAPIError:
-                    logger.debug("Could not resolve avatar target %r", raw, exc_info=True)
-    if not target_id:
+    if arg and index is None:                       # «افتار @يوزر» / «اا 12345678» ← الشخص المكتوب
+        raw = arg.lstrip("@")
+        if raw.isdigit():
+            target_id = int(raw)
+        elif word in AVATAR_OTHER_WORDS and not raw.replace("_", "").isascii():
+            raise SkipHandler                       # «صورته حلوة» كلام عادي مو أمر
+        else:
+            try:
+                target_user = await m.bot.get_chat("@" + raw)
+                target_id = target_user.id
+            except TelegramAPIError:
+                logger.debug("Could not resolve avatar target %r", raw, exc_info=True)
+                if word in AVATAR_OTHER_WORDS:
+                    await m.reply("ما لقيت هالحساب — رد على رسالته واكتب «صورته».")
+                    return
+    elif word in AVATAR_OTHER_WORDS or word == "افتار":
+        if m.reply_to_message and m.reply_to_message.from_user:
+            target_user = m.reply_to_message.from_user
+            target_id = target_user.id
+        elif word in AVATAR_OTHER_WORDS:
+            await m.reply(f"رد على رسالة الشخص واكتب «{word}» (وتقدر تحط رقم الصورة: «{word} 2»).")
+            return
+    if not target_id:                               # «صورتي» / «اا» (حتى لو راد على أحد) ← صورتي أنا
         if m.from_user:
             target_id = m.from_user.id
             target_user = m.from_user
@@ -415,16 +452,20 @@ async def member_avatar(m: Message):
     keyboard = _profile_keyboard(target_id, name, username, likes)
     compliment = random.choice(_PROFILE_COMPLIMENTS)
     try:
-        photos = await m.bot.get_user_profile_photos(target_id, limit=1)
+        photos = await m.bot.get_user_profile_photos(target_id, offset=(index or 1) - 1, limit=1)
         photo_count = int(getattr(photos, "total_count", len(photos.photos)))
+        number = f" رقم {index}" if index else ""
         caption = (
-            f"🖼 صورة {mention}\n"
+            f"🖼 صورة{number} {mention}\n"
             f"{html.escape(compliment)}\n"
             f"📸 عدد الافتارات في ملفه: <b>{photo_count}</b>"
         )
         if photos.photos:
             upload = await outgoing_photo_upload(m, photos.photos[0][-1].file_id)
             await m.reply_photo(upload, caption=caption, reply_markup=keyboard)
+        elif index and photo_count:
+            await m.reply(f"🖼 {mention} عنده <b>{photo_count}</b> صورة بس — اختار رقم من 1 لين {photo_count}.",
+                          reply_markup=keyboard)
         else:
             await m.reply(
                 f"{caption}\nلا توجد صورة ملف شخصي متاحة حالياً.",
@@ -530,12 +571,31 @@ async def identity_card(bot, chat_id: int, user):
 
 @router.message(F.text.in_({".ايدي", "ايدي", ".ا", "ا"}))
 async def text_id_command(m: Message):
+    """«ايدي» / «ا» ← آيديك أنت دايم، حتى لو راد على أحد (لآيدي غيرك: «ايده»)."""
     if m.chat.type != "private" and not await is_feature_enabled(m.chat.id, "id_enabled"):
         await m.reply("ميزة الآيدي معطلة في هذه المجموعة.")
         return
-    user = await resolve_member_target(m) or m.from_user
+    if m.from_user:
+        await _send_identity(m, m.from_user)
+
+
+@router.message(F.text.regexp(r"^\.?ايده(?:\s+\S+)?$"))
+async def other_id_command(m: Message):
+    """«ايده» بالرد (أو «ايده @يوزر» / آيدي) ← آيدي الشخص الثاني."""
+    has_arg = len((m.text or "").split()) > 1
+    user = await resolve_member_target(m)
     if not user:
+        if has_arg:
+            raise SkipHandler                       # «ايده حلوة» كلام عادي
+        await m.reply("رد على رسالة الشخص واكتب «ايده» (أو «ايده @يوزره»).")
         return
+    if m.chat.type != "private" and not await is_feature_enabled(m.chat.id, "id_enabled"):
+        await m.reply("ميزة الآيدي معطلة في هذه المجموعة.")
+        return
+    await _send_identity(m, user)
+
+
+async def _send_identity(m: Message, user):
     card, keyboard = await identity_card(m.bot, m.chat.id, user)
     photo_setting = await one(
         "SELECT enabled FROM feature_settings WHERE chat_id=? AND feature='id_with_photo'",
@@ -648,7 +708,9 @@ async def shortcuts_list(m: Message):
         "⚡ <b>اختصارات زينا</b>",
         "مت — المتفاعلين",
         "ا — ايدي",
-        "اا / افتاري / صورتي — افتار",
+        "اا / افتاري / صورتي — صورتك أنت (حتى لو راد على أحد)",
+        "صورته / افتاره — صورة اللي راد عليه، ورقم بعدها = رقم الصورة (صورته 3)",
+        "ايده — آيدي اللي راد عليه (ايدي / ا = آيديك أنت)",
         "ت / ث — تثبيت (بالرد على الرسالة)",
         "ما — رفع مالك (بالرد على العضو)",
         "اس — رفع مالك اساسي (بالرد على العضو)",

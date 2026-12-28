@@ -2,7 +2,6 @@ import logging
 
 from aiogram import F, Router
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
-from aiogram.filters import BaseFilter
 from aiogram.methods import SendMediaGroup, SendPhoto
 from aiogram.types import Message
 

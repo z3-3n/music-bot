@@ -1,6 +1,5 @@
 """الجولة 42: «اضف ردي مميز» — نفس «اضف ردي» بس كلمة الرد تشتغل حتى داخل جملة (لحالها). + بميزات زينا."""
 import datetime
-from unittest.mock import patch
 
 from aiogram import methods as M
 from aiogram.types import Message, Update
@@ -44,8 +43,7 @@ class MySpecialReplyTests(DispatcherHarness):
         other = self.member()
         for text in ("وينك يا عبود؟", "عبود", "يا عبود، تعال"):
             self.calls.clear()
-            with patch("zina.member_replies._notify_reply_owner"):
-                await self.say(other, text)
+            await self.say(other, text)
             self.assertTrue(self.got_card(owner), (text, self.calls))
         for text in ("عبودي وينك", "كيفكم"):
             self.calls.clear()
@@ -62,8 +60,7 @@ class MySpecialReplyTests(DispatcherHarness):
         await self.say(other, "وينك يا سمسم")
         self.assertFalse(self.got_card(owner))
         self.calls.clear()
-        with patch("zina.member_replies._notify_reply_owner"):
-            await self.say(other, "سمسم")
+        await self.say(other, "سمسم")
         self.assertTrue(self.got_card(owner), self.calls)
 
     async def test_saving_has_no_toggle_buttons(self):

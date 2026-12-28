@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.types import BufferedInputFile, FSInputFile, InputFile
 
-from zina.blur_commands import blur_replied_photo
+from zina import blur_commands
 from zina.db import execute, one
 from zina.developer_alerts import OwnerMentionFilter
 from zina.media_commands import FUN_RANKS
@@ -76,19 +76,20 @@ class RouterPropagationRegressionTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_blur_reply_uses_tap_to_reveal_spoiler_on_original_photo(self):
+    async def test_enable_blur_on_a_member_photo_does_not_resend_it(self):
+        """#64: زينا ما تعيد إرسال صور الأعضاء — «تفعيل التشويش» بالرد على صورة يفعّل الإعداد بس."""
         message = SimpleNamespace(
-            reply_to_message=None,
-            photo=[SimpleNamespace(file_id="photo-id", width=24, height=24)],
+            reply_to_message=SimpleNamespace(photo=[SimpleNamespace(file_id="photo-id", width=24, height=24)]),
+            photo=None,
             answer_photo=AsyncMock(),
+            reply_photo=AsyncMock(),
             answer=AsyncMock(),
         )
-        await blur_replied_photo(message)
-        message.answer_photo.assert_awaited_once_with(
-            "photo-id",
-            caption="🌀 اضغط على الصورة لإظهارها.",
-            has_spoiler=True,
-        )
+        with patch.object(blur_commands, "_set_auto_blur", new=AsyncMock()) as set_blur:
+            await blur_commands.enable_auto_blur(message)
+        set_blur.assert_awaited_once_with(message, True)
+        message.answer_photo.assert_not_awaited()
+        message.reply_photo.assert_not_awaited()
 
 
 class ContentRegressionTests(unittest.TestCase):

@@ -862,7 +862,7 @@ CLEARABLE_LISTS = {
 }
 
 
-@router.message(F.text.regexp(r"^\.مسح\s+(.+)$"))
+@router.message(F.text.regexp(r"^\.مسح\s+(?!تفاعل(?:\s|$))(.+)$"))   # «مسح تفاعل» بـ handlers
 async def clear_named_list(message: Message):
     if not await require_owner_basic(message):
         return
