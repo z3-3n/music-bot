@@ -170,35 +170,86 @@
       g.fillStyle = "#ff8fb1";
       [[-0.3, -0.55], [0.15, -0.8], [0.35, -0.45], [-0.05, -0.4]].forEach(([dx, dy]) => { g.beginPath(); g.arc(x + dx * s, y + dy * s, s * 0.08, 0, Math.PI * 2); g.fill(); });
     }
+    function lin(g, x0, y0, x1, y1, stops) {            // تدرّج (أو أول لون لو ما فيه دعم)
+      const gr = g.createLinearGradient ? g.createLinearGradient(x0, y0, x1, y1) : null;
+      if (!gr || !gr.addColorStop) return stops[0][1];
+      stops.forEach(([t, c]) => gr.addColorStop(t, c));
+      return gr;
+    }
+    function drum(g, cx, cy, rx, ry, h, side, top, band, rim) {   // أسطوانة متساوية القياس
+      g.fillStyle = side; g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI); g.lineTo(cx - rx, cy - h);
+      g.ellipse(cx, cy - h, rx, ry, 0, Math.PI, 0, true); g.closePath(); g.fill();
+      if (band) { g.strokeStyle = band; g.lineWidth = h * 0.24; g.beginPath(); g.ellipse(cx, cy - h * 0.42, rx, ry, 0, 0.05, Math.PI - 0.05); g.stroke(); }
+      g.fillStyle = top; g.beginPath(); g.ellipse(cx, cy - h, rx, ry, 0, 0, Math.PI * 2); g.fill();
+      if (rim) { g.strokeStyle = rim; g.lineWidth = Math.max(1.5, h * 0.12); g.stroke(); }
+    }
     function drawArcherTower(g, cx, by, w) {
       tileBase(g, cx, by, w);
-      prism(g, cx, by - w * 0.08, w * 0.62, w * 0.18, "#e6cc98", "#c9a46a", "#a88552");
-      g.strokeStyle = "#7b4f27"; g.lineWidth = w * 0.035;
-      const top = by - w * 0.78;
-      [[-0.22, 0], [0.22, 0], [0, 0.1], [0, -0.1]].forEach(([dx, dy]) => { g.beginPath(); g.moveTo(cx + dx * w, by - w * 0.3 + dy * w * 0.5); g.lineTo(cx + dx * w * 0.8, top + w * 0.1); g.stroke(); });
-      g.lineWidth = w * 0.02; g.beginPath(); g.moveTo(cx - w * 0.2, by - w * 0.45); g.lineTo(cx + w * 0.18, by - w * 0.62); g.moveTo(cx + w * 0.2, by - w * 0.45); g.lineTo(cx - w * 0.18, by - w * 0.62); g.stroke();
-      prism(g, cx, top + w * 0.16, w * 0.5, w * 0.08, "#b57d43", "#8d5a2b", "#73471f");
-      g.fillStyle = "#3a5a9c"; g.beginPath(); g.arc(cx, top - w * 0.02, w * 0.045, 0, Math.PI * 2); g.fill();
-      g.fillStyle = "#e9c46a"; g.beginPath(); g.moveTo(cx - w * 0.3, top - w * 0.02); g.lineTo(cx, top - w * 0.36); g.lineTo(cx + w * 0.3, top - w * 0.02); g.lineTo(cx, top + w * 0.1); g.closePath(); g.fill();
-      g.fillStyle = "#c9a248"; g.beginPath(); g.moveTo(cx, top - w * 0.36); g.lineTo(cx + w * 0.3, top - w * 0.02); g.lineTo(cx, top + w * 0.1); g.closePath(); g.fill();
-      g.strokeStyle = "#7b4f27"; g.lineWidth = 2; g.beginPath(); g.moveTo(cx, top - w * 0.36); g.lineTo(cx, top - w * 0.5); g.stroke();
-      g.fillStyle = "#2f5fb3"; g.beginPath(); g.moveTo(cx, top - w * 0.5); g.lineTo(cx + w * 0.12, top - w * 0.46); g.lineTo(cx, top - w * 0.42); g.fill();
+      const cy = by - w / 4;
+      g.fillStyle = "rgba(0,0,0,0.18)"; g.beginPath(); g.ellipse(cx + w * 0.05, cy + w * 0.02, w * 0.3, w * 0.13, 0, 0, Math.PI * 2); g.fill();
+      prism(g, cx, cy + w * 0.12, w * 0.46, w * 0.12, "#ead3a2", "#cda76c", "#a98550");          // القاعدة
+      const bodyB = cy + w * 0.02, bodyH = w * 0.62;
+      prism(g, cx, bodyB, w * 0.36, bodyH, "#f0dcae",
+        lin(g, cx - w * 0.2, 0, cx, 0, [[0, "#d9b77d"], [1, "#c59e62"]]), lin(g, cx, 0, cx + w * 0.2, 0, [[0, "#a7834f"], [1, "#8f6c3d"]]));
+      // شريط فيروزي + فتحات السهام
+      g.fillStyle = "#2aa9a0"; g.beginPath(); g.moveTo(cx - w * 0.18, bodyB - w * 0.09 - bodyH * 0.55); g.lineTo(cx, bodyB - bodyH * 0.55);
+      g.lineTo(cx + w * 0.18, bodyB - w * 0.09 - bodyH * 0.55); g.lineTo(cx + w * 0.18, bodyB - w * 0.09 - bodyH * 0.55 - w * 0.04);
+      g.lineTo(cx, bodyB - bodyH * 0.55 - w * 0.04); g.lineTo(cx - w * 0.18, bodyB - w * 0.09 - bodyH * 0.55 - w * 0.04); g.closePath(); g.fill();
+      g.fillStyle = "#3b2a17";
+      [[-0.09, 0.3], [0.09, 0.3], [-0.09, 0.72], [0.09, 0.72]].forEach(([dx, t]) => { g.fillRect(cx + dx * w - w * 0.012, bodyB - bodyH * t - w * 0.05 - Math.abs(dx) * w * 0.5, w * 0.024, w * 0.07); });
+      g.fillStyle = "#6b4321"; g.beginPath(); g.moveTo(cx - w * 0.05, bodyB - w * 0.015); g.lineTo(cx - w * 0.05, bodyB - w * 0.13); g.quadraticCurveTo(cx - w * 0.025, bodyB - w * 0.17, cx, bodyB - w * 0.15); g.lineTo(cx, bodyB); g.closePath(); g.fill();
+      // منصة خشب + شرفات
+      const topB = bodyB - bodyH;
+      prism(g, cx, topB + w * 0.05, w * 0.52, w * 0.07, "#c58a4d", "#9a6431", "#7b4c22");
+      g.fillStyle = "#f0dcae";
+      for (let i = -2; i <= 2; i++) { const x = cx + i * w * 0.1, y = topB - w * 0.07 + Math.abs(i) * -w * 0.025 + w * 0.05; g.fillRect(x - w * 0.025, y - w * 0.07, w * 0.05, w * 0.07); }
+      // مظلة مخططة (هرم) + قبة ذهبية + راية
+      const apex = topB - w * 0.5, eaveY = topB - w * 0.1;
+      const stripes = 6;
+      for (let i = 0; i < stripes; i++) {
+        const x0 = cx - w * 0.3 + (i / stripes) * w * 0.6, x1 = cx - w * 0.3 + ((i + 1) / stripes) * w * 0.6;
+        const y0 = eaveY + (1 - Math.abs((x0 - cx) / (w * 0.3))) * w * 0.07, y1 = eaveY + (1 - Math.abs((x1 - cx) / (w * 0.3))) * w * 0.07;
+        g.fillStyle = i % 2 ? "#f4efe1" : (x0 < cx ? "#28a79d" : "#1e8a82");
+        g.beginPath(); g.moveTo(cx, apex); g.lineTo(x0, y0); g.lineTo(x1, y1); g.closePath(); g.fill();
+      }
+      g.fillStyle = "#e6b53c"; g.beginPath(); g.arc(cx, apex + w * 0.005, w * 0.045, Math.PI, 0); g.fill();
+      g.fillStyle = "#f6d977"; g.beginPath(); g.arc(cx - w * 0.012, apex - w * 0.01, w * 0.014, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = "#7b4f27"; g.lineWidth = Math.max(1.5, w * 0.012); g.beginPath(); g.moveTo(cx, apex); g.lineTo(cx, apex - w * 0.16); g.stroke();
+      g.fillStyle = "#c8323c"; g.beginPath(); g.moveTo(cx, apex - w * 0.16); g.quadraticCurveTo(cx + w * 0.08, apex - w * 0.15, cx + w * 0.13, apex - w * 0.12); g.lineTo(cx, apex - w * 0.09); g.closePath(); g.fill();
     }
     function drawCannon(g, cx, by, w) {
       tileBase(g, cx, by, w);
-      prism(g, cx, by - w * 0.06, w * 0.78, w * 0.14, "#e3c793", "#c49d63", "#a2804e");
-      const py = by - w * 0.06 - w * 0.14 - w * 0.2;
-      g.fillStyle = "#5b3a1e"; g.beginPath(); g.ellipse(cx - w * 0.12, py + w * 0.08, w * 0.08, w * 0.1, 0, 0, Math.PI * 2); g.fill();
-      g.beginPath(); g.ellipse(cx + w * 0.1, py + w * 0.12, w * 0.08, w * 0.1, 0, 0, Math.PI * 2); g.fill();
-      const grad = g.createLinearGradient(cx, py - w * 0.1, cx, py + w * 0.1);
-      if (grad) { grad.addColorStop(0, "#f2c66d"); grad.addColorStop(0.5, "#b8862f"); grad.addColorStop(1, "#7a5419"); g.fillStyle = grad; } else g.fillStyle = "#b8862f";
-      g.save(); g.translate(cx, py); g.rotate(0.45); g.beginPath();
-      g.moveTo(-w * 0.18, -w * 0.09); g.lineTo(w * 0.3, -w * 0.06); g.lineTo(w * 0.3, w * 0.06); g.lineTo(-w * 0.18, w * 0.09);
-      g.arc(-w * 0.18, 0, w * 0.09, Math.PI / 2, -Math.PI / 2); g.closePath(); g.fill();
-      g.fillStyle = "#3b2a12"; g.beginPath(); g.ellipse(w * 0.3, 0, w * 0.025, w * 0.06, 0, 0, Math.PI * 2); g.fill();
+      const cy = by - w / 4;
+      g.fillStyle = "rgba(0,0,0,0.2)"; g.beginPath(); g.ellipse(cx + w * 0.04, cy + w * 0.03, w * 0.34, w * 0.15, 0, 0, Math.PI * 2); g.fill();
+      const h = w * 0.13, rx = w * 0.31, ry = w * 0.155;
+      drum(g, cx, cy, rx, ry, h, lin(g, cx - rx, 0, cx + rx, 0, [[0, "#dcbb82"], [0.55, "#c39c60"], [1, "#9d7a47"]]),
+        lin(g, cx, cy - h - ry, cx, cy - h + ry, [[0, "#f6e4b8"], [1, "#e2c58f"]]), "#2aa9a0", "#e2b33c");
+      const ty = cy - h;
+      // عربة خشب + عجلتين
+      prism(g, cx, ty + w * 0.05, w * 0.2, w * 0.07, "#b77a40", "#8f5a2a", "#744620");
+      const wheel = (x, y) => {
+        g.fillStyle = "#5a361a"; g.beginPath(); g.ellipse(x, y, w * 0.05, w * 0.065, 0, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = "#e2b33c"; g.lineWidth = Math.max(1, w * 0.012); g.stroke();
+        g.fillStyle = "#e2b33c"; g.beginPath(); g.arc(x, y, w * 0.016, 0, Math.PI * 2); g.fill();
+      };
+      wheel(cx - w * 0.1, ty + w * 0.005);
+      // الماسورة (برونز) مايلة لفوق
+      g.save(); g.translate(cx - w * 0.02, ty - w * 0.055); g.rotate(-0.42);
+      const L = w * 0.34;
+      g.fillStyle = lin(g, 0, -w * 0.06, 0, w * 0.06, [[0, "#9c8466"], [0.35, "#6e5a44"], [1, "#2f261d"]]);
+      g.beginPath(); g.moveTo(-L * 0.35, -w * 0.062); g.lineTo(L * 0.65, -w * 0.045); g.lineTo(L * 0.65, w * 0.045); g.lineTo(-L * 0.35, w * 0.062);
+      g.arc(-L * 0.35, 0, w * 0.062, Math.PI / 2, Math.PI * 1.5); g.closePath(); g.fill();
+      g.fillStyle = "#e2b33c";
+      [[-0.2, 0.066], [0.25, 0.056], [0.6, 0.05]].forEach(([t, r]) => g.fillRect(L * t, -w * r, w * 0.03, w * r * 2));
+      g.fillStyle = "#1c150f"; g.beginPath(); g.ellipse(L * 0.65 + w * 0.012, 0, w * 0.016, w * 0.036, 0, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#e2b33c"; g.beginPath(); g.arc(-L * 0.35 - w * 0.06, 0, w * 0.02, 0, Math.PI * 2); g.fill();
       g.restore();
-      g.fillStyle = "#3d3d46";
-      [[0.26, 0.02], [0.31, 0.05], [0.28, -0.02]].forEach(([dx, dy]) => { g.beginPath(); g.arc(cx + dx * w, by - w * 0.26 + dy * w, w * 0.035, 0, Math.PI * 2); g.fill(); });
+      wheel(cx + w * 0.08, ty + w * 0.03);
+      // كرات المدفع
+      g.fillStyle = "#33333b";
+      [[-0.2, 0.05], [-0.15, 0.075], [-0.24, 0.08]].forEach(([dx, dy]) => { g.beginPath(); g.arc(cx + dx * w, ty + dy * w, w * 0.026, 0, Math.PI * 2); g.fill(); });
+      g.fillStyle = "rgba(255,255,255,0.35)";
+      [[-0.2, 0.05], [-0.15, 0.075], [-0.24, 0.08]].forEach(([dx, dy]) => { g.beginPath(); g.arc(cx + dx * w - w * 0.008, ty + dy * w - w * 0.01, w * 0.008, 0, Math.PI * 2); g.fill(); });
     }
     function drawWall(g, cx, by, w, level, links) {
       const h = w * (0.32 + level * 0.02);

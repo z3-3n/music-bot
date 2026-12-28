@@ -277,7 +277,8 @@ async function main() {
   if (SCENARIO === "snapshot") {
     await sleep(900);                                // الصور تنحمّل والمؤثرات تتحرك
     const mine = byKind("gold_mine")[0];
-    if (mine) V().centerOn(mine.x + 4, mine.y - 1, 1);
+    const focus = process.env.ZK_FOCUS ? process.env.ZK_FOCUS.split(",").map(Number) : null;
+    if (focus) V().centerOn(focus[0], focus[1], focus[2] || 1); else if (mine) V().centerOn(mine.x + 4, mine.y - 1, 1);
     await sleep(400);
     const castle = byKind("castle")[0];
     if (castle && process.env.ZK_SELECT) { await tapAt(V().screenOf(castle.id)); await sleep(300); }
