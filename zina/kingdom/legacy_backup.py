@@ -96,13 +96,18 @@ def run(data_dir: Path | None = None, clock=time.time) -> dict:
                 part = Path(str(legacy) + suffix)
                 if part.exists():
                     shutil.copy2(part, raw / (LEGACY_NAME + suffix))
+            result["raw_sha256"] = {p.name: _sha256(p) for p in sorted(raw.iterdir())}
             target = folder / f"kingdom_v1_{stamp}.sqlite3"
+            work = None
             try:
                 src = _read_only(legacy)
                 src.execute("SELECT 1 FROM sqlite_master").fetchall()
                 result["copied_from"] = "legacy_read_only"
             except sqlite3.Error:
-                src = sqlite3.connect(raw / LEGACY_NAME)          # (النسخة الخام — مو الأصل)
+                # نسخة شغل مؤقتة من الخام (فتحها ممكن يدمج الـWAL — فالخام نفسه يبقى بالبايت زي الأصل)
+                work = folder / f".work_{stamp}"
+                shutil.copytree(raw, work, dirs_exist_ok=True)
+                src = sqlite3.connect(work / LEGACY_NAME)
                 result["copied_from"] = "raw_copy"
             try:
                 source_counts = _counts(src)
@@ -116,6 +121,8 @@ def run(data_dir: Path | None = None, clock=time.time) -> dict:
                     dst.close()
             finally:
                 src.close()
+                if work is not None:
+                    shutil.rmtree(work, ignore_errors=True)
             verified = integrity == "ok" and backup_counts == source_counts
             result.update({
                 "status": "ok" if verified else "failed", "verified": verified, "file": target.name,

@@ -22,7 +22,7 @@ OUT = ROOT / "zina" / "kingdom" / "static" / "img"
 # الاسم بالعبة ← (ملف المصدر، العرض النهائي بالبكسل)
 SPRITES = {
     "castle1": ("castle1.png", 400),
-    "castle2": (str(ROOT / "docs" / "kingdom_v2" / "concepts" / "castle.png"), 400),
+    "castle2": (str(ROOT / "docs" / "kingdom_v2" / "concepts" / "castle.webp"), 400),
     "castle3": ("castle3.png", 400),
     "builder_hut": ("builder_hut.png", 220),
     "gold_mine": ("gold_mine.png", 320),
@@ -78,7 +78,7 @@ def main(raw_dir: str) -> None:
         im.save(dst, "WEBP", quality=86, method=6)
         total += dst.stat().st_size
         print(f"  {name}: {width}x{height} {dst.stat().st_size // 1024}KB")
-    hero = ROOT / "docs" / "kingdom_v2" / "concepts" / "village.png"      # خلفية شاشة الترحيب (بدون قص)
+    hero = ROOT / "docs" / "kingdom_v2" / "concepts" / "village.webp"      # خلفية شاشة الترحيب (بدون قص)
     if hero.exists():
         im = Image.open(hero).convert("RGB")
         im = im.resize((720, round(im.height * 720 / im.width)), Image.LANCZOS)
