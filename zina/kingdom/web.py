@@ -1,10 +1,11 @@
-"""واجهة ZEENA KINGDOM على سيرفر النفق نفسه (probe.build_app) — مسارات /zk/ بس، مستقلة عن /zp/play/:
+"""واجهة مملكة زينا على سيرفر النفق نفسه (probe.build_app) — مسارات /zk/ بس:
 
-  GET  /zk/              صفحة الـMini App
-  GET  /zk/s/<ملف>        app.js / city.js / app.css (قائمة ثابتة)
-  POST /zk/api/<عملية>    JSON. الهوية من هيدر X-Init-Data (initData تلجرام) — تتحقق بكل طلب (HMAC)
+  GET  /zk/                 صفحة الـMini App
+  GET  /zk/s/<ملف>           app.js / village.js / app.css (قائمة ثابتة)
+  GET  /zk/s/img/<صورة>      صور المباني (webp — بس الموجودة بمجلد img وقت التشغيل)
+  POST /zk/api/<عملية>       JSON. الهوية من هيدر X-Init-Data (initData تلجرام) — تتحقق بكل طلب (HMAC)
 
-ما فيه اتصال مفتوح لكل لاعب: كل عملية طلب قصير ← أخف على رام الاستضافة، ويرجع تلقائياً بعد انقطاع النت.
+كل عملية طلب قصير (ما فيه اتصال مفتوح لكل لاعب) ← خفيف على رام الاستضافة ويرجع لحاله بعد انقطاع النت.
 """
 from __future__ import annotations
 
@@ -19,31 +20,24 @@ from zina.kingdom.service import KINGDOM, KingdomError
 log = logging.getLogger("zina.kingdom.web")
 
 STATIC = Path(__file__).resolve().parent / "static"
-FILES = {"app.js": "application/javascript", "city.js": "application/javascript", "app.css": "text/css"}
+FILES = {"app.js": "application/javascript", "village.js": "application/javascript", "app.css": "text/css"}
+IMAGES = frozenset(p.name for p in (STATIC / "img").glob("*.webp")) if (STATIC / "img").is_dir() else frozenset()
 
 # العملية ← (تعدّل؟، الدالة)
 ACTIONS = {
-    "me": (False, lambda user, body: _me(user)),
+    "me": (False, lambda user, body: KINGDOM.login(user)),
     "catalog": (False, lambda user, body: KINGDOM.catalog()),
-    "map": (False, lambda user, body: KINGDOM.map_data()),
-    "info": (False, lambda user, body: KINGDOM.public_info(body.get("id"), user["id"])),
     "check_name": (False, lambda user, body: KINGDOM.check_name(body.get("name"))),
-    "suggest": (False, lambda user, body: KINGDOM.suggest_spot()),
+    "events": (False, lambda user, body: KINGDOM.events(user["id"])),
     "create": (True, lambda user, body: KINGDOM.create(user, body)),
-    "seen": (True, lambda user, body: KINGDOM.mark_seen(user["id"], body.get("section"))),
-    "building": (False, lambda user, body: KINGDOM.building_detail(user["id"], body.get("kind"))),
+    "build": (True, lambda user, body: KINGDOM.build(user, body)),
+    "move": (True, lambda user, body: KINGDOM.move(user, body)),
     "upgrade": (True, lambda user, body: KINGDOM.upgrade(user, body)),
     "cancel": (True, lambda user, body: KINGDOM.cancel(user, body)),
-    "train": (True, lambda user, body: KINGDOM.train(user, body)),
-    "cancel_train": (True, lambda user, body: KINGDOM.cancel_train(user, body)),
-    "attack": (True, lambda user, body: KINGDOM.attack(user, body)),
-    "reports": (False, lambda user, body: KINGDOM.reports(user["id"])),
-    "buy": (True, lambda user, body: KINGDOM.buy(user, body)),
+    "speedup": (True, lambda user, body: KINGDOM.speedup(user, body)),
+    "collect": (True, lambda user, body: KINGDOM.collect(user, body)),
+    "clear": (True, lambda user, body: KINGDOM.clear(user, body)),
 }
-
-
-async def _me(user: dict) -> dict:
-    return await KINGDOM.login(user)
 
 
 def _limits():
@@ -85,6 +79,14 @@ def setup(app) -> None:
             raise web.HTTPNotFound()
         return web.FileResponse(STATIC / name, headers={
             "Content-Type": f"{FILES[name]}; charset=utf-8", "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff"})
+
+    async def image(request):
+        name = request.match_info["name"]
+        if name not in IMAGES:
+            raise web.HTTPNotFound()
+        return web.FileResponse(STATIC / "img" / name, headers={
+            "Content-Type": "image/webp", "Cache-Control": "public, max-age=86400",
             "X-Content-Type-Options": "nosniff"})
 
     async def api(request):
@@ -131,6 +133,7 @@ def setup(app) -> None:
         return reply({"ok": True, **result})
 
     app.router.add_get("/zk/", index)
+    app.router.add_get("/zk/s/img/{name}", image)
     app.router.add_get("/zk/s/{name}", static)
     app.router.add_post("/zk/api/{action}", api)
     app.on_cleanup.append(_cleanup)

@@ -1,4 +1,5 @@
-"""🏰 ZEENA KINGDOM — لعبة ممالك مستمرة (مشروع مستقل عن ZEENA PLAY وبنك زينا).
+"""🏰 مملكة زينا ZEENA KINGDOM — لعبة استراتيجية (قرية، موارد، جيش، هجوم، تحالفات…) كـMini App للبوت.
 
-الخطة كاملة: docs/ZEENA_KINGDOM_PLAN.md
+مستقلة عن ZEENA PLAY وبنك زينا: قاعدتها لحالها (gamehub_data/kingdom_v2.sqlite3).
+الخطة والمراحل: docs/kingdom_v2/PHASES.md — المملكة القديمة محفوظة كاملة في archive/kingdom_v1/.
 """

@@ -1,7 +1,14 @@
-"""قاعدة ZEENA KINGDOM: ملف مستقل kingdom.sqlite3 داخل gamehub_data (مستثنى من git) — جداول zk_* بس.
+"""قاعدة مملكة زينا: ملف جديد مستقل gamehub_data/kingdom_v2.sqlite3 (مستثنى من git) — جداول zk2_* بس.
 
-ما تلمس قاعدة زينا (البنك/النقاط) ولا gamehub.sqlite3 حق ZEENA PLAY.
-الترقيات مرقّمة (zk_meta.schema) وكلها CREATE ... IF NOT EXISTS أو ALTER ADD — بدون حذف بيانات أبداً.
+• ملف المملكة القديمة kingdom.sqlite3 ما ينفتح من هنا أبداً (نسخته الاحتياطية في legacy_backup.py).
+• ما تلمس قاعدة زينا (البنك/النقاط) ولا gamehub.sqlite3 حق ZEENA PLAY.
+• الترقيات مرقّمة (zk2_meta.schema) وكلها CREATE ... IF NOT EXISTS أو ALTER ADD — بدون حذف بيانات أبداً.
+
+جاهزية المراحل الجاية (بدون منطق ناقص الحين):
+• zk2_ledger: كل تغيير بأي مورد بسببه ومرجعه — المتجر والمكافآت والتحالفات تكتب فيه بنفس الطريقة.
+• zk2_inventory: المقتنيات (سكنات/إطارات/أعلام…) — source+ref فريدة ← نفس المكافأة/الشراء ما ينضاف مرتين؛
+  bound=1 (المشترى بالنجوم يبقى لصاحبه) و tradable=0 افتراضياً.
+• zk2_payments: مدفوعات نجوم تلجرام — charge_id فريد ← نفس الدفعة ما تنحسب مرتين.
 """
 from __future__ import annotations
 
@@ -13,142 +20,101 @@ import aiosqlite
 
 MIGRATIONS: list[tuple[int, str]] = [
     (1, """
-CREATE TABLE IF NOT EXISTS zk_worlds (
-    id      INTEGER PRIMARY KEY,
-    name    TEXT NOT NULL,
-    seed    INTEGER NOT NULL,
-    width   INTEGER NOT NULL,
-    height  INTEGER NOT NULL,
-    created REAL NOT NULL,
-    status  TEXT NOT NULL DEFAULT 'open'
+CREATE TABLE IF NOT EXISTS zk2_players (
+    uid        INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created    REAL NOT NULL,
+    last_seen  REAL NOT NULL,
+    banned     INTEGER NOT NULL DEFAULT 0,
+    ban_reason TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS zk_players (
-    uid       INTEGER PRIMARY KEY,
-    name      TEXT NOT NULL,
-    created   REAL NOT NULL,
-    last_seen REAL NOT NULL,
-    banned    INTEGER NOT NULL DEFAULT 0,
-    ban_reason TEXT NOT NULL DEFAULT '',
-    seen      TEXT NOT NULL DEFAULT '[]'
-);
-CREATE TABLE IF NOT EXISTS zk_kingdoms (
+CREATE TABLE IF NOT EXISTS zk2_kingdoms (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
-    world    INTEGER NOT NULL,
-    owner    INTEGER NOT NULL,
+    owner    INTEGER NOT NULL UNIQUE,
     name     TEXT NOT NULL,
-    name_key TEXT NOT NULL,
-    emblem   TEXT NOT NULL,
-    color    TEXT NOT NULL,
-    faction  TEXT NOT NULL,
-    x        INTEGER NOT NULL,
-    y        INTEGER NOT NULL,
-    level    INTEGER NOT NULL DEFAULT 1,
+    name_key TEXT NOT NULL UNIQUE,
     created  REAL NOT NULL,
     tick     REAL NOT NULL,
-    protect_until REAL NOT NULL,
-    gold REAL NOT NULL, wood REAL NOT NULL, stone REAL NOT NULL,
-    food REAL NOT NULL, iron REAL NOT NULL, gems REAL NOT NULL,
-    UNIQUE (world, owner),
-    UNIQUE (world, name_key),
-    UNIQUE (world, x, y)
+    gold     INTEGER NOT NULL,
+    elixir   INTEGER NOT NULL,
+    gems     INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS zk_kingdoms_faction ON zk_kingdoms(world, faction);
-CREATE TABLE IF NOT EXISTS zk_buildings (
+CREATE TABLE IF NOT EXISTS zk2_buildings (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    kingdom   INTEGER NOT NULL REFERENCES zk2_kingdoms(id),
+    kind      TEXT NOT NULL,
+    level     INTEGER NOT NULL,
+    x         INTEGER NOT NULL,
+    y         INTEGER NOT NULL,
+    rot       INTEGER NOT NULL DEFAULT 0,
+    job       TEXT NOT NULL DEFAULT '',
+    job_start REAL NOT NULL DEFAULT 0,
+    job_end   REAL NOT NULL DEFAULT 0,
+    job_paid  TEXT NOT NULL DEFAULT '{}',
+    held      REAL NOT NULL DEFAULT 0,
+    since     REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS zk2_buildings_kingdom ON zk2_buildings(kingdom);
+CREATE INDEX IF NOT EXISTS zk2_buildings_job ON zk2_buildings(kingdom, job_end);
+CREATE TABLE IF NOT EXISTS zk2_ledger (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
     kingdom INTEGER NOT NULL,
-    kind    TEXT NOT NULL,
-    level   INTEGER NOT NULL,
-    PRIMARY KEY (kingdom, kind)
+    at      REAL NOT NULL,
+    res     TEXT NOT NULL,
+    delta   INTEGER NOT NULL,
+    balance INTEGER NOT NULL,
+    reason  TEXT NOT NULL,
+    ref     TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS zk_units (
-    kingdom INTEGER NOT NULL,
-    kind    TEXT NOT NULL,
-    count   INTEGER NOT NULL,
-    PRIMARY KEY (kingdom, kind)
-);
-CREATE TABLE IF NOT EXISTS zk_events (
+CREATE INDEX IF NOT EXISTS zk2_ledger_kingdom ON zk2_ledger(kingdom, at);
+CREATE TABLE IF NOT EXISTS zk2_events (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
     kingdom INTEGER NOT NULL,
     at      REAL NOT NULL,
     kind    TEXT NOT NULL,
     data    TEXT NOT NULL DEFAULT '{}'
 );
-CREATE INDEX IF NOT EXISTS zk_events_kingdom ON zk_events(kingdom, at);
-CREATE TABLE IF NOT EXISTS zk_requests (
+CREATE INDEX IF NOT EXISTS zk2_events_kingdom ON zk2_events(kingdom, at);
+CREATE TABLE IF NOT EXISTS zk2_requests (
     uid    INTEGER NOT NULL,
     rid    TEXT NOT NULL,
     at     REAL NOT NULL,
     result TEXT NOT NULL,
     PRIMARY KEY (uid, rid)
 );
-CREATE INDEX IF NOT EXISTS zk_requests_at ON zk_requests(at);
-CREATE TABLE IF NOT EXISTS zk_ops (
+CREATE INDEX IF NOT EXISTS zk2_requests_at ON zk2_requests(at);
+CREATE TABLE IF NOT EXISTS zk2_ops (
     id     INTEGER PRIMARY KEY AUTOINCREMENT,
     at     REAL NOT NULL,
     uid    INTEGER NOT NULL,
     action TEXT NOT NULL,
     data   TEXT NOT NULL DEFAULT '{}'
 );
-CREATE INDEX IF NOT EXISTS zk_ops_uid ON zk_ops(uid, at);
-"""),
-    # المرحلة 2: طابور تطوير المباني (كل مبنى تطوير واحد بنفس الوقت؛ عدد الخانات من القلعة)
-    (2, """
-CREATE TABLE IF NOT EXISTS zk_builds (
-    kingdom INTEGER NOT NULL,
-    kind    TEXT NOT NULL,
-    target  INTEGER NOT NULL,
-    started REAL NOT NULL,
-    finish  REAL NOT NULL,
-    paid    TEXT NOT NULL DEFAULT '{}',
-    PRIMARY KEY (kingdom, kind)
-);
-CREATE INDEX IF NOT EXISTS zk_builds_finish ON zk_builds(kingdom, finish);
-"""),
-    # المرحلة 3: طابور التدريب، سجل المعارك، ودرع ما بعد الخسارة الكبيرة
-    (3, """
-CREATE TABLE IF NOT EXISTS zk_training (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    kingdom INTEGER NOT NULL,
-    kind    TEXT NOT NULL,
-    count   INTEGER NOT NULL,
-    started REAL NOT NULL,
-    finish  REAL NOT NULL,
-    paid    TEXT NOT NULL DEFAULT '{}'
-);
-CREATE INDEX IF NOT EXISTS zk_training_finish ON zk_training(kingdom, finish);
-CREATE TABLE IF NOT EXISTS zk_battles (
+CREATE INDEX IF NOT EXISTS zk2_ops_uid ON zk2_ops(uid, at);
+CREATE TABLE IF NOT EXISTS zk2_inventory (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
-    world    INTEGER NOT NULL,
-    at       REAL NOT NULL,
-    attacker INTEGER NOT NULL,
-    defender INTEGER NOT NULL,
-    win      INTEGER NOT NULL,
-    data     TEXT NOT NULL DEFAULT '{}'
+    owner    INTEGER NOT NULL,
+    item     TEXT NOT NULL,
+    source   TEXT NOT NULL,
+    ref      TEXT NOT NULL,
+    acquired REAL NOT NULL,
+    tradable INTEGER NOT NULL DEFAULT 0,
+    bound    INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (source, ref)
 );
-CREATE INDEX IF NOT EXISTS zk_battles_attacker ON zk_battles(attacker, at);
-CREATE INDEX IF NOT EXISTS zk_battles_defender ON zk_battles(defender, at);
-ALTER TABLE zk_kingdoms ADD COLUMN shield_until REAL NOT NULL DEFAULT 0;
-"""),
-    # المرحلة 3.4: متجر زينا — التعزيزات الشغالة (خانة هجوم وخانة دفاع) وسجل المشتريات (للحدود اليومية والتدقيق)
-    (4, """
-CREATE TABLE IF NOT EXISTS zk_boosts (
-    kingdom INTEGER NOT NULL,
-    slot    TEXT NOT NULL,
-    item    TEXT NOT NULL,
-    pct     REAL NOT NULL,
-    until   REAL NOT NULL,
-    PRIMARY KEY (kingdom, slot)
+CREATE INDEX IF NOT EXISTS zk2_inventory_owner ON zk2_inventory(owner);
+CREATE TABLE IF NOT EXISTS zk2_payments (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid       INTEGER NOT NULL,
+    charge_id TEXT NOT NULL UNIQUE,
+    payload   TEXT NOT NULL,
+    stars     INTEGER NOT NULL,
+    status    TEXT NOT NULL,
+    at        REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS zk_purchases (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    kingdom INTEGER NOT NULL,
-    item    TEXT NOT NULL,
-    at      REAL NOT NULL,
-    cost    TEXT NOT NULL DEFAULT '{}'
-);
-CREATE INDEX IF NOT EXISTS zk_purchases_kingdom ON zk_purchases(kingdom, item, at);
+CREATE INDEX IF NOT EXISTS zk2_payments_uid ON zk2_payments(uid, at);
 """),
 ]
-
 
 _ADD_COLUMN = re.compile(r"^\s*ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)", re.I)
 
@@ -161,10 +127,14 @@ async def _column_exists(db, statement: str) -> bool:
         return any(row[1] == match.group(2) for row in await cur.fetchall())
 
 
-def default_path() -> Path:
+def data_dir() -> Path:
     from zina.gamehub import tunnel
 
-    return tunnel.DATA_DIR / "kingdom.sqlite3"
+    return tunnel.DATA_DIR
+
+
+def default_path() -> Path:
+    return data_dir() / "kingdom_v2.sqlite3"
 
 
 class Store:
@@ -181,8 +151,8 @@ class Store:
         await db.execute("PRAGMA journal_mode=WAL")
         await db.execute("PRAGMA busy_timeout=5000")
         await db.execute("PRAGMA foreign_keys=ON")
-        await db.execute("CREATE TABLE IF NOT EXISTS zk_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        async with db.execute("SELECT value FROM zk_meta WHERE key='schema'") as cur:
+        await db.execute("CREATE TABLE IF NOT EXISTS zk2_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        async with db.execute("SELECT value FROM zk2_meta WHERE key='schema'") as cur:
             row = await cur.fetchone()
         version = int(row[0]) if row else 0
         for number, sql in MIGRATIONS:
@@ -192,9 +162,9 @@ class Store:
             try:
                 for statement in filter(str.strip, sql.split(";")):
                     if await _column_exists(db, statement):
-                        continue                    # (ALTER ADD لعمود موجود ← نتخطاه بدل ما توقف الترقية)
+                        continue
                     await db.execute(statement)
-                await db.execute("INSERT INTO zk_meta(key, value) VALUES('schema', ?) "
+                await db.execute("INSERT INTO zk2_meta(key, value) VALUES('schema', ?) "
                                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(number),))
                 await db.execute("COMMIT")
             except BaseException:
@@ -208,7 +178,6 @@ class Store:
         if db is not None:
             await db.close()
 
-    # ─── أدوات ───
     async def one(self, sql: str, args=()) -> tuple | None:
         async with self.db.execute(sql, args) as cur:
             return await cur.fetchone()
@@ -225,7 +194,7 @@ class Store:
             await cur.close()
 
     async def schema_version(self) -> int:
-        row = await self.one("SELECT value FROM zk_meta WHERE key='schema'")
+        row = await self.one("SELECT value FROM zk2_meta WHERE key='schema'")
         return int(row[0]) if row else 0
 
     @staticmethod

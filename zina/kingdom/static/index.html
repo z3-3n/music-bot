@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<title>ZEENA KINGDOM</title>
+<title>مملكة زينا • ZEENA KINGDOM</title>
 <link rel="stylesheet" href="s/app.css">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
@@ -12,145 +12,90 @@
 <main id="app">
   <!-- التحميل -->
   <section id="boot" class="screen center">
-    <div class="crest pulse">🏰</div>
-    <h1 class="brand">ZEENA <span>KINGDOM</span></h1>
-    <p id="boot-text" class="muted">⏳ جاري فتح بوابات المملكة…</p>
-    <button id="boot-retry" class="btn hidden">🔄 حاول مرة ثانية</button>
-  </section>
-
-  <!-- الترحيب -->
-  <section id="welcome" class="screen center hidden">
-    <div class="hero" id="welcome-art"></div>
-    <h1 class="brand">ZEENA <span>KINGDOM</span></h1>
-    <p class="lead">عالم ما ينام. ابنِ مملكتك، طوّر مدنها، كوّن تحالفاتك، ونافس الممالك على المجد.</p>
-    <ul class="perks">
-      <li>🏰 مملكتك تكمل حتى وأنت طالع</li>
-      <li>🗺️ اختار مكانك بخريطة العالم</li>
-      <li>🛡️ حماية <b id="welcome-prot">72</b> ساعة لكل مملكة جديدة</li>
-    </ul>
-    <button id="welcome-go" class="btn big">👑 أسّس مملكتك</button>
+    <div class="crown pulse"></div>
+    <h1 class="brand">مملكة <span>زينا</span></h1>
+    <p class="brand-en">ZEENA KINGDOM</p>
+    <div class="loader"><span></span></div>
+    <p id="boot-text" class="muted">جاري فتح بوابات المملكة…</p>
+    <button id="boot-retry" class="btn gold hidden">🔄 حاول مرة ثانية</button>
   </section>
 
   <!-- إنشاء المملكة -->
   <section id="create" class="screen hidden">
-    <header class="steps">
-      <div class="steps-bar"><div id="steps-fill"></div></div>
-      <div id="steps-label" class="muted small"></div>
-    </header>
-
-    <div class="step" data-step="0">
-      <h2>✍️ اسم مملكتك</h2>
-      <p class="muted">اسم فريد (<span id="name-limits"></span> حرف). الأسماء المتشابهة جداً ما تنقبل عشان محد يلتبس.</p>
-      <input id="name-input" class="input" maxlength="18" autocomplete="off" placeholder="مثال: مملكة النور">
-      <div id="name-status" class="status"></div>
+    <div class="hero"></div>
+    <div class="create-card">
+      <div class="crown small"></div>
+      <h1 class="brand">مملكة <span>زينا</span></h1>
+      <p class="lead">قريتك تنتظرك: قلعة وعمّال ومنجم ذهب وبئر إكسير. سمّ مملكتك وابدأ البناء.</p>
+      <label class="field">
+        <span>اسم مملكتك</span>
+        <input id="c-name" maxlength="24" autocomplete="off" placeholder="مثال: مملكة الصقور">
+      </label>
+      <p id="c-hint" class="hint">٣ إلى ٢٤ حرف — عربي أو إنجليزي</p>
+      <button id="c-go" class="btn gold big" disabled>🏰 ابنِ مملكتي</button>
     </div>
-
-    <div class="step hidden" data-step="1">
-      <h2>🛡️ شعار المملكة</h2>
-      <div id="emblems" class="grid emblems"></div>
-    </div>
-
-    <div class="step hidden" data-step="2">
-      <h2>🎨 لون المملكة</h2>
-      <p class="muted">لون أراضيك وأعلامك بالخريطة.</p>
-      <div id="colors" class="grid colors"></div>
-      <div id="color-preview" class="preview"></div>
-    </div>
-
-    <div class="step hidden" data-step="3">
-      <h2>⚔️ الفصيل</h2>
-      <p class="muted">فريقك بالعالم — تتنافسون مع باقي الفصائل.</p>
-      <div id="factions" class="factions"></div>
-    </div>
-
-    <div class="step hidden" data-step="4">
-      <h2>🗺️ موقع المملكة</h2>
-      <p class="muted">اضغط مربع فاضي (سهول/غابة/أرض خصبة) بعيد عن الممالك الثانية.</p>
-      <div class="map-wrap pick"><canvas id="pick-map"></canvas>
-        <div class="map-tools"><button class="tool" data-zoom="1">＋</button><button class="tool" data-zoom="-1">－</button></div>
-      </div>
-      <div class="row">
-        <div id="spot-status" class="status grow"></div>
-        <button id="suggest-btn" class="btn ghost">🎲 اقترح لي</button>
-      </div>
-    </div>
-
-    <div class="step hidden" data-step="5">
-      <h2>👑 تأكيد التأسيس</h2>
-      <div id="summary" class="card summary"></div>
-      <p class="muted small">تبدأ بقلعة ومنازل ومزرعة ومنشرة، وموارد وجيش صغير، وحماية من الهجوم.</p>
-    </div>
-
-    <footer class="step-nav">
-      <button id="step-back" class="btn ghost">→ رجوع</button>
-      <button id="step-next" class="btn">التالي ←</button>
-    </footer>
   </section>
 
-  <!-- اللعبة -->
+  <!-- القرية -->
   <section id="game" class="screen hidden">
-    <header class="topbar">
-      <div id="top-emblem" class="top-emblem"></div>
-      <div class="top-info">
-        <div id="top-name" class="top-name"></div>
-        <div id="top-sub" class="muted small"></div>
+    <canvas id="village" aria-label="القرية"></canvas>
+
+    <header id="hud">
+      <div class="k-badge">
+        <div class="k-lvl" title="مستوى القلعة"><span id="k-castle">1</span></div>
+        <div class="k-txt">
+          <b id="k-name">—</b>
+          <small id="k-builders" class="builders">👷 0/0</small>
+        </div>
       </div>
-      <div id="top-shield" class="shield hidden">🛡️ <span></span></div>
+      <div class="res-col">
+        <div class="res" data-res="gold"><i class="ico gold"></i><div class="bar"><span class="fill"></span><b class="val">0</b></div></div>
+        <div class="res" data-res="elixir"><i class="ico elixir"></i><div class="bar"><span class="fill"></span><b class="val">0</b></div></div>
+        <div class="res gems" data-res="gems"><i class="ico gems"></i><div class="bar"><b class="val">0</b></div></div>
+      </div>
     </header>
 
-    <div id="view-kingdom" class="view">
-      <div id="castle-art" class="castle-art"></div>
-      <div id="resources" class="resources"></div>
-      <div id="food" class="card food"></div>
-      <div class="cards">
-        <div class="card stat"><div class="stat-k">⚡ القوة العامة</div><div id="st-power" class="stat-v"></div></div>
-        <div class="card stat"><div class="stat-k">🏙️ المدن</div><div id="st-cities" class="stat-v"></div></div>
-        <div class="card stat"><div class="stat-k">📍 الموقع</div><div id="st-spot" class="stat-v" dir="ltr"></div></div>
-        <div class="card stat"><div class="stat-k">⚔️ الفصيل</div><div id="st-faction" class="stat-v"></div></div>
+    <div id="tip" class="tip hidden"><span id="tip-text"></span><button id="tip-x" aria-label="إخفاء">✕</button></div>
+
+    <!-- لوحة المبنى المختار -->
+    <section id="panel" class="panel hidden">
+      <div class="p-head">
+        <div class="p-title"><b id="p-name"></b><small id="p-level"></small></div>
+        <div id="p-status" class="p-status"></div>
       </div>
-      <h3>🏗️ المباني</h3>
-      <div id="buildings" class="buildings"></div>
-      <h3>⚔️ الجيش</h3>
-      <div id="army-sub" class="muted small"></div>
-      <div id="atk-status" class="atk-status"></div>
-      <div id="training" class="training"></div>
-      <div id="units" class="units"></div>
-      <h3>📜 سجل المعارك</h3>
-      <div id="reports" class="reports"></div>
-    </div>
+      <div id="p-info" class="p-info"></div>
+      <div id="p-actions" class="p-actions"></div>
+    </section>
 
-    <div id="view-map" class="view hidden">
-      <div class="map-wrap full"><canvas id="world-map"></canvas>
-        <div class="map-tools">
-          <button class="tool" data-zoom="1">＋</button><button class="tool" data-zoom="-1">－</button>
-          <button id="map-home" class="tool">⌖</button><button id="map-legend-btn" class="tool">؟</button>
-        </div>
-        <div id="map-legend" class="legend hidden"></div>
+    <!-- شريط البناء/النقل -->
+    <section id="placebar" class="placebar hidden">
+      <div class="pb-text"><b id="pb-title"></b><small id="pb-sub">اسحب المبنى أو اضغط مكان فاضي</small></div>
+      <div class="pb-btns">
+        <button id="pb-cancel" class="round red" aria-label="إلغاء">✕</button>
+        <button id="pb-rot" class="round" aria-label="تدوير">🔄</button>
+        <button id="pb-ok" class="round green" aria-label="تأكيد">✓</button>
       </div>
-    </div>
+    </section>
 
-    <div id="view-shop" class="view hidden">
-      <h2>🛒 متجر زينا</h2>
-      <p class="muted small">تشتري بموارد مملكتك بس (ما له علاقة ببنك زينا ولا النقاط). كل غرض له أثر حقيقي بالسيرفر، وفيه حد يومي للعدالة.</p>
-      <div id="shop-wallet" class="shop-wallet"></div>
-      <div id="shop-boosts" class="atk-status"></div>
-      <div id="shop" class="shop"></div>
-    </div>
-
-    <nav class="tabs">
-      <button class="tab active" data-view="kingdom"><span>🏰</span>مملكتي</button>
-      <button class="tab" data-view="map"><span>🗺️</span>خريطة العالم</button>
-      <button class="tab" data-view="shop"><span>🛒</span>متجر زينا</button>
+    <nav id="dock">
+      <button id="btn-log" class="dock-btn"><i>📜</i><span>السجل</span></button>
+      <button id="btn-shop" class="dock-btn big"><i>🛠️</i><span>بناء</span></button>
+      <button id="btn-help" class="dock-btn"><i>❓</i><span>شرح</span></button>
     </nav>
   </section>
-</main>
 
-<div id="sheet" class="sheet hidden"><div class="sheet-card"><div id="sheet-body"></div>
-  <button id="sheet-close" class="btn ghost wide">إغلاق</button></div></div>
-<div id="tip" class="overlay hidden"><div class="tip-card"><div id="tip-body"></div>
-  <button id="tip-ok" class="btn wide">فهمت 👍</button></div></div>
-<div id="toast" class="toast hidden"></div>
-<script src="s/city.js"></script>
+  <!-- نافذة (المتجر/التفاصيل/التأكيد/السجل) -->
+  <div id="sheet" class="sheet hidden" role="dialog">
+    <div class="sheet-card">
+      <button id="sheet-close" class="sheet-x" aria-label="إغلاق">✕</button>
+      <div id="sheet-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <div id="fly"></div>
+</main>
+<script src="s/village.js"></script>
 <script src="s/app.js"></script>
 </body>
 </html>

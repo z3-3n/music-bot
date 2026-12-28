@@ -1,277 +1,292 @@
-// مشغّل واجهة ZEENA KINGDOM الحقيقية (index.html + city.js + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
-// يستخدمه tests/test_kingdom_buildings.py — يضغط المباني فعلياً ويرجع النتائج JSON.
-// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR (مكان jsdom) • ZK_SCENARIO (main | after | cancel | hungry | army | battle | map | shop)
+// مشغّل واجهة «مملكة زينا» الحقيقية (index.html + village.js + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
+// يستخدمه tests/test_kingdom_ui.py — يضغط فعلياً (أحداث pointer على الـcanvas وأزرار) ويرجع النتائج JSON.
+// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR • ZK_SCENARIO (create | village | errors | snapshot)
+//      ZK_SNAPSHOT=ملف.png (اختياري: رسم حقيقي بـ@napi-rs/canvas بدل الوهمي — لمراجعة الشكل بالعين)
 "use strict";
 const path = require("path");
 const fs = require("fs");
 const { JSDOM } = require(path.join(process.env.JSDOM_DIR, "jsdom"));
 
-const BASE = process.env.ZK_URL, INIT = process.env.ZK_INIT, SCENARIO = process.env.ZK_SCENARIO || "main";
+const BASE = process.env.ZK_URL, INIT = process.env.ZK_INIT, SCENARIO = process.env.ZK_SCENARIO || "create";
+const SNAP = process.env.ZK_SNAPSHOT || "";
+const STATIC = path.join(__dirname, "..", "zina", "kingdom", "static");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const W = 390, H = 780;
+let ERRORS = [];
 
-async function until(fn, what, ms = 4000) {
+async function until(fn, what, ms = 5000) {
   const end = Date.now() + ms;
   for (;;) {
     const v = fn();
     if (v) return v;
-    if (Date.now() > end) throw new Error("timeout: " + what);
-    await sleep(15);
+    if (Date.now() > end) throw new Error("timeout: " + what + (global.DBG ? " " + global.DBG() : ""));
+    await sleep(20);
   }
+}
+
+function mockCanvas(w) {
+  // jsdom ما فيه canvas: سياق وهمي يقبل كل الأوامر (والتدرجات ترجع كائن فيه addColorStop)
+  const stub = { addColorStop() {} };
+  const ctx = new Proxy({}, { get(t, k) {
+    if (k in t) return t[k];
+    if (k === "createLinearGradient" || k === "createRadialGradient" || k === "createPattern") return () => stub;
+    if (k === "measureText") return (s) => ({ width: String(s).length * 7 });
+    return () => {};
+  }, set(t, k, v) { t[k] = v; return true; } });
+  w.HTMLCanvasElement.prototype.getContext = () => ctx;
+}
+
+function realCanvas(w) {
+  const napi = require(path.join(process.env.JSDOM_DIR, "@napi-rs", "canvas"));
+  const backs = new WeakMap();
+  const backing = (el) => {
+    let b = backs.get(el);
+    const cw = Math.max(1, el.width | 0), ch = Math.max(1, el.height | 0);
+    if (!b || b.width !== cw || b.height !== ch) { b = napi.createCanvas(cw, ch); backs.set(el, b); }
+    return b;
+  };
+  w.HTMLCanvasElement.prototype.getContext = function () {
+    const el = this;
+    return new Proxy({}, {
+      get(_t, k) {
+        const c = backing(el).getContext("2d");
+        if (k === "drawImage") return (img, ...a) => c.drawImage(img instanceof w.HTMLCanvasElement ? backing(img) : (img.__napi || img), ...a);
+        const v = c[k];
+        return typeof v === "function" ? v.bind(c) : v;
+      },
+      set(_t, k, v) { backing(el).getContext("2d")[k] = v; return true; },
+    });
+  };
+  w.Image = class {
+    constructor() { this.complete = false; this.naturalWidth = 0; }
+    set src(u) {
+      const file = path.join(STATIC, "img", String(u).split("/").pop());
+      fs.promises.readFile(file).then((buf) => napi.loadImage(buf)).then((im) => {
+        this.__napi = im; this.naturalWidth = im.width; this.naturalHeight = im.height; this.complete = true;
+        if (this.onload) this.onload();
+      }).catch(() => { if (this.onerror) this.onerror(); });
+    }
+  };
+  return (file) => fs.writeFileSync(file, backing(w.document.getElementById("village")).toBuffer("image/png"));
 }
 
 async function main() {
   let html = await (await fetch(BASE)).text();
-  html = html.replace(/<script[\s\S]*?<\/script>/g, "");             // نشغّل app.js بأنفسنا (بدون telegram.org)
+  html = html.replace(/<script[\s\S]*?<\/script>/g, "");             // نشغّل السكربتات بأنفسنا (بدون telegram.org)
   const dom = new JSDOM(html, { url: BASE, runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window, d = w.document;
   w.fetch = (u, o) => fetch(new URL(u, BASE), o);
+  const haptics = [];
   w.Telegram = { WebApp: { initData: INIT, ready() {}, expand() {}, setHeaderColor() {}, setBackgroundColor() {},
-    HapticFeedback: { impactOccurred() {} } } };
-  // jsdom ما فيه canvas: سياق وهمي يسجّل اللي ينكتب (fillText) عشان نتأكد إن القلاع والأعلام انرسمت فعلاً
-  const drawn = [];
-  const ctx2d = new Proxy({}, { get(target, key) {
-    if (key in target) return target[key];
-    if (key === "fillText") return (t) => drawn.push(String(t));
-    if (key === "createImageData") return (cw, ch) => ({ data: new Uint8ClampedArray(cw * ch * 4) });
-    if (key === "measureText") return () => ({ width: 10 });
-    return () => {};
-  }, set(target, key, value) { target[key] = value; return true; } });
-  w.HTMLCanvasElement.prototype.getContext = () => ctx2d;
+    HapticFeedback: { impactOccurred: (k) => haptics.push(k), notificationOccurred: (k) => haptics.push(k) } } };
+  const save = SNAP ? realCanvas(w) : (mockCanvas(w), null);
+  if (SNAP) w.devicePixelRatio = 2;
+  w.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { width: W, height: H, top: 0, left: 0, right: W, bottom: H, x: 0, y: 0 };
+  };
   w.HTMLCanvasElement.prototype.setPointerCapture = () => {};
-  w.HTMLCanvasElement.prototype.getBoundingClientRect = () => ({ width: 360, height: 480, top: 0, left: 0, right: 360, bottom: 480 });
   w.ResizeObserver = class { observe() {} };
   const errors = [];
+  w.console.error = (...a) => errors.push(a.map((x) => String(x && x.stack || x)).join(" "));
   w.addEventListener("error", (e) => errors.push(String(e.message)));
   w.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
-  w.eval(fs.readFileSync(path.join(__dirname, "..", "zina", "kingdom", "static", "city.js"), "utf8"));
-  w.eval(fs.readFileSync(path.join(__dirname, "..", "zina", "kingdom", "static", "app.js"), "utf8"));
+  w.eval(fs.readFileSync(path.join(STATIC, "village.js"), "utf8"));
+  w.eval(fs.readFileSync(path.join(STATIC, "app.js"), "utf8"));
 
   const $ = (id) => d.getElementById(id);
+  global.DBG = () => JSON.stringify({ boot: $("boot-text").textContent, screens: ["boot", "create", "game"].filter((s) => !$(s).classList.contains("hidden")) });
   const visible = (id) => $(id) && !$(id).classList.contains("hidden");
   const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
-  const card = (kind) => d.querySelector(`#buildings .bld[data-kind="${kind}"]`);
-  const sheetName = () => (d.querySelector("#sheet-body h2") || {}).textContent;
-  const out = { scenario: SCENARIO, errors };
+  const PE = w.PointerEvent || w.MouseEvent;
+  const pointer = (type, x, y, id = 1) => {
+    const e = new PE(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: id });
+    if (e.pointerId === undefined) Object.defineProperty(e, "pointerId", { value: id });
+    $("village").dispatchEvent(e);
+  };
+  const tapAt = async (p) => { pointer("pointerdown", p.x, p.y); await sleep(30); pointer("pointerup", p.x, p.y); await sleep(30); };
+  const dragFrom = async (a, b) => {
+    pointer("pointerdown", a.x, a.y);
+    for (let i = 1; i <= 8; i++) { pointer("pointermove", a.x + (b.x - a.x) * i / 8, a.y + (b.y - a.y) * i / 8); await sleep(15); }
+    pointer("pointerup", b.x, b.y); await sleep(30);
+  };
+  const S = () => w.ZK.state();
+  const V = () => w.zkVillage;
+  const res = () => Object.fromEntries([...d.querySelectorAll("#hud .res")].map((el) => [el.dataset.res, el.querySelector(".val").textContent]));
+  const toastText = () => (visible("toast") ? $("toast").textContent : "");
+  const waitToast = (txt, what) => until(() => toastText().includes(txt) && toastText(), what || "toast " + txt);
+  const byKind = (kind) => S().k.buildings.filter((b) => b.kind === kind);
+  const act = (name) => d.querySelector(`#p-actions [data-act="${name}"]`);
+  const out = { scenario: SCENARIO, errors, haptics };
+  ERRORS = errors;
 
-  await until(() => visible("game"), "game screen");
-  if (visible("tip")) click($("tip-ok"));
-  out.cards = [...d.querySelectorAll("#buildings .bld[data-kind]")].map((el) => ({
-    kind: el.dataset.kind, tag: el.querySelector(".lvl").textContent, tappable: el.classList.contains("tap"),
-    busy: (el.querySelector(".b-q") || {}).textContent || null }));
-  out.resources = [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
+  await until(() => (visible("create") || visible("game")) && (visible("create") || S().k) || ($("boot-text").textContent.includes("❌") && "x"), "first screen");
 
-  // كل مبنى: ضغطة ← نافذة تفاصيله هو (اسمه، المستوى، الوظيفة، الإنتاج، التكلفة، الزر)
-  out.sheets = {};
-  for (const { kind } of out.cards) {
-    const name = card(kind).querySelector("b").textContent;
-    $("sheet").classList.add("hidden"); $("sheet-body").innerHTML = "";
-    click(card(kind).querySelector(".muted"));                       // ضغطة على نص داخل البطاقة (مو البطاقة نفسها)
-    await until(() => visible("sheet") && sheetName() === name, "sheet for " + kind);
-    const body = $("sheet-body");
-    out.sheets[kind] = {
-      name: sheetName(), text: body.textContent, costRows: body.querySelectorAll(".cost .c-row").length,
-      up: $("b-up") ? $("b-up").textContent : null, why: $("b-why") ? $("b-why").textContent : null,
-      disabled: !!body.querySelector("button.btn[disabled]"),
-    };
+  if (SCENARIO === "create") {
+    out.createVisible = visible("create");
+    const input = $("c-name");
+    input.value = "زينا"; input.dispatchEvent(new w.Event("input", { bubbles: true }));
+    await until(() => $("c-hint").classList.contains("bad"), "reserved hint");
+    out.reservedHint = $("c-hint").textContent; out.goDisabledBad = $("c-go").disabled;
+    input.value = "مملكة الصقور"; input.dispatchEvent(new w.Event("input", { bubbles: true }));
+    await until(() => $("c-hint").classList.contains("ok"), "ok hint");
+    out.okHint = $("c-hint").textContent;
+    click($("c-go"));
+    await until(() => visible("game"), "game after create");
+    out.hudName = $("k-name").textContent; out.castle = $("k-castle").textContent;
+    out.builders = $("k-builders").textContent; out.res = res();
+    out.kinds = S().k.buildings.map((b) => b.kind);
+    out.tip = visible("tip") ? $("tip-text").textContent : "";
+    out.toast = toastText();
+    // ضغطة على القلعة (فعلية على الـcanvas) ← لوحة القلعة
+    const castle = byKind("castle")[0];
+    await tapAt(V().screenOf(castle.id));
+    await until(() => visible("panel"), "castle panel");
+    out.panelName = $("p-name").textContent; out.panelLevel = $("p-level").textContent;
+    out.panelActions = [...d.querySelectorAll("#p-actions [data-act]")].map((b) => b.dataset.act);
+    click(act("upgrade"));
+    await until(() => visible("sheet") && $("u-go"), "upgrade sheet");
+    out.upgradeWhy = $("u-why") ? $("u-why").textContent : null; out.upgradeDisabled = $("u-go").disabled;
     click($("sheet-close"));
-    if (visible("sheet")) throw new Error("sheet did not close for " + kind);
   }
 
-  if (SCENARIO === "main") {
-    // 1) تطوير القلعة: زر التطوير ← تأكيد فيه التكلفة ← تأكيد الترقية
-    click(card("castle"));
-    await until(() => $("b-up"), "castle upgrade button");
-    click($("b-up"));
-    await until(() => $("b-confirm"), "confirm step");
-    out.confirmText = d.querySelector("#sheet-body .confirm").textContent;
-    click($("b-cancel"));                                             // «رجوع» ما يخصم شي
-    await until(() => $("b-up"), "back from confirm");
-    out.afterCancel = [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
-    click($("b-up")); await until(() => $("b-confirm"), "confirm again");
-    click($("b-confirm"));
-    await until(() => !$("toast").classList.contains("hidden") && $("toast").textContent.includes("بدأ"), "upgrade toast");
-    out.toast = $("toast").textContent;
-    out.sheetAfter = $("sheet-body").textContent;
-    out.resourcesAfter = [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
-    out.castleCard = card("castle").textContent;
+  if (SCENARIO === "village") {
+    out.gameDirect = visible("game");
+    if (process.env.ZK_ADVANCE) {                       // يطلب من سيرفر الاختبار تقديم الساعة ثم يحدّث
+      await fetch(process.env.ZK_ADVANCE, { method: "POST" });
+      await w.ZK.refresh();
+    }
+    out.res = res();
+    const mine = byKind("gold_mine")[0];
+    out.bubble = !!V().bubbleScreen(mine.id);
+    const goldBefore = S().k.res.gold;
+    await tapAt(V().bubbleScreen(mine.id));
+    await until(() => S().k.res.gold > goldBefore, "gold collected", 4000);
+    out.goldAfterCollect = S().k.res.gold; out.goldBefore = goldBefore; out.hudGold = res().gold;
+    out.tipAfterCollect = visible("tip") ? $("tip-text").textContent : "";
+    out.particles = V().stats().particles;
+
+    // المتجر ← خزينة الذهب ← وضع البناء ← تأكيد
+    click($("btn-shop"));
+    await until(() => visible("sheet") && d.querySelector(".card[data-kind]"), "shop");
+    out.tabs = [...d.querySelectorAll(".tab")].map((t) => t.textContent);
+    out.cards = [...d.querySelectorAll(".card[data-kind]")].map((c) => ({ kind: c.dataset.kind, count: c.querySelector(".count").textContent, locked: c.classList.contains("locked") }));
+    click(d.querySelector('.tab[data-tab="defense"]'));
+    await until(() => d.querySelector('.card[data-kind="wall"]'), "defense tab");
+    out.wallLocked = d.querySelector('.card[data-kind="wall"]').classList.contains("locked");
+    out.wallLock = d.querySelector('.card[data-kind="wall"] .lock').textContent;
+    click(d.querySelector('.tab[data-tab="resources"]'));
+    await until(() => d.querySelector('.card[data-kind="gold_storage"]'), "resources tab");
+    click(d.querySelector('.card[data-kind="gold_storage"]'));
+    await until(() => visible("placebar") && V().getGhost(), "placement");
+    out.placeTitle = $("pb-title").textContent; out.ghostOk = V().getGhost().ok;
+    out.dockHidden = !visible("dock");
+    const before = byKind("gold_storage").length;
+    click($("pb-ok"));
+    await until(() => byKind("gold_storage").length > before, "built");
+    out.buildToast = await waitToast("بدأ بناء");
+    const storage = byKind("gold_storage")[0];
+    out.storageJob = storage.job; out.storageLevel = storage.level;
+    out.panelAfterBuild = visible("panel") ? $("p-level").textContent : null;
+    out.panelStatus = $("p-status").textContent;
+    // إنهاء فوري بالجواهر
+    const gemsBefore = S().k.res.gems;
+    click(act("speedup"));
+    await until(() => $("s-go"), "speedup sheet");
+    click($("s-go"));
+    await until(() => byKind("gold_storage")[0].level === 1, "speedup done");
+    out.doneToast = await waitToast("اكتمل");
+    out.gemsSpent = gemsBefore - S().k.res.gems;
+    out.capGold = S().k.cap.gold;
+
+    // نقل: سحب المبنى (أحداث pointer حقيقية) ثم ✓
+    const st = byKind("gold_storage")[0];
+    click(act("move"));
+    await until(() => visible("placebar") && V().getGhost(), "move mode");
+    const from = V().screenOf(st.id) || V().tileScreen(st.x + 1.5, st.y + 1.5);
+    const g0 = { x: V().getGhost().x, y: V().getGhost().y };
+    const to = V().tileScreen(st.x + 1.5 + 4, st.y + 1.5 + 4);
+    await dragFrom(from, to);
+    out.ghostMoved = { from: g0, to: { x: V().getGhost().x, y: V().getGhost().y }, ok: V().getGhost().ok };
+    click($("pb-ok"));
+    await until(() => byKind("gold_storage")[0].x !== st.x || byKind("gold_storage")[0].y !== st.y, "moved on server");
+    out.movedTo = { x: byKind("gold_storage")[0].x, y: byKind("gold_storage")[0].y };
+    // تدوير
+    await until(() => act("rotate"), "rotate button");
+    click(act("rotate"));
+    await until(() => byKind("gold_storage")[0].rot === 1, "rotated");
+    out.rotated = byKind("gold_storage")[0].rot;
+
+    // عائق: ضغطة ← إزالة ← تسريع ← جواهر
+    const obstacle = S().k.buildings.find((b) => ["palms", "rock", "bush"].includes(b.kind));
+    V().centerOn(obstacle.x, obstacle.y, 2);
+    await sleep(60);
+    await tapAt(V().screenOf(obstacle.id));
+    await until(() => visible("panel") && act("clear"), "obstacle panel");
+    out.obstaclePanel = $("p-info").textContent;
+    click(act("clear"));
+    await until(() => (S().k.buildings.find((b) => b.id === obstacle.id) || {}).job === "clear", "clearing");
+    const gemsMid = S().k.res.gems;
+    click(act("speedup")); await until(() => $("s-go"), "speedup obstacle"); click($("s-go"));
+    await until(() => !S().k.buildings.some((b) => b.id === obstacle.id), "obstacle gone");
+    out.obstacleGems = S().k.res.gems - gemsMid;
+    out.clearToast = await waitToast("انشالت");
+
+    // السجل
+    click($("btn-log"));
+    await until(() => d.querySelector(".log li i"), "log");
+    out.log = [...d.querySelectorAll(".log li span")].map((s) => s.textContent);
     click($("sheet-close"));
+    // ضغطة على مكان فاضي ← تسكير اللوحة
+    await tapAt({ x: 5, y: H - 5 });
+    out.panelClosed = !visible("panel");
   }
-  if (SCENARIO === "after") {
-    // رفض من السيرفر وقت التأكيد: نافذة المنجم جاهزة، بس جهاز ثاني شغّل العمّال قبل ما يضغط «تأكيد الترقية»
-    click(card("mine"));
-    await until(() => $("b-up"), "mine upgrade button");
-    click($("b-up")); await until(() => $("b-confirm"), "mine confirm");
-    const other = await fetch(new URL("api/upgrade", BASE), { method: "POST",
-      headers: { "Content-Type": "application/json", "X-Init-Data": INIT }, body: JSON.stringify({ rid: "other-device-0001", kind: "sawmill" }) });
+
+  if (SCENARIO === "errors") {
+    // 1) مكان محجوز: نحط الشبح فوق القلعة ونضغط ✓ ← رسالة بدون طلب
+    const castle = byKind("castle")[0];
+    click($("btn-shop"));
+    await until(() => d.querySelector('.card[data-kind="cannon"]') || (click(d.querySelector('.tab[data-tab="defense"]')), false), "defense cards");
+    click(d.querySelector('.card[data-kind="cannon"]'));
+    await until(() => V().getGhost(), "cannon ghost");
+    await tapAt(V().tileScreen(castle.x + 2, castle.y + 2));
+    out.ghostOnCastle = V().getGhost().ok;
+    click($("pb-ok"));
+    out.blockedText = $("pb-sub").textContent;
+    // 2) رفض من السيرفر: جهاز ثاني بنى مدفعين (كل العمّال والحد) قبل ما يضغط ✓ هنا
+    const sizeOf = (kind) => (S().kinds[kind] || S().obst[kind]).size;
+    const taken = (x, y, s, extra) => [...S().k.buildings, ...extra].some((b) => { const bs = sizeOf(b.kind); return x < b.x + bs && b.x < x + s && y < b.y + bs && b.y < y + s; });
+    const spots = [];
+    for (let y = 0; y <= 29 && spots.length < 3; y++) for (let x = 0; x <= 29 && spots.length < 3; x++) {
+      if (!taken(x, y, 3, spots.map((p) => ({ kind: "cannon", x: p.x, y: p.y })))) spots.push({ x, y });
+    }
+    out.freeFound = spots.length === 3;
+    let other;
+    for (const [i, p] of spots.slice(0, 2).entries()) {
+      other = await fetch(new URL("api/build", BASE), { method: "POST", headers: { "Content-Type": "application/json", "X-Init-Data": INIT },
+        body: JSON.stringify({ rid: "other-device-000" + i, kind: "cannon", x: p.x, y: p.y }) });
+    }
+    Object.assign(V().getGhost(), { x: spots[2].x, y: spots[2].y, ok: true });
     out.otherDevice = (await other.json()).ok;
     $("toast").classList.add("hidden");
-    click($("b-confirm"));
-    await until(() => !$("toast").classList.contains("hidden") && $("toast").textContent.startsWith("❌"), "refusal toast");
-    out.refusal = $("toast").textContent;
-    await until(() => $("b-why"), "sheet shows the reason");
-    out.refusalSheet = { why: $("b-why").textContent, confirm: !!$("b-confirm") };
-    out.resourcesAfterRefusal = [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
+    click($("pb-ok"));
+    out.refusal = await until(() => toastText().startsWith("❌") && toastText(), "refusal toast");
+    click($("pb-cancel"));
+    out.backToView = visible("dock") && !visible("placebar");
   }
-  // المرحلة 2.2: بطاقة الغذاء (الإنتاج/الأكل/الجوع) — من السيرفر
-  out.foodCard = $("food").textContent;
-  out.foodHungry = $("food").classList.contains("hungry");
-  out.rates = Object.fromEntries([...d.querySelectorAll("#resources .res[data-res]")].map((el) => [el.dataset.res, el.querySelector(".r-r").textContent]));
-  out.unitsText = $("units").textContent;
-  const resNow = () => [...d.querySelectorAll("#resources .r-v")].map((el) => el.textContent);
-  if (SCENARIO === "cancel") {
-    // تطوير القلعة ← «إلغاء» ← تأكيد فيه المرتجع (50%) ← «رجوع» ما يسوي شي ← تأكيد الإلغاء
-    click(card("castle")); await until(() => $("b-up"), "castle upgrade button");
-    click($("b-up")); await until(() => $("b-confirm"), "confirm step");
-    click($("b-confirm"));
-    await until(() => $("b-stop"), "cancel button while building");
-    out.stopText = $("b-stop").textContent;
-    out.resourcesBuilding = resNow();
-    click($("b-stop")); await until(() => $("c-confirm"), "cancel confirm");
-    out.refundText = d.querySelector("#sheet-body .refund").textContent;
-    click($("c-back")); await until(() => $("b-stop"), "back from cancel");
-    out.afterBack = resNow();
-    click($("b-stop")); await until(() => $("c-confirm"), "cancel confirm again");
-    $("toast").classList.add("hidden");
-    click($("c-confirm"));
-    await until(() => !$("toast").classList.contains("hidden") && $("toast").textContent.includes("انلغى"), "cancel toast");
-    out.cancelToast = $("toast").textContent;
-    out.resourcesCancelled = resNow();
-    out.castleCardAfter = card("castle").textContent;
-    out.sheetAfterCancel = { up: $("b-up") ? $("b-up").textContent : null, stop: !!$("b-stop"),
-      why: $("b-why") ? $("b-why").textContent : null };
+
+  if (SCENARIO === "snapshot") {
+    await sleep(900);                                // الصور تنحمّل والمؤثرات تتحرك
+    const mine = byKind("gold_mine")[0];
+    if (mine) V().centerOn(mine.x + 4, mine.y - 1, 1);
+    await sleep(400);
+    const castle = byKind("castle")[0];
+    if (castle && process.env.ZK_SELECT) { await tapAt(V().screenOf(castle.id)); await sleep(300); }
+    if (save) save(SNAP);
+    out.saved = SNAP;
   }
-  const toastHas = (txt) => !$("toast").classList.contains("hidden") && $("toast").textContent.includes(txt);
-  const unitCard = (kind) => d.querySelector(`#units .unit[data-unit="${kind}"]`);
-  if (SCENARIO === "army") {
-    // المرحلة 3: كل الوحدات الست ظاهرة وتنضغط؛ المقفولة تقول ليش؛ تدريب بتأكيد ← الطابور ← إلغاء بمرتجع
-    out.armySub = $("army-sub").textContent;
-    out.unitCards = [...d.querySelectorAll("#units .unit[data-unit]")].map((el) => el.dataset.unit);
-    click(unitCard("siege")); await until(() => visible("sheet") && $("u-why"), "locked unit reason");
-    out.siegeWhy = $("u-why").textContent; out.siegeText = $("sheet-body").textContent;
-    click($("sheet-close"));
-    click(unitCard("infantry").querySelector("span")); await until(() => $("u-train"), "train button");
-    out.infantryText = $("sheet-body").textContent;
-    $("u-count").value = "5"; $("u-count").dispatchEvent(new w.Event("change"));
-    await until(() => $("u-train") && $("u-train").textContent.includes("5"), "count 5");
-    out.trainButton = $("u-train").textContent;
-    out.costFor5 = $("sheet-body").querySelector(".cost").textContent;
-    click($("u-train")); await until(() => $("u-confirm"), "train confirm");
-    out.trainConfirm = d.querySelector("#sheet-body .confirm").textContent;
-    click($("u-back")); await until(() => $("u-train"), "back from train confirm");
-    out.afterTrainBack = resNow();
-    click($("u-train")); await until(() => $("u-confirm"), "train confirm again");
-    $("toast").classList.add("hidden");
-    click($("u-confirm")); await until(() => toastHas("بدأ تدريب"), "train toast");
-    out.trainToast = $("toast").textContent; out.resourcesTrained = resNow();
-    click($("sheet-close"));
-    await until(() => d.querySelector("#training .t-row"), "training row");
-    out.trainingRow = d.querySelector("#training .t-row").textContent;
-    click(d.querySelector("#training [data-cancel-train]")); await until(() => $("ct-confirm"), "cancel training confirm");
-    out.cancelTrainText = $("sheet-body").textContent;
-    $("toast").classList.add("hidden");
-    click($("ct-confirm")); await until(() => toastHas("انلغى التدريب"), "cancel training toast");
-    out.cancelTrainToast = $("toast").textContent; out.resourcesAfterCancelTrain = resNow();
-    out.trainingAfter = $("training").textContent;
-  }
-  if (SCENARIO === "battle") {
-    // مملكة ثانية هاجمتنا ← التقرير بسجل المعارك ← «رد الهجوم» ← نافذتها ← «⚔️ هجوم» ← اختيار الجنود ← التقرير
-    await until(() => d.querySelector("#reports .rep"), "reports list");
-    out.reportsText = $("reports").textContent;
-    click(d.querySelector("#reports .rep")); await until(() => $("r-enemy"), "report sheet");
-    out.defenseReport = $("sheet-body").textContent;
-    click($("r-enemy")); await until(() => $("i-attack") || $("i-why"), "enemy info");
-    out.enemyInfo = $("sheet-body").textContent;
-    click($("i-attack")); await until(() => $("a-go"), "attack sheet");
-    out.attackSheet = $("sheet-body").textContent;
-    out.goDisabledAtZero = $("a-go").disabled;
-    out.defenderPickable = !!d.querySelector('#sheet-body [data-pick="defender"]');
-    click(d.querySelector('#sheet-body [data-all="infantry"]')); await until(() => $("a-go") && !$("a-go").disabled, "picked infantry");
-    $("toast").classList.add("hidden");
-    click($("a-go")); await until(() => d.querySelector("#sheet-body .result"), "battle result");
-    out.attackReport = $("sheet-body").textContent;
-    await until(() => toastHas("المعركة"), "battle toast");
-    out.battleToast = $("toast").textContent;
-    await until(() => d.querySelectorAll("#reports .rep").length >= 2, "two reports");
-    out.reportsAfter = [...d.querySelectorAll("#reports .rep")].map((el) => el.textContent);
-    out.unitsAfter = $("units").textContent;
-    // توقيت الهجوم: بعد الهجوم «الهجوم الجاي بعد…» والدفاع شغال؛ وزر الهجوم على نفس المملكة يقول متى
-    out.atkStatus = $("atk-status").textContent;
-    out.bars = [...d.querySelectorAll("#sheet-body .bar span")].map((el) => el.textContent);
-    click($("r-enemy")); await until(() => $("i-why"), "cooldown reason in info");
-    out.cooldownWhy = $("i-why").textContent;
-  }
-  if (SCENARIO === "map") {
-    // الخريطة تبدأ داخل مدينتي: المباني على الأرض والناس يمشون؛ الضغط على مبنى يفتح نافذته.
-    // تصغير ← العالم: قلعة لكل مملكة (شكلها حسب المستوى) + علم بالشعار + الاسم؛ الضغط على قلعة غيري يفتح معلوماتها،
-    // والضغط على قلعتي من بعيد يدخلني مدينتي.
-    const me = await (await fetch(new URL("api/me", BASE), { method: "POST", headers: { "X-Init-Data": INIT, "Content-Type": "application/json" }, body: "{}" })).json();
-    const map = () => $("world-map"), wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const press = (px, py) => {
-      for (const type of ["pointerdown", "pointerup"]) {
-        const ev = new w.Event(type, { bubbles: true });
-        Object.defineProperties(ev, { offsetX: { value: px }, offsetY: { value: py }, pointerId: { value: 1 } });
-        map().dispatchEvent(ev);
-      }
-    };
-    const tap = (tx, ty) => { const cam = map().cam; press(180 + (tx + 0.5 - cam.x) * cam.s, 240 + (ty + 0.5 - cam.y) * cam.s); };
-    const box = (kind) => map().hits.find((h) => h.kind === kind);
-    click(d.querySelector('.tab[data-view="map"]'));
-    if (visible("tip")) click($("tip-ok"));
-    await until(() => map().city && map().city.people > 0, "city drawn");
-    out.startZoom = map().cam.s; out.city = map().city; out.cityDrawn = drawn.slice();
-    const frames0 = drawn.length; await wait(400); out.animated = drawn.length > frames0;    // الناس يتحركون (إطارات جديدة)
-    out.cityTaps = {};
-    for (const kind of ["farm", "mine", "barracks", "workshop"]) {
-      const b = box(kind); press((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
-      await until(() => visible("sheet") && $("sheet-body").textContent.length > 20, `${kind} sheet`);
-      out.cityTaps[kind] = $("sheet-body").textContent; click($("sheet-close")); await wait(30);
-    }
-    const g = map().city.half;                            // أرض فاضية بمدينتي (مو مبنى) ← معلومات مملكتي
-    press(180 - 0.88 * g, 240 + 0.05 * g); await until(() => visible("sheet") && $("i-castle"), "my kingdom info");
-    out.myInfo = $("sheet-body").textContent; click($("sheet-close"));
-    click($("map-home"));                                 // طلوع من المدينة للعالم
-    await until(() => map().cam.s < 20 && map().castles.length >= 2, "castles drawn"); await wait(600);
-    out.castles = map().castles; out.outHits = map().hits.length;
-    out.drawn = drawn.slice();
-    click($("map-legend-btn")); out.legend = $("map-legend").textContent;
-    const other = out.castles.find((c) => c.id !== me.kingdom.id);
-    tap(other.x, other.y); await until(() => visible("sheet") && $("i-castle"), "other kingdom info");
-    out.otherInfo = $("sheet-body").textContent; out.otherCastleSvg = !!d.querySelector("#i-castle svg");
-    out.otherAttack = $("i-attack") ? "attack" : ($("i-why") ? $("i-why").textContent : null);
-    click($("sheet-close"));
-    tap(me.kingdom.x, me.kingdom.y);                       // قلعتي من بعيد ← يدخل مدينتي
-    await until(() => map().cam.s > 100, "fly into my city"); out.flewIn = map().cam.s;
-    click($("map-home")); await until(() => map().cam.s < 20, "out again"); await wait(600);
-    drawn.length = 0;
-    for (let i = 0; i < 7; i++) click(d.querySelector('#view-map .tool[data-zoom="-1"]'));   // بعيد ← نقاط بدل القلاع
-    drawn.length = 0; click(d.querySelector('#view-map .tool[data-zoom="-1"]'));
-    out.drawnFar = drawn.slice();
-    click($("map-home")); await until(() => map().cam.s > 100, "back into my city"); await wait(300);
-    const frames2 = drawn.length; await wait(300); out.animatedAgain = drawn.length > frames2;
-    click(d.querySelector('.tab[data-view="kingdom"]')); await wait(200);   // طلعت من الخريطة (وأنا بالمدينة) ← الحركة توقف
-    const frames1 = drawn.length; await wait(300); out.stoppedOffMap = drawn.length === frames1;
-  }
-  if (SCENARIO === "shop") {
-    // متجر زينا: الأقسام والأغراض وسبب المنع ظاهر، شراء بتأكيد، والتعزيز يبين والحد ينقص
-    const items = () => Object.fromEntries([...d.querySelectorAll(".shop-item")].map((el) => [el.dataset.item, el.textContent]));
-    click(d.querySelector('.tab[data-view="shop"]'));
-    if (visible("tip")) click($("tip-ok"));
-    await until(() => d.querySelectorAll(".shop-item").length > 0, "shop items");
-    out.groups = [...d.querySelectorAll("#shop h3")].map((el) => el.textContent);
-    out.items = items();
-    click(d.querySelector('.shop-item[data-item="shields"]'));
-    await until(() => visible("sheet") && $("shop-buy"), "shop sheet");
-    out.sheet = $("sheet-body").textContent;
-    click($("shop-buy"));
-    await until(() => visible("toast") && $("toast").textContent.includes("✅"), "bought toast");
-    out.toast = $("toast").textContent;
-    out.boosts = $("shop-boosts").textContent;
-    out.items_after = items();
-    out.wallet_after = Object.fromEntries([...d.querySelectorAll("#shop-wallet span")].map((el) => [el.dataset.res, el.textContent.replace(/[^0-9]/g, "")]));
-  }
-  out.ok = errors.length === 0;
+  out.errors = errors;
   process.stdout.write(JSON.stringify(out));
-  w.close();
+  setTimeout(() => process.exit(0), 10);
 }
 
-main().catch((e) => { process.stdout.write(JSON.stringify({ ok: false, fatal: String(e && e.stack || e) })); process.exit(1); });
+main().catch((e) => { process.stdout.write(JSON.stringify({ fatal: String(e && e.stack || e), errors: ERRORS })); process.exit(1); });
