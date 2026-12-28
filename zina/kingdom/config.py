@@ -1,222 +1,274 @@
-"""كل أرقام ZEENA KINGDOM بمكان واحد (التوازن يتعدل من هنا بس)."""
+"""إعدادات مملكة زينا — كل أرقام اللعبة بمكان واحد (المرحلة 1: القرية والموارد والبناء).
+
+كل مبنى: الحجم بالمربعات، المورد اللي يندفع فيه، ولكل مستوى: التكلفة والوقت (ثواني) وأقل مستوى قلعة،
+وعدد المسموح منه حسب مستوى القلعة. السيرفر يقرأ من هنا بس — الواجهة تاخذ نسخة من «catalog».
+"""
 from __future__ import annotations
 
-# ─────────── العالم ───────────
-WORLD_ID = 1                       # العالم الأساسي (الجداول جاهزة لعوالم إضافية)
-WORLD_NAME = "العالم الأول"
-WORLD_W = WORLD_H = 96             # 9216 مربع ← تكفي ~250 مملكة
-EDGE_MARGIN = 3                    # ما فيه ممالك على طرف الخريطة
-MIN_SPACING = 6                    # أقل مسافة بين عاصمتين (مربعات) ← مساحة توسع لكل مملكة
-TERRITORY_RADIUS = 1               # أرض المملكة حول العاصمة (3×3)…
-TERRITORY_GROWTH = ((5, 2),)       # …وتصير 5×5 من القلعة 5 (حد 2: المسافة بين العواصم 6 ← الأراضي ما تتداخل أبداً)
-NEUTRAL_RADIUS = 7                 # «أرض الحياد» بوسط العالم: ما ينبنى فيها ولا تنهاجم
-
-# ─────────── المبتدئ ───────────
-PROTECTION_HOURS = 72              # حماية المملكة الجديدة من الهجوم
-
-# ─────────── الأسماء ───────────
-NAME_MIN, NAME_MAX = 3, 18
+# ─────────── عام ───────────
+GAME_NAME = "مملكة زينا"
+GAME_NAME_EN = "ZEENA KINGDOM"
+GRID = 32                          # أرض القرية 32×32 مربع
+NAME_MIN, NAME_MAX = 3, 24
 RESERVED_NAMES = ("زينا", "زينه", "zeena", "zina", "admin", "ادمن", "مشرف", "الاداره", "اداره", "رسمي",
                   "official", "system", "النظام", "المطور", "support", "الدعم")
 
-# ─────────── الفصائل (الفرق) ───────────
-FACTIONS = {
-    "falcon": {"name": "الصقور", "emblem": "🦅", "color": "#d94841", "motto": "السرعة والمباغتة"},
-    "wolf": {"name": "الذئاب", "emblem": "🐺", "color": "#5b7db8", "motto": "القطيع قوة"},
-    "lion": {"name": "الأسود", "emblem": "🦁", "color": "#e0a526", "motto": "الهيبة والصمود"},
-    "dragon": {"name": "التنانين", "emblem": "🐉", "color": "#3fa66b", "motto": "الحكمة والنار"},
-}
-
-# الشعارات والألوان: الاختيار من القائمة بس (السيرفر يتأكد)
-EMBLEMS = ("🦅", "🐺", "🦁", "🐉", "🦄", "🐻", "🦂", "🐍", "🌙", "⭐", "🔥", "🌊", "👑", "🏹", "🐎", "🦉",
-           "🌳", "💎", "🐘", "🦈")
-COLORS = ("#d94841", "#e8743b", "#e0a526", "#b5b82e", "#3fa66b", "#2a9d8f", "#3a8fd9", "#5b6ee1",
-          "#8957e5", "#c04fb0", "#8d6e63", "#5f6b73")
+# ─────────── الحماية من الضغط ───────────
+MAX_BODY = 4096
+API_PER_MIN_IP = 240
+API_PER_MIN_USER = 150
+API_WRITES_PER_MIN_USER = 60
+REQUEST_KEEP_SECONDS = 7 * 86400   # ذاكرة rid (منع تكرار نفس العملية) — أسبوع
+EVENTS_SHOWN = 40
 
 # ─────────── الموارد ───────────
-RESOURCES = (
-    ("gold", "🪙", "الذهب"),
-    ("wood", "🪵", "الخشب"),
-    ("stone", "🪨", "الحجر"),
-    ("food", "🌾", "الغذاء"),
-    ("iron", "⛓️", "الحديد"),
-    ("gems", "💎", "الأحجار النادرة"),
-)
-RESOURCE_KEYS = tuple(key for key, _e, _n in RESOURCES)
-START_RESOURCES = {"gold": 500, "wood": 400, "stone": 300, "food": 600, "iron": 100, "gems": 5}
+RESOURCES = (("gold", "🪙", "ذهب"), ("elixir", "🧪", "إكسير"), ("gems", "💎", "جواهر"))
+RESOURCE_KEYS = tuple(k for k, _e, _n in RESOURCES)
+STORED = ("gold", "elixir")         # لها مخازن وحد أقصى (الجواهر بدون حد)
+START = {"gold": 500, "elixir": 500, "gems": 250}       # تحت سعة القلعة (1000) ← يقدر يجمع من أول دقيقة
+CANCEL_REFUND = 0.5                 # إلغاء بناء/تطوير شغال ← يرجع 50% (لين حد المخزن)
+COLLECT_MIN = 1                     # أقل كمية تنجمع
+
+# سعة القلعة نفسها من الذهب والإكسير (لكل مستوى قلعة)
+CASTLE_STORAGE = (1000, 2500, 10000, 50000, 100000, 300000, 500000, 750000)
+CASTLE_MAX = len(CASTLE_STORAGE)
+
+# ─────────── العمّال ───────────
+START_HUTS = 2                      # كوخان مجاناً
+MAX_HUTS = 5
+HUT_GEMS = (500, 1000, 2000)        # الكوخ 3 و4 و5 (بالجواهر، فوري)
+
+# ─────────── التسريع بالجواهر ───────────
+# (ثواني متبقية، جواهر) — بين النقاط خط مستقيم، وأقل شي جوهرة وحدة
+SPEEDUP_POINTS = ((0, 0), (60, 1), (3600, 20), (86400, 260), (604800, 1000))
+
+
+def speedup_gems(seconds: float) -> int:
+    if seconds <= 0:
+        return 0
+    pts = SPEEDUP_POINTS
+    for (s0, g0), (s1, g1) in zip(pts, pts[1:]):
+        if seconds <= s1:
+            return max(1, int(-(-(g0 + (g1 - g0) * (seconds - s0) / (s1 - s0)) // 1)))   # تقريب لفوق
+    s0, g0 = pts[-2]
+    s1, g1 = pts[-1]
+    return int(-(-(g1 + (g1 - g0) * (seconds - s1) / (s1 - s0)) // 1))
+
+
+def _grow(base: int, pct: float, n: int) -> tuple[int, ...]:
+    return tuple(int(round(base * (1 + pct) ** i / 10) * 10) for i in range(n))
+
 
 # ─────────── المباني ───────────
-BUILDINGS = (
-    ("castle", "🏰", "القلعة الرئيسية", "مركز المملكة ومستوى تقدمها"),
-    ("house", "🏠", "المنازل", "تزيد عدد السكان"),
-    ("farm", "🌾", "المزارع", "تنتج الغذاء"),
-    ("sawmill", "🪵", "مناشر الخشب", "تنتج الخشب"),
-    ("mine", "⛏️", "المناجم", "تنتج الحجر والحديد"),
-    ("treasury", "🏦", "الخزينة", "تدير الذهب وتكبّر المخزن"),
-    ("market", "🏛️", "السوق", "التجارة وتبادل الموارد"),
-    ("barracks", "⚔️", "ثكنات التدريب", "تدريب الجيش"),
-    ("defense", "🛡️", "مركز الدفاع", "يقوّي دفاعات المملكة"),
-    ("academy", "🔬", "مركز الأبحاث", "يفتح الترقيات والتقنيات"),
-    ("workshop", "🏗️", "ورش الصناعة", "تصنع معدات الجيش"),
+# levels: كل عنصر = مستوى (1، 2، …): cost / time / castle (+ قيم خاصة بالمبنى)
+# counts: العدد المسموح لكل مستوى قلعة (1..8)
+def _levels(cost, time, castle, **stats) -> tuple[dict, ...]:
+    n = len(cost)
+    assert len(time) == n and len(castle) == n and all(len(v) == n for v in stats.values())
+    return tuple({"cost": cost[i], "time": time[i], "castle": castle[i], **{k: v[i] for k, v in stats.items()}}
+                 for i in range(n))
+
+
+BUILDINGS: dict[str, dict] = {
+    "castle": {
+        "name": "القلعة الملكية", "emoji": "🏰", "size": 4, "res": "gold", "cat": "other",
+        "desc": "قلب المملكة. مستواها يفتح مباني ومستويات جديدة، وتخزّن شوية ذهب وإكسير.",
+        "counts": (1,) * 8,
+        "levels": _levels(
+            cost=(0, 1000, 4000, 20000, 80000, 250000, 600000, 1000000),
+            time=(0, 60, 900, 3600, 10800, 28800, 57600, 86400),
+            castle=(0, 1, 2, 3, 4, 5, 6, 7),
+            hp=_grow(1500, 0.22, 8), storage=CASTLE_STORAGE),
+    },
+    "builder_hut": {
+        "name": "كوخ العامل", "emoji": "🛖", "size": 2, "res": "gems", "cat": "other",
+        "desc": "كل كوخ فيه عامل واحد. كل عامل يبني أو يطوّر شي واحد بنفس الوقت.",
+        "counts": (MAX_HUTS,) * 8,
+        "levels": _levels(cost=(0,), time=(0,), castle=(1,), hp=(250,)),
+    },
+    "gold_mine": {
+        "name": "منجم الذهب", "emoji": "⛏️", "size": 3, "res": "elixir", "cat": "resources",
+        "desc": "يطلّع ذهب كل ساعة حتى وأنت طالع. اضغط على الكيس فوقه عشان تجمعه.",
+        "produces": "gold",
+        "counts": (1, 2, 3, 4, 5, 6, 6, 7),
+        "levels": _levels(
+            cost=(150, 300, 700, 1400, 3000, 7000, 14000, 28000, 56000, 84000),
+            time=(10, 60, 240, 600, 1800, 3600, 7200, 14400, 28800, 43200),
+            castle=(1, 1, 2, 2, 3, 3, 4, 4, 5, 6),
+            hp=_grow(400, 0.1, 10),
+            rate=(200, 400, 600, 800, 1000, 1300, 1600, 1900, 2200, 2500),
+            capacity=(1000, 2000, 3000, 5000, 10000, 20000, 30000, 50000, 75000, 100000)),
+    },
+    "elixir_collector": {
+        "name": "بئر الإكسير", "emoji": "🧪", "size": 3, "res": "gold", "cat": "resources",
+        "desc": "يسحب إكسير سحري كل ساعة حتى وأنت طالع. اضغط على القطرة فوقه عشان تجمعه.",
+        "produces": "elixir",
+        "counts": (1, 2, 3, 4, 5, 6, 6, 7),
+        "levels": _levels(
+            cost=(150, 300, 700, 1400, 3000, 7000, 14000, 28000, 56000, 84000),
+            time=(10, 60, 240, 600, 1800, 3600, 7200, 14400, 28800, 43200),
+            castle=(1, 1, 2, 2, 3, 3, 4, 4, 5, 6),
+            hp=_grow(400, 0.1, 10),
+            rate=(200, 400, 600, 800, 1000, 1300, 1600, 1900, 2200, 2500),
+            capacity=(1000, 2000, 3000, 5000, 10000, 20000, 30000, 50000, 75000, 100000)),
+    },
+    "gold_storage": {
+        "name": "خزينة الذهب", "emoji": "💰", "size": 3, "res": "elixir", "cat": "resources",
+        "desc": "ترفع الحد الأقصى للذهب اللي تقدر تحتفظ فيه.",
+        "stores": "gold",
+        "counts": (1, 1, 2, 2, 2, 2, 2, 3),
+        "levels": _levels(
+            cost=(300, 750, 1500, 3000, 6000, 12000, 25000, 50000, 100000),
+            time=(10, 300, 900, 1800, 3600, 7200, 14400, 28800, 43200),
+            castle=(1, 2, 2, 3, 3, 4, 5, 6, 7),
+            hp=_grow(400, 0.14, 9),
+            storage=(1500, 3000, 6000, 12000, 25000, 50000, 100000, 250000, 450000)),
+    },
+    "elixir_storage": {
+        "name": "خزان الإكسير", "emoji": "🔮", "size": 3, "res": "gold", "cat": "resources",
+        "desc": "يرفع الحد الأقصى للإكسير اللي تقدر تحتفظ فيه.",
+        "stores": "elixir",
+        "counts": (1, 1, 2, 2, 2, 2, 2, 3),
+        "levels": _levels(
+            cost=(300, 750, 1500, 3000, 6000, 12000, 25000, 50000, 100000),
+            time=(10, 300, 900, 1800, 3600, 7200, 14400, 28800, 43200),
+            castle=(1, 2, 2, 3, 3, 4, 5, 6, 7),
+            hp=_grow(400, 0.14, 9),
+            storage=(1500, 3000, 6000, 12000, 25000, 50000, 100000, 250000, 450000)),
+    },
+    "barracks": {
+        "name": "الثكنة", "emoji": "⚔️", "size": 3, "res": "elixir", "cat": "army",
+        "desc": "هنا تتدرب جنودك. كل مستوى يفتح نوع جندي جديد.",
+        "soon": "تدريب الجنود يفتح مع مرحلة الجيش (المرحلة 2)",
+        "counts": (1,) * 8,
+        "levels": _levels(
+            cost=(100, 500, 2500, 10000, 30000, 80000, 150000, 300000),
+            time=(10, 120, 900, 3600, 10800, 21600, 43200, 86400),
+            castle=(1, 2, 3, 4, 5, 6, 7, 8),
+            hp=_grow(250, 0.12, 8),
+            unlocks=(1, 2, 3, 4, 5, 6, 6, 6)),
+    },
+    "army_camp": {
+        "name": "معسكر الجيش", "emoji": "⛺", "size": 4, "res": "elixir", "cat": "army",
+        "desc": "يسكن فيه جيشك الجاهز للهجوم. كل مستوى يزيد عدد الجنود اللي يسعهم.",
+        "soon": "سكن الجنود يشتغل مع مرحلة الجيش (المرحلة 2)",
+        "counts": (1, 1, 2, 2, 3, 3, 4, 4),
+        "levels": _levels(
+            cost=(200, 2000, 10000, 50000, 150000, 400000),
+            time=(20, 900, 7200, 21600, 43200, 86400),
+            castle=(1, 2, 3, 5, 6, 7),
+            hp=_grow(250, 0.1, 6),
+            housing=(20, 30, 35, 40, 45, 50)),
+    },
+    "laboratory": {
+        "name": "المختبر", "emoji": "⚗️", "size": 3, "res": "elixir", "cat": "army",
+        "desc": "يطوّر قوة جنودك ومهاراتهم.",
+        "soon": "تطوير الجنود يشتغل مع مرحلة الجيش (المرحلة 2)",
+        "counts": (0, 0, 1, 1, 1, 1, 1, 1),
+        "levels": _levels(
+            cost=(25000, 50000, 90000, 270000, 500000),
+            time=(1800, 7200, 21600, 43200, 86400),
+            castle=(3, 4, 5, 6, 7),
+            hp=_grow(500, 0.1, 5)),
+    },
+    "cannon": {
+        "name": "المدفع", "emoji": "💣", "size": 3, "res": "gold", "cat": "defense",
+        "desc": "دفاع أرضي قوي يضرب أقرب مهاجم بقذائف ثقيلة.",
+        "soon": "الدفاع يشتغل مع مرحلة الهجوم والدفاع (المرحلة 3)",
+        "counts": (2, 2, 2, 2, 3, 3, 5, 5),
+        "levels": _levels(
+            cost=(250, 1000, 4000, 16000, 50000, 100000, 200000, 400000),
+            time=(10, 900, 2700, 7200, 10800, 21600, 43200, 64800),
+            castle=(1, 1, 2, 3, 4, 5, 6, 7),
+            hp=(420, 470, 520, 570, 620, 670, 730, 800),
+            dps=(9, 11, 15, 19, 25, 31, 40, 48), range=(9,) * 8),
+    },
+    "archer_tower": {
+        "name": "برج الرماة", "emoji": "🏹", "size": 3, "res": "gold", "cat": "defense",
+        "desc": "رماة فوق البرج يضربون من بعيد — الأرض والجو.",
+        "soon": "الدفاع يشتغل مع مرحلة الهجوم والدفاع (المرحلة 3)",
+        "counts": (0, 1, 1, 2, 3, 3, 4, 5),
+        "levels": _levels(
+            cost=(1000, 2000, 5000, 20000, 70000, 150000, 250000, 500000),
+            time=(60, 900, 2700, 7200, 14400, 28800, 43200, 72000),
+            castle=(2, 2, 3, 4, 5, 5, 6, 7),
+            hp=(380, 420, 460, 500, 540, 580, 630, 690),
+            dps=(11, 15, 19, 25, 30, 35, 42, 48), range=(10,) * 8),
+    },
+    "wall": {
+        "name": "سور", "emoji": "🧱", "size": 1, "res": "gold", "cat": "defense",
+        "desc": "يأخّر المهاجمين عن مبانيك. الأسوار المتجاورة تتصل ببعض تلقائياً.",
+        "counts": (0, 25, 50, 75, 100, 125, 175, 225),
+        "levels": _levels(
+            cost=(50, 1000, 5000, 10000, 20000, 40000),
+            time=(0,) * 6,
+            castle=(2, 2, 3, 4, 5, 6),
+            hp=(300, 500, 700, 900, 1400, 2000)),
+    },
+}
+
+CATEGORIES = (("resources", "الموارد"), ("army", "الجيش"), ("defense", "الدفاع"), ("other", "أخرى"))
+
+# ─────────── العوائق (نخيل/صخور/شجيرات) — تنشال بعامل وتعطي جواهر ثابتة (مو حظ) ───────────
+OBSTACLES: dict[str, dict] = {
+    "palms": {"name": "نخيل", "emoji": "🌴", "size": 2, "res": "elixir", "cost": 100, "time": 10, "gems": 4},
+    "rock": {"name": "صخرة", "emoji": "🪨", "size": 2, "res": "gold", "cost": 150, "time": 15, "gems": 5},
+    "bush": {"name": "شجيرة", "emoji": "🌺", "size": 1, "res": "elixir", "cost": 50, "time": 5, "gems": 2},
+}
+START_OBSTACLES = (("palms", 6), ("rock", 4), ("bush", 6))
+OBSTACLE_CLEAR_RADIUS = 7          # ما فيه عوائق قريب من القلعة بالبداية
+
+# القرية الأولى: (النوع، x، y) — القلعة بالنص
+START_LAYOUT = (
+    ("castle", 14, 14),
+    ("builder_hut", 12, 19),           # (مو ورا القلعة — تنشاف)
+    ("builder_hut", 19, 11),
+    ("gold_mine", 10, 15),
+    ("elixir_collector", 19, 15),
 )
-BUILDING_KEYS = tuple(key for key, *_rest in BUILDINGS)
-START_BUILDINGS = {"castle": 1, "house": 1, "farm": 1, "sawmill": 1}
 
-# ─────────── المرحلة 2: قواعد المباني (التطوير والإنتاج) ───────────
-MAX_LEVEL = 20
-COST_GROWTH = 1.6                  # تكلفة المستوى L = الأساس × 1.6^(L-1)
-TIME_GROWTH = 1.5                  # وقت المستوى L = الأساس × 1.5^(L-1)…
-MAX_BUILD_SECONDS = 3 * 86400      # …بحد أقصى 3 أيام للتطوير الواحد
-OUTPUT_GROWTH = 1.2                # إنتاج المستوى L = الأساس × L × 1.2^(L-1) بالساعة
-QUEUE_SLOTS = 1                    # تطوير واحد بنفس الوقت…
-QUEUE_SLOTS_CASTLE = (10, 2)       # …واثنين من القلعة مستوى 10
-STORAGE_BASE = 2500                # المخزن لكل مورد (بدون خزينة)…
-STORAGE_GROWTH = 1.55              # …× 1.55^مستوى الخزينة
-POP_PER_HOUSE = 50                 # السكان = 50 × L × 1.2^(L-1) لكل مستوى منازل
-TAX_PER_PERSON = 0.4               # كل ساكن يدفع 0.4 ذهب بالساعة (ضرايب)
+# المباني اللي تطلع موارد / تخزنها
+PRODUCERS = {k: b["produces"] for k, b in BUILDINGS.items() if "produces" in b}
+STORAGES = {k: b["stores"] for k, b in BUILDINGS.items() if "stores" in b}
 
-# cost: تكلفة المستوى 1 (الأساس) • time: ثواني المستوى 1 • castle: أقل مستوى قلعة لبنائه
-# output: إنتاج الأساس بالساعة • effect: أثر بالمراحل الجاية (رقم لكل مستوى، يتطبق مع نظامه)
-# قاعدة: كل مورد بالتكاليف لازم ينتجه مبنى من البداية (القلعة تنتج حجر شوي) ← ما فيه طريق مسدود أبداً؛ الجواهر مو بالتكاليف
-BUILDING_RULES = {
-    "castle": {"cost": {"gold": 200, "wood": 220, "stone": 120, "iron": 30}, "time": 90, "castle": 0,
-               "output": {"gold": 20, "stone": 10}, "role": "يحدد أعلى مستوى لباقي المباني، ويفتح مباني جديدة"},
-    "house": {"cost": {"gold": 60, "wood": 120, "stone": 60}, "time": 30, "castle": 0,
-              "role": "تزيد السكان، وكل ساكن يدفع ضريبة ذهب"},
-    "farm": {"cost": {"gold": 50, "wood": 100, "stone": 40}, "time": 30, "castle": 0, "output": {"food": 120},
-             "role": "تنتج الغذاء"},
-    "sawmill": {"cost": {"gold": 50, "wood": 60, "stone": 80}, "time": 30, "castle": 0, "output": {"wood": 100},
-                "role": "تنتج الخشب"},
-    "mine": {"cost": {"gold": 80, "wood": 140, "stone": 60}, "time": 40, "castle": 0,
-             "output": {"stone": 60, "iron": 25}, "role": "تنتج الحجر والحديد"},
-    "treasury": {"cost": {"gold": 120, "wood": 160, "stone": 160}, "time": 45, "castle": 0, "output": {"gold": 40},
-                 "role": "تكبّر المخزن وتنتج ذهب"},
-    "market": {"cost": {"gold": 150, "wood": 200, "stone": 150}, "time": 60, "castle": 2,
-               "role": "التجارة وتبادل الموارد", "effect": ("trade", "عروض تجارة", 1), "later": "التجارة"},
-    "barracks": {"cost": {"gold": 120, "wood": 220, "stone": 160, "iron": 40}, "time": 60, "castle": 2,
-                 "role": "تدريب الجيش (كل مستوى أسرع 5% ودفعة أكبر)", "effect": ("train", "سرعة التدريب %", 5),
-                 "later": "الجيش", "active": True},
-    "defense": {"cost": {"gold": 160, "wood": 180, "stone": 260, "iron": 60}, "time": 75, "castle": 3,
-                "role": "يقوّي دفاعات المملكة", "effect": ("defense", "دفاع %", 5), "later": "المعارك", "active": True},
-    "academy": {"cost": {"gold": 200, "wood": 240, "stone": 200, "iron": 40}, "time": 90, "castle": 4,
-                "role": "يفتح الترقيات والتقنيات", "effect": ("research", "أبحاث متاحة", 1), "later": "الأبحاث"},
-    "workshop": {"cost": {"gold": 180, "wood": 260, "stone": 200, "iron": 80}, "time": 90, "castle": 5,
-                 "role": "تصنع معدات الجيش (هجوم الجيش أقوى)", "effect": ("gear", "قوة المعدات %", 3), "later": "الجيش",
-                 "active": True},
-}
 
-# ─────────── الوحدات (التكلفة والتدريب والمعارك بالمرحلة 3) ───────────
-# power = وزن الوحدة بالقوة العامة المعروضة للناس (بدون كشف تفاصيل الجيش)
-UNITS = (
-    ("infantry", "🗡️", "المشاة", 1.0),
-    ("guard", "🛡️", "حراس المملكة", 1.5),
-    ("cavalry", "🐎", "الفرسان", 3.0),
-    ("scout", "🦅", "الاستطلاع", 0.5),
-    ("siege", "🪵", "الحصار", 4.0),
-    ("defender", "🏯", "المدافعين", 2.0),
-)
-UNIT_KEYS = tuple(key for key, *_rest in UNITS)
-UNIT_POWER = {key: power for key, _e, _n, power in UNITS}
-START_UNITS = {"infantry": 20, "guard": 10}
-BUILDING_POWER = 10                # كل مستوى مبنى = 10 قوة
+def level_info(kind: str, level: int) -> dict | None:
+    levels = BUILDINGS[kind]["levels"]
+    return levels[level - 1] if 1 <= level <= len(levels) else None
 
-# ─────────── المرحلة 2.2: استهلاك الغذاء وإلغاء التطوير ───────────
-# الجيش والسكان ياكلون كل ساعة من الغذاء. الغذاء خلص (والأكل أكثر من الإنتاج) ← «جوع»: ضرايب السكان تنزل للنص لين
-# يرجع فيه غذاء. ما فيه شي ينهدم ولا جنود يموتون (المملكة ما تنمحي أبداً)، والغذاء ما ينزل تحت الصفر.
-UNIT_FOOD = {"infantry": 1.0, "guard": 1.0, "cavalry": 2.0, "scout": 0.5, "siege": 3.0, "defender": 1.5}
-FOOD_PER_PERSON = 0.2              # كل ساكن ياكل 0.2 غذاء بالساعة
-STARVE_TAX = 0.5                   # وقت الجوع: الضرايب × 0.5
-CANCEL_REFUND = 0.5                # إلغاء تطوير شغال ← يرجع 50% من اللي انصرف عليه (لو فوق المخزن ما يضيع)
 
-# ─────────── المرحلة 3: الجيش والمعارك ───────────
-# cost: تكلفة الجندي الواحد • time: ثواني الجندي الواحد (قبل سرعة الثكنات) • barracks: أقل مستوى ثكنات
-# atk/def: الهجوم والدفاع • carry: كم يشيل من الغنايم • strong: يتفوّق على مين (+ADVANTAGE حسب نسبتهم بجيش الخصم)
-# attack=False: للدفاع بس (ما يطلع بهجوم)
-UNIT_RULES = {
-    "infantry": {"cost": {"gold": 30, "food": 20, "iron": 5}, "time": 20, "barracks": 1, "atk": 10, "def": 8,
-                 "carry": 20, "strong": "cavalry", "attack": True},
-    "guard": {"cost": {"gold": 40, "wood": 10, "iron": 15}, "time": 30, "barracks": 1, "atk": 6, "def": 14,
-              "carry": 10, "strong": "infantry", "attack": True},
-    "scout": {"cost": {"gold": 25, "food": 10}, "time": 15, "barracks": 2, "atk": 3, "def": 2,
-              "carry": 5, "strong": None, "attack": True},
-    "defender": {"cost": {"gold": 60, "stone": 40, "iron": 20}, "time": 45, "barracks": 2, "atk": 4, "def": 20,
-                 "carry": 0, "strong": "cavalry", "attack": False},
-    "cavalry": {"cost": {"gold": 80, "food": 40, "iron": 25}, "time": 60, "barracks": 3, "atk": 22, "def": 10,
-                "carry": 40, "strong": "siege", "attack": True},
-    "siege": {"cost": {"gold": 120, "wood": 120, "iron": 40}, "time": 120, "barracks": 5, "atk": 30, "def": 3,
-              "carry": 15, "strong": "defender", "attack": True},
-}
-TRAIN_BATCH_BASE = 10              # أكبر دفعة تدريب = 10 + 10 × مستوى الثكنات
-TRAIN_BATCH_PER_LEVEL = 10
-TRAIN_QUEUE = 3                    # دفعات تدريب بالطابور (ورا بعض)
-TRAIN_SPEED_CAP = 0.75             # سرعة الثكنات (5% لكل مستوى) بحد أقصى 75%
-ADVANTAGE = 0.5                    # التفوّق: +50% × نسبة الوحدة اللي يتفوّق عليها بجيش الخصم
-CASTLE_WALL = 40                   # دفاع ثابت من القلعة لكل مستوى (المملكة بدون جيش مو صفر)
-HUNGRY_POWER = 0.75                # الجيش الجوعان يقاتل بـ75% من قوته
-LUCK = 0.10                        # حظ المعركة ±10% (من السيرفر)
-SIEGE_BREAK = 0.5                  # الحصار يكسر لين 50% من مكافأة مركز الدفاع (حسب نسبته بالهجوم)
-LOSS_WIN = (0.05, 0.10)            # خسارة الفايز = 5% + 10% × تقارب القوتين  (5–15%)
-LOSS_LOSE = (0.20, 0.15)           # خسارة الخسران = 20% + 15% × تقارب القوتين (20–35%)
-LOOT_SHARE = 0.20                  # النهب ≤ 20% من الموارد غير المحمية
-PROTECTED_SHARE = 0.30             # 30% من المخزن محمي ما ينهب (الخزينة تكبّر المخزن ← تحمي أكثر)
-MIN_TARGET_POWER = 0.40            # ما تهاجم مملكة قوتها أقل من 40% من قوتك
-ATTACKS_PER_TARGET = 3             # حد 3 هجمات على نفس المملكة كل 24 ساعة
-SHIELD_HOURS = 1                   # درع ساعة وحدة بعد خسارة كبيرة (قصير: الخسارة ما توقف المعارك طويل)
-SHIELD_LOSS = 0.25                 # «خسارة كبيرة» = راح 25% أو أكثر من جيش المدافع
-# ─── توقيت المعارك (مختلف تماماً عن حماية المبتدئ 72 ساعة) ───
-# المعركة نفسها لحظية (ثواني). بعد كل هجوم تنتظر مملكتك ATTACK_COOLDOWN قبل ما تطلق هجوم جديد —
-# هذا للهجوم بس: دفاعك شغال دايم (حتى وأنت بالانتظار)، والفوز ما يعطي أي حماية.
-ATTACK_COOLDOWN = 30 * 60          # 30 دقيقة بين هجماتك
-# الغنايم تقل لو المملكة انتهبت كثير بآخر 24 ساعة (من أي أحد): كل نهب سابق ينقص 25% من النسبة، وأقل شي ربعها
-LOOT_FATIGUE = 0.25
-LOOT_MIN_FACTOR = 0.25
-REPORTS_KEEP = 30                  # آخر 30 تقرير معركة بالواجهة
+def max_count(kind: str, castle: int) -> int:
+    counts = BUILDINGS[kind]["counts"]
+    return counts[max(0, min(castle, len(counts)) - 1)]
 
-# ─────────── الحدود ───────────
-API_PER_MIN_USER = 120
-API_WRITES_PER_MIN_USER = 30
-API_PER_MIN_IP = 240
-MAX_BODY = 4096
-REQUEST_KEEP_SECONDS = 2 * 24 * 3600   # سجل منع التكرار (rid) يبقى يومين
 
-# أقسام لها شرح أول دخول
-SECTIONS = ("kingdom", "map", "army", "shop")
+def unlock_castle(kind: str) -> int:
+    """أقل مستوى قلعة يفتح المبنى."""
+    for i, n in enumerate(BUILDINGS[kind]["counts"]):
+        if n > 0:
+            return i + 1
+    return CASTLE_MAX + 1
 
-# ─────────── المرحلة 3.4: متجر زينا (بموارد المملكة بس — ما له علاقة ببنك زينا ولا النقاط) ───────────
-# كل غرض له أثر حقيقي بالسيرفر. cost: سعر القلعة 1، ويزيد 25% لكل مستوى قلعة (scale=True) عشان يبقى له قيمة للكبار.
-# per_day: كم مرة تشتريه خلال 24 ساعة (نافذة متحركة) • cooldown: لازم يمر هالوقت بين شرائين
-# boost: (الخانة، النسبة، الثواني) — خانة وحدة للهجوم ووحدة للدفاع؛ ما تشتري لخانة فيها تعزيز شغال
-# group: weapons / protect / speed / crates
-SHOP_SCALE = 0.25
-SHOP_SPEEDUP = 15 * 60               # التسريع ينقّص 15 دقيقة
-PEACE_HOURS = 3                      # راية السلام: 3 ساعات ما أحد يهاجمك (تنشال لو هاجمت — مثل الدرع)
-SHOP = {
-    "blades": {"emoji": "🗡️", "name": "سيوف مصقولة", "group": "weapons", "desc": "هجوم جيشك +10% لمدة 8 ساعات",
-               "cost": {"gold": 300, "iron": 80}, "scale": True, "per_day": 2, "boost": ("attack", 0.10, 8 * 3600),
-               "barracks": 1},
-    "banner": {"emoji": "🚩", "name": "راية الحرب", "group": "weapons", "desc": "هجوم جيشك +20% لمدة ساعتين",
-               "cost": {"gold": 600, "iron": 150}, "scale": True, "per_day": 2, "boost": ("attack", 0.20, 2 * 3600),
-               "barracks": 1},
-    "shields": {"emoji": "🛡️", "name": "دروع حديد", "group": "weapons", "desc": "دفاع مملكتك +15% لمدة 8 ساعات",
-                "cost": {"gold": 300, "iron": 100, "stone": 100}, "scale": True, "per_day": 2,
-                "boost": ("defense", 0.15, 8 * 3600)},
-    "peace": {"emoji": "🏳️", "name": "راية السلام", "group": "protect",
-              "desc": f"ما أحد يقدر يهاجمك {PEACE_HOURS} ساعات (تنشال لو هاجمت) — مرة كل 24 ساعة",
-              "cost": {"gold": 800}, "scale": True, "per_day": 1, "cooldown": 24 * 3600},
-    "builders": {"emoji": "👷", "name": "عمّال إضافيين", "group": "speed", "desc": "ينقّص 15 دقيقة من أقرب تطوير شغال",
-                 "cost": {"gold": 150}, "scale": True, "per_day": 6},
-    "drill": {"emoji": "📯", "name": "مدرّب حربي", "group": "speed", "desc": "ينقّص 15 دقيقة من دفعة التدريب الحالية",
-              "cost": {"gold": 150}, "scale": True, "per_day": 6},
-    "mercs": {"emoji": "⚔️", "name": "مرتزقة", "group": "speed", "desc": "20 مشاة ينضمون لجيشك فوراً",
-              "cost": {"gold": 500, "food": 300}, "scale": True, "per_day": 2, "units": {"infantry": 20}, "barracks": 1},
-    "wood": {"emoji": "🪵", "name": "صندوق خشب", "group": "crates", "desc": "500 خشب مقابل ذهب",
-             "cost": {"gold": 250}, "per_day": 5, "give": {"wood": 500}},
-    "stone": {"emoji": "🪨", "name": "صندوق حجر", "group": "crates", "desc": "500 حجر مقابل ذهب",
-              "cost": {"gold": 250}, "per_day": 5, "give": {"stone": 500}},
-    "food": {"emoji": "🌾", "name": "صندوق غذاء", "group": "crates", "desc": "600 غذاء مقابل ذهب",
-             "cost": {"gold": 200}, "per_day": 5, "give": {"food": 600}},
-    "iron": {"emoji": "⛓️", "name": "صندوق حديد", "group": "crates", "desc": "200 حديد مقابل ذهب",
-             "cost": {"gold": 300}, "per_day": 5, "give": {"iron": 200}},
-}
-SHOP_GROUPS = (("weapons", "⚔️ أسلحة ومعدات"), ("protect", "🏳️ حماية"), ("speed", "⏩ تسريع وجنود"),
-               ("crates", "📦 صناديق موارد"))
+
+def size_of(kind: str) -> int:
+    return (BUILDINGS.get(kind) or OBSTACLES[kind])["size"]
+
+
+def check_catalog() -> list[str]:
+    """أخطاء منطقية بالأرقام (الاختبارات تتأكد إنها فاضية)."""
+    problems = []
+    for kind, b in BUILDINGS.items():
+        levels = b["levels"]
+        if len(b["counts"]) != CASTLE_MAX:
+            problems.append(f"{kind}: counts")
+        for prev, cur in zip(levels, levels[1:]):
+            if cur["cost"] < prev["cost"] or cur["time"] < prev["time"] or cur["castle"] < prev["castle"]:
+                problems.append(f"{kind}: not rising")
+            for key in ("rate", "capacity", "storage", "hp"):
+                if key in cur and cur[key] < prev[key]:
+                    problems.append(f"{kind}: {key} not rising")
+        if any(lv["castle"] > CASTLE_MAX for lv in levels):
+            problems.append(f"{kind}: castle gate")
+        if b["res"] not in RESOURCE_KEYS:
+            problems.append(f"{kind}: res")
+    return problems
