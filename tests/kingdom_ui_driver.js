@@ -1,7 +1,7 @@
 // مشغّل واجهة «مملكة زينا» الحقيقية (index.html + village.js + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
 // يستخدمه tests/test_kingdom_ui.py — يضغط فعلياً (أحداث pointer على الـcanvas وأزرار) ويرجع النتائج JSON.
-// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR • ZK_SCENARIO (create | village | errors | snapshot)
-//      ZK_SNAPSHOT=ملف.png (اختياري: رسم حقيقي بـ@napi-rs/canvas بدل الوهمي — لمراجعة الشكل بالعين)
+// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR • ZK_SCENARIO (create | village | errors | army | snapshot)
+//      ZK_FOCUS=x,y • ZK_ZOOM=عدد ضغطات التكبير • ZK_SNAPSHOT=ملف.png (اختياري: رسم حقيقي بـ@napi-rs/canvas بدل الوهمي — لمراجعة الشكل بالعين)
 "use strict";
 const path = require("path");
 const fs = require("fs");
@@ -91,6 +91,7 @@ async function main() {
   w.addEventListener("error", (e) => errors.push(String(e.message)));
   w.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
   w.eval(fs.readFileSync(path.join(STATIC, "village.js"), "utf8"));
+  w.eval(fs.readFileSync(path.join(STATIC, "army.js"), "utf8"));
   w.eval(fs.readFileSync(path.join(STATIC, "app.js"), "utf8"));
 
   const $ = (id) => d.getElementById(id);
@@ -274,11 +275,93 @@ async function main() {
     out.backToView = visible("dock") && !visible("placebar");
   }
 
+  if (SCENARIO === "army") {
+    // الجيش (المرحلة 2): كل شي بضغطات فعلية على شاشة الجيش ولوحة الثكنة — والسيرفر هو اللي يحسب
+    const A = () => S().k.army;
+    const q = (sel) => d.querySelector("#sheet-body " + sel);
+    const qa = (sel) => [...d.querySelectorAll("#sheet-body " + sel)];
+    const advance = async (sec) => { await fetch(process.env.ZK_ADVANCE + "?s=" + sec, { method: "POST" }); await w.ZK.refresh(); };
+    click($("btn-army"));
+    await until(() => q(".army"), "army sheet");
+    out.armyTabs = qa("[data-atab]").map((b) => b.textContent);
+    out.capText = q(".a-cap-top span").textContent;
+    out.cards = qa(".tcard").map((c) => c.dataset.troop);
+    out.lockedCards = qa(".tcard.locked").map((c) => c.dataset.troop);
+    out.giantLock = q('.tcard[data-troop="giant"] .lock').textContent;
+    out.cardArt = qa(".tcard .t-art").filter((el) => el.style.backgroundImage.includes("troop_")).length;
+    const elixir0 = S().k.res.elixir;
+    click(q('.tcard[data-troop="warrior"]'));                          // ضغطة على البطاقة = جندي واحد
+    await until(() => A().queued === 1 && q(".q-item"), "warrior queued");
+    out.elixirSpent = elixir0 - S().k.res.elixir;
+    click(q('[data-aact="train5"][data-troop="archer"]'));
+    await until(() => A().queue.length === 2 && qa(".q-item").length === 2, "archers queued");
+    out.queueRows = qa(".q-item b").map((b) => b.textContent);
+    out.queueTime = q(".q-item.head .q-time").textContent;
+    click(qa(".q-x")[1]);                                              // إلغاء الرماة ← استرجاع
+    await waitToast("انلغى", "untrain toast");
+    out.untrainToast = toastText();
+    await until(() => A().queue.length === 1, "queue after untrain");
+    await advance(25);
+    await until(() => A().troops.warrior.count === 1 && q(".chip"), "warrior ready");
+    out.readyToast = toastText();
+    out.villageTroops = V().troopCount;
+    click(q('.c-x[data-troop="warrior"]'));                            // أول ضغطة تطلب تأكيد
+    await until(() => q(".c-x.armed"), "dismiss armed");
+    out.armed = q(".c-x.armed").textContent;
+    click(q(".c-x.armed"));
+    await until(() => A().troops.warrior.count === 0 && !q(".chip"), "dismissed");
+    // المختبر
+    click(q('[data-atab="lab"]'));
+    await until(() => q(".lab-list"), "lab tab");
+    out.labButtons = Object.fromEntries(qa('[data-aact="research"]').map((b) => [b.dataset.troop, b.disabled ? b.textContent : "ok"]));
+    click(q('[data-aact="research"][data-troop="warrior"]'));
+    await until(() => A().research && q(".a-research"), "research started");
+    out.researchToast = toastText();
+    click(q('[data-aact="speedup_research"]'));
+    await until(() => A().troops.warrior.level === 2, "research done");
+    await until(() => toastText().includes("مستوى 2"), "research toast");
+    out.researchDoneToast = toastText();
+    // التشكيلات
+    click(q('[data-atab="presets"]'));
+    await until(() => q(".preset"), "presets tab");
+    click(q('[data-aact="edit"][data-slot="0"]'));
+    await until(() => q("#ed-name"), "editor");
+    for (let i = 0; i < 3; i++) { click(q('[data-aact="ed+"][data-troop="warrior"]')); await sleep(20); }
+    q("#ed-name").value = "هجوم سريع";
+    click(q('[data-aact="ed-save"]'));
+    await until(() => A().presets.length === 1 && q('[data-aact="train_preset"]'), "preset saved");
+    out.preset = A().presets[0];
+    click(q('[data-aact="train_preset"][data-slot="0"]'));
+    await until(() => A().queued === 3, "preset queued");
+    out.presetToast = toastText();
+    click(q('[data-atab="train"]'));
+    await until(() => q('[data-aact="speedup_train"]'), "speedup btn");
+    const gems0 = S().k.res.gems;
+    click(q('[data-aact="speedup_train"]'));
+    await until(() => A().troops.warrior.count === 3 && A().queue.length === 0, "speedup train");
+    out.trainGems = gems0 - S().k.res.gems;
+    click($("sheet-close"));
+    // لوحة الثكنة بالقرية (ضغطة على الـcanvas)
+    const barracks = byKind("barracks")[0];
+    await tapAt(V().screenOf(barracks.id));
+    await until(() => visible("panel") && act("army_train"), "barracks panel");
+    out.barracksInfo = $("p-info").textContent;
+    click(act("army_train"));
+    await until(() => q(".army"), "army from panel");
+    click($("sheet-close"));
+    click($("btn-log"));
+    await until(() => d.querySelector("#sheet-body .log li"), "log");
+    out.log = [...d.querySelectorAll("#sheet-body .log li span")].map((x) => x.textContent);
+  }
+
   if (SCENARIO === "snapshot") {
     await sleep(900);                                // الصور تنحمّل والمؤثرات تتحرك
     const mine = byKind("gold_mine")[0];
     const focus = process.env.ZK_FOCUS ? process.env.ZK_FOCUS.split(",").map(Number) : null;
     if (focus) V().centerOn(focus[0], focus[1], focus[2] || 1); else if (mine) V().centerOn(mine.x + 4, mine.y - 1, 1);
+    for (let i = 0; i < Number(process.env.ZK_ZOOM || 0); i++) {      // تكبير (عجلة الماوس على وسط الشاشة)
+      $("village").dispatchEvent(new w.WheelEvent("wheel", { deltaY: -100, clientX: W / 2, clientY: H / 2, bubbles: true, cancelable: true }));
+    }
     await sleep(400);
     const castle = byKind("castle")[0];
     if (castle && process.env.ZK_SELECT) { await tapAt(V().screenOf(castle.id)); await sleep(300); }

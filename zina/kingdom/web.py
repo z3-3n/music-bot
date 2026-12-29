@@ -1,7 +1,7 @@
 """واجهة مملكة زينا على سيرفر النفق نفسه (probe.build_app) — مسارات /zk/ بس:
 
   GET  /zk/                 صفحة الـMini App
-  GET  /zk/s/<ملف>           app.js / village.js / app.css (قائمة ثابتة)
+  GET  /zk/s/<ملف>           app.js / village.js / army.js / app.css (قائمة ثابتة)
   GET  /zk/s/img/<صورة>      صور المباني (webp — بس الموجودة بمجلد img وقت التشغيل)
   POST /zk/api/<عملية>       JSON. الهوية من هيدر X-Init-Data (initData تلجرام) — تتحقق بكل طلب (HMAC)
 
@@ -20,7 +20,8 @@ from zina.kingdom.service import KINGDOM, KingdomError
 log = logging.getLogger("zina.kingdom.web")
 
 STATIC = Path(__file__).resolve().parent / "static"
-FILES = {"app.js": "application/javascript", "village.js": "application/javascript", "app.css": "text/css"}
+FILES = {"app.js": "application/javascript", "village.js": "application/javascript", "army.js": "application/javascript",
+         "app.css": "text/css"}
 IMAGES = frozenset(p.name for p in (STATIC / "img").glob("*.webp")) if (STATIC / "img").is_dir() else frozenset()
 
 # العملية ← (تعدّل؟، الدالة)

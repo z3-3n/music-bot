@@ -65,6 +65,11 @@ class WebCase(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("zina.config.BOT_TOKEN", TOKEN))
         app = aioweb.Application()
         kingdom_web.setup(app)
+
+        async def advance(request):                      # (اختبارات الواجهة) تقديم ساعة السيرفر
+            self.clock.now += float(request.query.get("s", "0"))
+            return aioweb.json_response({"ok": True})
+        app.router.add_post("/test/advance", advance)
         self.server = TestServer(app, host="127.0.0.1")
         self.client = TestClient(self.server)
         await self.client.start_server()
@@ -176,10 +181,11 @@ class FrontendContractTests(unittest.TestCase):
 
     def setUp(self):
         self.js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.army_js = (STATIC / "army.js").read_text(encoding="utf-8")
 
     def test_every_server_reason_has_an_arabic_message(self):
         reasons = set()
-        for name in ("service.py", "names.py", "web.py"):
+        for name in ("service.py", "army.py", "names.py", "web.py"):
             text = (ROOT / "zina" / "kingdom" / name).read_text(encoding="utf-8")
             reasons |= set(re.findall(r'KingdomError\("([a-z_]+)"', text))
             reasons |= set(re.findall(r'NameError_\("([a-z_]+)"', text))
@@ -191,8 +197,10 @@ class FrontendContractTests(unittest.TestCase):
             self.assertRegex(block, rf"\b{reason}:", reason)
 
     def test_every_api_call_in_the_ui_exists_on_the_server(self):
-        used = set(re.findall(r'api\("([a-z_]+)"', self.js))
+        used = set(re.findall(r'api\("([a-z_]+)"', self.js)) | set(re.findall(r'send\("([a-z_]+)"', self.army_js))
         self.assertTrue(used)
+        self.assertLessEqual({"train", "untrain", "speedup_train", "dismiss", "research", "cancel_research",
+                              "speedup_research", "save_preset", "train_preset"}, used)
         self.assertLessEqual(used, set(kingdom_web.ACTIONS))
 
     def test_static_files_listed_and_present(self):
@@ -201,10 +209,13 @@ class FrontendContractTests(unittest.TestCase):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
         self.assertIn('dir="rtl"', html)
         self.assertIn('lang="ar"', html)
+        for name in kingdom_web.FILES:
+            if name.endswith(".js"):
+                self.assertIn(f'src="s/{name}"', html, name)
 
     @unittest.skipUnless(shutil.which("node"), "node غير موجود")
     def test_js_syntax(self):
-        for f in (STATIC / "app.js", STATIC / "village.js", DRIVER):
+        for f in (STATIC / "app.js", STATIC / "village.js", STATIC / "army.js", DRIVER):
             done = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
 
@@ -284,7 +295,8 @@ class UiTapTests(WebCase):
 
     async def drive(self, scenario, user=A):
         env = {**os.environ, "ZK_URL": str(self.server.make_url("/zk/")), "ZK_INIT": init_data(user),
-               "JSDOM_DIR": self.jsdom, "ZK_SCENARIO": scenario}
+               "JSDOM_DIR": self.jsdom, "ZK_SCENARIO": scenario,
+               "ZK_ADVANCE": str(self.server.make_url("/test/advance"))}
         env.pop("ZK_SNAPSHOT", None)
         proc = await asyncio.create_subprocess_exec("node", str(DRIVER), env=env, stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.PIPE)
@@ -358,6 +370,50 @@ class UiTapTests(WebCase):
         self.assertTrue(ui["backToView"])
         cannons = [b for b in (await self.svc.state(A["id"]))["kingdom"]["buildings"] if b["kind"] == "cannon"]
         self.assertEqual(len(cannons), 2)                                # الثالث انرفض بالسيرفر
+
+    async def test_army_train_untrain_dismiss_research_presets_by_tapping(self):
+        """المرحلة 2: تدريب، إلغاء، تسريح، بحث، تشكيلة، تسريع — كله بضغطات فعلية، والنتيجة محفوظة بالسيرفر."""
+        await self.svc.open()
+        res = await self.svc.create(A, {"rid": "ui-create-003", "name": "مملكة الجيش"})
+        kid = res["kingdom"]["id"]
+        await self.svc.store.run("UPDATE zk2_buildings SET level=3 WHERE kingdom=? AND kind='castle'", (kid,))
+        for kind, level, x, y in (("barracks", 2, 2, 2), ("army_camp", 1, 24, 2), ("laboratory", 1, 2, 25)):
+            await self.svc.store.run("DELETE FROM zk2_buildings WHERE kingdom=? AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?",
+                                     (kid, x - 3, x + 4, y - 3, y + 4))
+            await self.svc.store.run(
+                "INSERT INTO zk2_buildings(kingdom, kind, level, x, y, rot, job, job_start, job_end, job_paid, held, "
+                "since) VALUES(?,?,?,?,?,0,'',0,0,'{}',0,0)", (kid, kind, level, x, y))
+        await self.svc.store.run("UPDATE zk2_kingdoms SET elixir=9000, gems=900 WHERE id=?", (kid,))
+        ui = await self.drive("army")
+        self.assertEqual(ui["armyTabs"], ["⚔️ تدريب", "⚗️ المختبر", "📋 التشكيلات"])
+        self.assertIn("0", ui["capText"])
+        self.assertIn("20", ui["capText"])
+        self.assertEqual(ui["cards"], list(C.TROOP_ORDER))
+        self.assertEqual(ui["lockedCards"], [k for k in C.TROOP_ORDER if C.troop_unlock_barracks(k) > 2])
+        self.assertEqual(ui["giantLock"], "🔒 ثكنة مستوى 3")
+        self.assertGreaterEqual(ui["cardArt"], 5)                        # صور الجنود (مو رموز)
+        self.assertEqual(ui["elixirSpent"], C.troop_level("warrior", 1)["train"])
+        self.assertEqual(ui["queueRows"], ["المحارب ×1", "الرامية ×5"])
+        self.assertIn("انلغى", ui["untrainToast"])
+        self.assertIn(str(5 * C.troop_level("archer", 1)["train"]), ui["untrainToast"])
+        self.assertIn("جاهز", ui["readyToast"])
+        self.assertEqual(ui["villageTroops"], 1)                         # الجندي يتمشى بالمعسكر
+        self.assertEqual(ui["armed"], "تأكيد؟")
+        self.assertEqual(ui["labButtons"]["warrior"], "ok")
+        self.assertIn("ثكنة مستوى 3", ui["labButtons"]["giant"])
+        self.assertIn("بدأ تطوير المحارب", ui["researchToast"])
+        self.assertIn("المحارب صار مستوى 2", ui["researchDoneToast"])
+        self.assertEqual(ui["preset"], {"slot": 0, "name": "هجوم سريع", "army": {"warrior": 3}})
+        self.assertIn("3 المحارب", ui["presetToast"])
+        self.assertEqual(ui["trainGems"], C.speedup_gems(3 * C.TROOPS["warrior"]["time"]))
+        self.assertIn("يدرّب: المحارب، الرامية", ui["barracksInfo"])
+        self.assertTrue(any("جاهز" in line for line in ui["log"]))
+        self.assertTrue(any("صار مستوى 2" in line for line in ui["log"]))
+        # السيرفر هو المرجع
+        army = (await self.svc.state(A["id"]))["kingdom"]["army"]
+        self.assertEqual(army["troops"]["warrior"], {"level": 2, "count": 3})
+        self.assertEqual((army["queue"], army["research"]), ([], None))
+        self.assertEqual(army["presets"][0]["army"], {"warrior": 3})
 
 
 if __name__ == "__main__":

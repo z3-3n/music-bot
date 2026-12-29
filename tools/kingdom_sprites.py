@@ -52,7 +52,7 @@ TOLERANCE = 34          # المسافة اللونية عن لون الخلفي
 SHADOW_MIN = {"castle2": 120}
 
 
-def cut(src: Path, shadow_min: int = 200) -> Image.Image:
+def cut(src: Path, shadow_min: int = 200, inner_white: int = 0) -> Image.Image:
     im = Image.open(src).convert("RGBA")
     rgb = np.asarray(im)[:, :, :3].astype(np.int16)
     corners = np.array([rgb[2, 2], rgb[2, -3], rgb[-3, 2], rgb[-3, -3]])
@@ -63,6 +63,13 @@ def cut(src: Path, shadow_min: int = 200) -> Image.Image:
     labels, _ = ndimage.label(near | light)
     edge = set(np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))) - {0}
     background = np.isin(labels, list(edge))
+    if inner_white:                     # (الجنود) فراغات بيضاء محبوسة داخل الرسمة — بين القوس ووتره مثلاً
+        pure = (rgb.min(axis=2) >= 246) & ((rgb.max(axis=2) - rgb.min(axis=2)) <= 8)
+        holes, count = ndimage.label(pure & ~background)
+        if count:
+            sizes = ndimage.sum(np.ones_like(holes), holes, index=np.arange(1, count + 1))
+            big = np.arange(1, count + 1)[sizes >= inner_white]
+            background |= np.isin(holes, big)
     alpha = np.where(background, 0, 255).astype(np.uint8)
     mask = Image.fromarray(alpha).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.8))
     im.putalpha(mask)
@@ -81,7 +88,7 @@ def main(raw_dir: str) -> None:
         if not src.exists():
             print(f"  (ما فيه {src.name} — {name} ينرسم بالكود لين تتولّد صورته)")
             continue
-        im = cut(src, SHADOW_MIN.get(name, 200))
+        im = cut(src, SHADOW_MIN.get(name, 200), 400 if name.startswith("troop_") else 0)
         height = round(im.height * width / im.width)
         im = im.resize((width, height), Image.LANCZOS)
         dst = OUT / f"{name}.webp"
