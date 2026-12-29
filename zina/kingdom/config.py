@@ -15,6 +15,7 @@ RESERVED_NAMES = ("زينا", "زينه", "zeena", "zina", "admin", "ادمن", 
 
 # ─────────── الحماية من الضغط ───────────
 MAX_BODY = 4096
+MAX_BODY_ATTACK = 16384           # طلب الهجوم (ترتيب الإنزال)
 API_PER_MIN_IP = 240
 API_PER_MIN_USER = 150
 API_WRITES_PER_MIN_USER = 60
@@ -78,13 +79,13 @@ BUILDINGS: dict[str, dict] = {
             cost=(0, 1000, 4000, 20000, 80000, 250000, 600000, 1000000),
             time=(0, 60, 900, 3600, 10800, 28800, 57600, 86400),
             castle=(0, 1, 2, 3, 4, 5, 6, 7),
-            hp=_grow(1500, 0.22, 8), storage=CASTLE_STORAGE),
+            hp=_grow(2000, 0.22, 8), storage=CASTLE_STORAGE),
     },
     "builder_hut": {
         "name": "كوخ العامل", "emoji": "🛖", "size": 2, "res": "gems", "cat": "other",
         "desc": "كل كوخ فيه عامل واحد. كل عامل يبني أو يطوّر شي واحد بنفس الوقت.",
         "counts": (MAX_HUTS,) * 8,
-        "levels": _levels(cost=(0,), time=(0,), castle=(1,), hp=(250,)),
+        "levels": _levels(cost=(0,), time=(0,), castle=(1,), hp=(320,)),
     },
     "gold_mine": {
         "name": "منجم الذهب", "emoji": "⛏️", "size": 3, "res": "elixir", "cat": "resources",
@@ -95,7 +96,7 @@ BUILDINGS: dict[str, dict] = {
             cost=(150, 300, 700, 1400, 3000, 7000, 14000, 28000, 56000, 84000),
             time=(10, 60, 240, 600, 1800, 3600, 7200, 14400, 28800, 43200),
             castle=(1, 1, 2, 2, 3, 3, 4, 4, 5, 6),
-            hp=_grow(400, 0.1, 10),
+            hp=_grow(520, 0.1, 10),
             rate=(200, 400, 600, 800, 1000, 1300, 1600, 1900, 2200, 2500),
             capacity=(1000, 2000, 3000, 5000, 10000, 20000, 30000, 50000, 75000, 100000)),
     },
@@ -108,7 +109,7 @@ BUILDINGS: dict[str, dict] = {
             cost=(150, 300, 700, 1400, 3000, 7000, 14000, 28000, 56000, 84000),
             time=(10, 60, 240, 600, 1800, 3600, 7200, 14400, 28800, 43200),
             castle=(1, 1, 2, 2, 3, 3, 4, 4, 5, 6),
-            hp=_grow(400, 0.1, 10),
+            hp=_grow(520, 0.1, 10),
             rate=(200, 400, 600, 800, 1000, 1300, 1600, 1900, 2200, 2500),
             capacity=(1000, 2000, 3000, 5000, 10000, 20000, 30000, 50000, 75000, 100000)),
     },
@@ -121,7 +122,7 @@ BUILDINGS: dict[str, dict] = {
             cost=(300, 750, 1500, 3000, 6000, 12000, 25000, 50000, 100000),
             time=(10, 300, 900, 1800, 3600, 7200, 14400, 28800, 43200),
             castle=(1, 2, 2, 3, 3, 4, 5, 6, 7),
-            hp=_grow(400, 0.14, 9),
+            hp=_grow(520, 0.14, 9),
             storage=(1500, 3000, 6000, 12000, 25000, 50000, 100000, 250000, 450000)),
     },
     "elixir_storage": {
@@ -133,7 +134,7 @@ BUILDINGS: dict[str, dict] = {
             cost=(300, 750, 1500, 3000, 6000, 12000, 25000, 50000, 100000),
             time=(10, 300, 900, 1800, 3600, 7200, 14400, 28800, 43200),
             castle=(1, 2, 2, 3, 3, 4, 5, 6, 7),
-            hp=_grow(400, 0.14, 9),
+            hp=_grow(520, 0.14, 9),
             storage=(1500, 3000, 6000, 12000, 25000, 50000, 100000, 250000, 450000)),
     },
     "barracks": {
@@ -144,7 +145,7 @@ BUILDINGS: dict[str, dict] = {
             cost=(100, 500, 2500, 10000, 30000, 80000, 150000, 300000),
             time=(10, 120, 900, 3600, 10800, 21600, 43200, 86400),
             castle=(1, 2, 3, 4, 5, 6, 7, 8),
-            hp=_grow(250, 0.12, 8),
+            hp=_grow(320, 0.12, 8),
             unlocks=(1, 2, 3, 4, 5, 6, 6, 6)),
     },
     "army_camp": {
@@ -155,7 +156,7 @@ BUILDINGS: dict[str, dict] = {
             cost=(200, 2000, 10000, 50000, 150000, 400000),
             time=(20, 900, 7200, 21600, 43200, 86400),
             castle=(1, 2, 3, 5, 6, 7),
-            hp=_grow(250, 0.1, 6),
+            hp=_grow(320, 0.1, 6),
             housing=(20, 30, 35, 40, 45, 50)),
     },
     "laboratory": {
@@ -166,31 +167,29 @@ BUILDINGS: dict[str, dict] = {
             cost=(25000, 50000, 90000, 270000, 500000),
             time=(1800, 7200, 21600, 43200, 86400),
             castle=(3, 4, 5, 6, 7),
-            hp=_grow(500, 0.1, 5)),
+            hp=_grow(650, 0.1, 5)),
     },
     "cannon": {
         "name": "المدفع", "emoji": "💣", "size": 3, "res": "gold", "cat": "defense",
         "desc": "دفاع أرضي قوي يضرب أقرب مهاجم بقذائف ثقيلة.",
-        "soon": "الدفاع يشتغل مع مرحلة الهجوم والدفاع (المرحلة 3)",
         "counts": (2, 2, 2, 2, 3, 3, 5, 5),
         "levels": _levels(
             cost=(250, 1000, 4000, 16000, 50000, 100000, 200000, 400000),
             time=(10, 900, 2700, 7200, 10800, 21600, 43200, 64800),
             castle=(1, 1, 2, 3, 4, 5, 6, 7),
-            hp=(420, 470, 520, 570, 620, 670, 730, 800),
-            dps=(9, 11, 15, 19, 25, 31, 40, 48), range=(9,) * 8),
+            hp=(550, 610, 680, 740, 810, 870, 950, 1040),
+            dps=(22, 28, 38, 50, 66, 88, 115, 145), range=(9,) * 8, hit=(0.8,) * 8),
     },
     "archer_tower": {
         "name": "برج الرماة", "emoji": "🏹", "size": 3, "res": "gold", "cat": "defense",
         "desc": "رماة فوق البرج يضربون من بعيد — الأرض والجو.",
-        "soon": "الدفاع يشتغل مع مرحلة الهجوم والدفاع (المرحلة 3)",
         "counts": (0, 1, 1, 2, 3, 3, 4, 5),
         "levels": _levels(
             cost=(1000, 2000, 5000, 20000, 70000, 150000, 250000, 500000),
             time=(60, 900, 2700, 7200, 14400, 28800, 43200, 72000),
             castle=(2, 2, 3, 4, 5, 5, 6, 7),
-            hp=(380, 420, 460, 500, 540, 580, 630, 690),
-            dps=(11, 15, 19, 25, 30, 35, 42, 48), range=(10,) * 8),
+            hp=(490, 550, 600, 650, 700, 750, 820, 900),
+            dps=(28, 38, 48, 64, 82, 104, 130, 160), range=(10,) * 8, hit=(0.5,) * 8),
     },
     "wall": {
         "name": "سور", "emoji": "🧱", "size": 1, "res": "gold", "cat": "defense",
@@ -201,6 +200,17 @@ BUILDINGS: dict[str, dict] = {
             time=(0,) * 6,
             castle=(2, 2, 3, 4, 5, 6),
             hp=(300, 500, 700, 900, 1400, 2000)),
+    },
+    "sand_trap": {
+        "name": "فخ الرمال", "emoji": "🌀", "size": 1, "res": "gold", "cat": "defense",
+        "desc": "فخ مخفي عن المهاجم: أول ما يقرب منه جندي ينفجر رمل سحري ويضرب كل اللي حوله — مرة وحدة بكل هجوم.",
+        "counts": (0, 2, 2, 4, 4, 6, 6, 6),
+        "levels": _levels(
+            cost=(400, 1000, 3000, 8000, 20000),
+            time=(0, 600, 1800, 3600, 7200),
+            castle=(2, 3, 4, 5, 6),
+            hp=(1,) * 5,
+            damage=(20, 25, 32, 40, 50), trigger=(1.2,) * 5, splash=(1.6,) * 5),
     },
 }
 
@@ -223,6 +233,7 @@ def _troop_levels(train, hp, dps, research=(), rtime=(), heal=None) -> tuple[dic
 
 TROOPS: dict[str, dict] = {
     "warrior": {
+        "hit": 1.0,
         "name": "المحارب", "emoji": "⚔️", "housing": 1, "time": 20, "speed": 1.6, "range": 0.6, "target": "any",
         "desc": "سريع ورخيص ويهجم على أقرب مبنى. أساس أي جيش.",
         "ability": "هجوم مباشر على أقرب هدف",
@@ -230,6 +241,7 @@ TROOPS: dict[str, dict] = {
                                 research=(5000, 25000, 75000, 200000), rtime=(3600, 14400, 43200, 86400)),
     },
     "archer": {
+        "hit": 1.0,
         "name": "الرامية", "emoji": "🏹", "housing": 1, "time": 25, "speed": 1.8, "range": 3.5, "target": "any",
         "desc": "تضرب من بعيد — تقدر تضرب من ورا الأسوار. صحتها خفيفة.",
         "ability": "ضرب من مسافة (تتجاوز الأسوار بالرمي)",
@@ -237,6 +249,7 @@ TROOPS: dict[str, dict] = {
                                 research=(8000, 30000, 90000, 250000), rtime=(5400, 18000, 50400, 100800)),
     },
     "giant": {
+        "hit": 2.0,
         "name": "العملاق", "emoji": "🗿", "housing": 5, "time": 90, "speed": 1.2, "range": 1.0, "target": "defense",
         "desc": "صحته عالية ويروح للدفاعات أول — يحمي باقي الجيش.",
         "ability": "يستهدف الدفاعات أول",
@@ -245,8 +258,9 @@ TROOPS: dict[str, dict] = {
                                 research=(40000, 100000, 250000, 600000), rtime=(14400, 43200, 86400, 172800)),
     },
     "wizard": {
+        "hit": 1.5,
         "name": "الساحر", "emoji": "🔥", "housing": 4, "time": 120, "speed": 1.6, "range": 3.0, "target": "any",
-        "splash": 1.0,
+        "splash": 1.6,
         "desc": "كرات نار تضرب منطقة كاملة — قوي ضد المباني المتجمعة وضد الجنود.",
         "ability": "ضرر منطقة (كرة نار)",
         "levels": _troop_levels(train=(1500, 2000, 2500, 3000, 3500), hp=(75, 90, 108, 130, 156),
@@ -254,6 +268,7 @@ TROOPS: dict[str, dict] = {
                                 research=(120000, 300000, 600000, 1200000), rtime=(43200, 86400, 172800, 259200)),
     },
     "healer": {
+        "hit": 1.0,
         "name": "المعالجة", "emoji": "💚", "housing": 10, "time": 300, "speed": 1.6, "range": 5.0, "target": "troops",
         "splash": 2.0,
         "desc": "ما تهاجم — تعالج جنودك اللي حولها. تبقى ورا الجيش.",
@@ -263,6 +278,7 @@ TROOPS: dict[str, dict] = {
                                 research=(300000, 600000, 1000000, 1500000), rtime=(86400, 172800, 259200, 345600)),
     },
     "knight": {
+        "hit": 1.2,
         "name": "الفارس", "emoji": "🛡️", "housing": 6, "time": 180, "speed": 1.8, "range": 0.8, "target": "any",
         "armor": 0.2,
         "desc": "درع ثقيل وضربة قوية — ياخذ ضرر أقل من الدفاعات.",
@@ -276,6 +292,27 @@ TROOP_ORDER = tuple(TROOPS)
 MAX_QUEUE_ITEMS = 12               # عناصر مختلفة بطابور التدريب
 MAX_TRAIN_PER_REQUEST = 50
 PRESETS = 3                        # تشكيلات جيش محفوظة
+
+
+# ─────────── الهجوم والدفاع (المرحلة 3) ───────────
+DEFENSES = ("cannon", "archer_tower")
+TRAPS = ("sand_trap",)
+BATTLE_SECONDS = 180               # مدة المعركة
+BATTLE_TICK = 0.1                  # خطوة المحاكاة (ثانية)
+DEPLOY_GAP = 0.2                   # بين نزول كل جندي والثاني (بالترتيب اللي حطه اللاعب)
+DEPLOY_MARGIN = 1                  # ممنوع إنزال الجنود لاصق بالمباني (مربع حول كل مبنى)
+MAX_DEPLOYS = 300
+SCOUT_TTL = 180                    # الخصم محجوز لك 3 دقايق بعد البحث
+SCOUT_COST = (50, 100, 200, 350, 500, 750, 1000, 1500)      # ذهب لكل بحث (حسب قلعتك)
+LOOT_PCT = 0.2                     # من مخازن الخصم
+LOOT_CAP = (2000, 5000, 15000, 40000, 80000, 150000, 250000, 400000)   # أقصى غنيمة من المخازن لكل مورد (حسب قلعة الخصم)
+COLLECTOR_LOOT_PCT = 0.5           # من اللي جمّعته المناجم/الآبار وما انجمع
+NEW_PLAYER_SHIELD = 72 * 3600      # حماية اللاعب الجديد — تنتهي لو هاجم (بعد ما نوضح له)
+DEFENSE_SHIELDS = ((0.8, 16 * 3600), (0.4, 12 * 3600))   # بعد ما ينهجم عليك: ٤٠٪ ← ١٢ ساعة، ٨٠٪ ← ١٦ ساعة
+TROPHY_WIN_BASE, TROPHY_PER_STAR, TROPHY_LOSS = 10, 5, 8
+REPLAYS_KEPT = 30                  # آخر 30 معركة لكل مملكة (إعادة)
+# قرى مهجورة (لما ما فيه خصم لاعب مناسب): الغنيمة من اللعبة نفسها — ما تنقص من أحد، وبدون كؤوس
+PVE_LOOT = (700, 1500, 3000, 6000, 12000, 22000, 35000, 50000)
 
 
 def troop_level(kind: str, level: int) -> dict | None:
@@ -370,6 +407,14 @@ def check_catalog() -> list[str]:
             problems.append(f"{kind}: housing > first camp")
         if troop_unlock_barracks(kind) > len(BUILDINGS["barracks"]["levels"]):
             problems.append(f"{kind}: never unlocked")
+    for kind in DEFENSES:
+        if any(not lv.get("dps") or not lv.get("range") or not lv.get("hit") for lv in BUILDINGS[kind]["levels"]):
+            problems.append(f"{kind}: defense stats")
+    for kind, t in TROOPS.items():
+        if not t.get("hit"):
+            problems.append(f"{kind}: hit")
+    if len(SCOUT_COST) != CASTLE_MAX or len(LOOT_CAP) != CASTLE_MAX or len(PVE_LOOT) != CASTLE_MAX:
+        problems.append("battle tables")
     if len(TROOPS) != max(lv["unlocks"] for lv in BUILDINGS["barracks"]["levels"]):
         problems.append("barracks unlocks != troops")
     return problems
