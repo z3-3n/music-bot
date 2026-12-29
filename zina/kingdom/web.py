@@ -1,7 +1,7 @@
 """واجهة مملكة زينا على سيرفر النفق نفسه (probe.build_app) — مسارات /zk/ بس:
 
   GET  /zk/                 صفحة الـMini App
-  GET  /zk/s/<ملف>           app.js / village.js / app.css (قائمة ثابتة)
+  GET  /zk/s/<ملف>           app.js / village.js / army.js / app.css (قائمة ثابتة)
   GET  /zk/s/img/<صورة>      صور المباني (webp — بس الموجودة بمجلد img وقت التشغيل)
   POST /zk/api/<عملية>       JSON. الهوية من هيدر X-Init-Data (initData تلجرام) — تتحقق بكل طلب (HMAC)
 
@@ -20,7 +20,8 @@ from zina.kingdom.service import KINGDOM, KingdomError
 log = logging.getLogger("zina.kingdom.web")
 
 STATIC = Path(__file__).resolve().parent / "static"
-FILES = {"app.js": "application/javascript", "village.js": "application/javascript", "app.css": "text/css"}
+FILES = {"app.js": "application/javascript", "village.js": "application/javascript", "army.js": "application/javascript",
+         "app.css": "text/css"}
 IMAGES = frozenset(p.name for p in (STATIC / "img").glob("*.webp")) if (STATIC / "img").is_dir() else frozenset()
 
 # العملية ← (تعدّل؟، الدالة)
@@ -37,6 +38,16 @@ ACTIONS = {
     "speedup": (True, lambda user, body: KINGDOM.speedup(user, body)),
     "collect": (True, lambda user, body: KINGDOM.collect(user, body)),
     "clear": (True, lambda user, body: KINGDOM.clear(user, body)),
+    # المرحلة 2: الجيش
+    "train": (True, lambda user, body: KINGDOM.train(user, body)),
+    "untrain": (True, lambda user, body: KINGDOM.untrain(user, body)),
+    "speedup_train": (True, lambda user, body: KINGDOM.speedup_train(user, body)),
+    "dismiss": (True, lambda user, body: KINGDOM.dismiss(user, body)),
+    "research": (True, lambda user, body: KINGDOM.research(user, body)),
+    "cancel_research": (True, lambda user, body: KINGDOM.cancel_research(user, body)),
+    "speedup_research": (True, lambda user, body: KINGDOM.speedup_research(user, body)),
+    "save_preset": (True, lambda user, body: KINGDOM.save_preset(user, body)),
+    "train_preset": (True, lambda user, body: KINGDOM.train_preset(user, body)),
 }
 
 

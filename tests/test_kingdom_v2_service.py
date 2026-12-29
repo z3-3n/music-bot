@@ -96,11 +96,13 @@ class CatalogTests(unittest.TestCase):
         prices = [C.speedup_gems(s) for s in range(1, 700000, 997)]
         self.assertEqual(prices, sorted(prices))
 
-    def test_phase1_has_no_half_done_combat_or_shop(self):
-        """الشرط 6: مباني الجيش/الدفاع تنبني بس بدون وظيفة، ومكتوب متى تشتغل — وما فيه عمليات متجر/VIP/هجوم."""
-        for kind in ("barracks", "army_camp", "laboratory", "cannon", "archer_tower"):
-            self.assertIn("المرحلة", C.BUILDINGS[kind]["soon"], kind)
-        for action in ("buy", "shop", "vip", "attack", "train", "pay", "trade"):
+    def test_no_half_done_combat_or_shop(self):
+        """الشرط 6: الجيش شغال (المرحلة 2)، والدفاعات مكتوب متى تشتغل — وما فيه عمليات متجر/VIP/هجوم/دفع."""
+        for kind in ("barracks", "army_camp", "laboratory"):
+            self.assertNotIn("soon", C.BUILDINGS[kind], kind)
+        for kind in ("cannon", "archer_tower"):
+            self.assertIn("المرحلة 3", C.BUILDINGS[kind]["soon"], kind)
+        for action in ("buy", "shop", "vip", "attack", "pay", "trade", "battle", "matchmake"):
             self.assertFalse(hasattr(Service, action), action)
 
 

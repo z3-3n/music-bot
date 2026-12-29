@@ -44,6 +44,14 @@
       img.src = base + name + ".webp";
     }
     const ready = (name) => { const im = images[name]; return im && im.complete && im.naturalWidth > 0 ? im : null; };
+    const troopImages = {};
+    for (const kind of opts.troopSprites || []) {         // صور الجنود (الناقص ينرسم برمزه)
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => { troopImages[kind] = img; };
+      img.src = base + "troop_" + kind + ".webp";
+    }
+    let troops = [], armyState = null;                     // الجنود الجاهزين (يتمشون بالمعسكر) + حالة الطابور/البحث
 
     // ─────────── الإحداثيات ───────────
     const tileToWorld = (tx, ty) => ({ x: (tx - ty) * TW / 2, y: (tx + ty) * TH / 2 });
@@ -320,6 +328,46 @@
       ctx.restore();
       if (b.job) drawScaffold(b);
     }
+    // ─────────── الجنود بالمعسكر ───────────
+    const TROOP_H = { giant: 1.4, knight: 1.15, healer: 1.2, wizard: 1.05 };
+    function drawTroops(camp, list) {
+      if (!list.length || camp.id === hidden || camp.level < 1) return;
+      const s = sizeOf(camp.kind), t = performance.now() / 1000;
+      const spots = list.map((kind, i) => {
+        const seed = (camp.id * 31 + i * 17) % 97;
+        const ring = 0.85 + (i % 3) * 0.38;                     // ثلاث حلقات حول النار
+        const speed = (0.05 + (seed % 7) * 0.012) * (i % 2 ? 1 : -1);
+        const a = seed + t * speed;
+        const tx = camp.x + s / 2 + Math.cos(a) * ring, ty = camp.y + s / 2 + Math.sin(a) * ring;
+        const w = tileToWorld(tx, ty), p = toScreen(w.x, w.y);
+        const dir = -Math.sin(a) * speed + Math.cos(a) * speed;      // اتجاه المشي على الشاشة (يمين/يسار)
+        return { kind, p, flip: dir < 0, bob: Math.abs(Math.sin(t * 6 + seed)) * 2.2 };
+      }).sort((a, b) => a.p.y - b.p.y);
+      for (const q of spots) {
+        const h = TH * 1.9 * cam.z * (TROOP_H[q.kind] || 1), img = troopImages[q.kind];
+        ctx.fillStyle = "rgba(0,0,0,0.25)"; ctx.beginPath(); ctx.ellipse(q.p.x, q.p.y, h * 0.24, h * 0.09, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.save(); ctx.translate(q.p.x, q.p.y - q.bob * cam.z);
+        if (q.flip) ctx.scale(-1, 1);
+        if (img && img.complete && img.naturalWidth) {
+          const w = img.naturalWidth * h / img.naturalHeight;
+          ctx.drawImage(img, -w / 2, -h, w, h);
+        } else {
+          ctx.fillStyle = "#2bb3a3"; ctx.strokeStyle = "#f2c14e"; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(0, -h * 0.4, h * 0.3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.font = `${Math.round(h * 0.34)}px system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillStyle = "#fff"; ctx.fillText(opts.troopEmoji ? opts.troopEmoji(q.kind) : "⚔️", 0, -h * 0.4);
+        }
+        ctx.restore();
+      }
+    }
+    function campTroops() {                                  // نوزّع الجنود على المعسكرات (١٢ بالكثير بكل معسكر — للشكل بس)
+      const camps = items.filter((b) => b.kind === "army_camp" && b.level >= 1).sort((a, b) => a.id - b.id);
+      const out = new Map(camps.map((c) => [c.id, []]));
+      if (!camps.length) return out;
+      troops.slice(0, camps.length * 12).forEach((kind, i) => out.get(camps[i % camps.length].id).push(kind));
+      return out;
+    }
+
     function footprintScreen(x, y, s) {
       return [tileToWorld(x, y), tileToWorld(x + s, y), tileToWorld(x + s, y + s), tileToWorld(x, y + s)].map((q) => toScreen(q.x, q.y));
     }
@@ -398,19 +446,21 @@
       return `${s}ث`;
     }
     function drawProgress(b) {
+      drawBar(b, b.start, b.end, (b.job === "clear" ? "🧹 " : "🔨 ") + fmtLeft(b.end - serverNow()));
+    }
+    function drawBar(b, start, end, label, c0, c1) {
       const top = spriteTop(b);
       const y = top.y - 8, x = top.x;
-      const total = Math.max(1, b.end - b.start), left = b.end - serverNow();
+      const total = Math.max(1, end - start), left = end - serverNow();
       const pct = clamp(1 - left / total, 0, 1);
       const bw = 74, bh = 10;
       ctx.save();
       ctx.fillStyle = "rgba(20,14,8,0.75)"; roundRect(x - bw / 2 - 2, y - 2, bw + 4, bh + 4, 6); ctx.fill();
       const grad = ctx.createLinearGradient(x - bw / 2, y, x + bw / 2, y);
-      if (grad) { grad.addColorStop(0, "#5fd35f"); grad.addColorStop(1, "#b8f05a"); ctx.fillStyle = grad; } else ctx.fillStyle = "#5fd35f";
+      if (grad) { grad.addColorStop(0, c0 || "#5fd35f"); grad.addColorStop(1, c1 || "#b8f05a"); ctx.fillStyle = grad; } else ctx.fillStyle = c0 || "#5fd35f";
       roundRect(x + bw / 2 - bw * pct, y, bw * pct, bh, 5); ctx.fill();          // يتعبى من اليمين (عربي)
       ctx.font = "bold 12px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
       ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,0.75)"; ctx.fillStyle = "#fff";
-      const label = (b.job === "clear" ? "🧹 " : "🔨 ") + fmtLeft(left);
       ctx.strokeText(label, x, y - 3); ctx.fillText(label, x, y - 3);
       ctx.restore();
     }
@@ -486,6 +536,9 @@
     function ambient(b) {               // حركة دائمة خفيفة: دخان المختبر، نار المعسكر، توهج الإكسير، لمعة الذهب
       if (b.level < 1 || b.id === hidden) return;
       const g = geom(b), c = toScreen(g.center.x, g.center.y), w = g.w * cam.z, t = performance.now() / 1000;
+      if (b.kind === "barracks" && armyState && armyState.queue && armyState.queue.length && frame % 9 === 0) {
+        spawn("spark", c.x + (Math.random() - 0.5) * w * 0.3, c.y - w * 0.35, 2, "#ffcf6b");     // سندان الثكنة يشتغل
+      }
       if (b.kind === "laboratory" && frame % 14 === 0) spawn("smoke", c.x + w * 0.18 * (b.rot ? -1 : 1), c.y - w * 0.72, 1, "rgba(190,120,255,0.35)");
       if (b.kind === "army_camp") {
         const fl = 0.55 + 0.25 * Math.sin(t * 13) + 0.15 * Math.sin(t * 7);
@@ -528,6 +581,7 @@
         }
       }
       const list = items.filter((b) => b.id !== hidden);
+      let inCamp = null;
       if (ghost) list.push(Object.assign({ ghost: true }, ghost));
       list.sort((a, b) => (a.x + a.y + 2 * sizeOf(a.kind)) - (b.x + b.y + 2 * sizeOf(b.kind)) || a.x - b.x);
       if (selected != null && byId.has(selected) && selected !== hidden) {
@@ -545,9 +599,23 @@
         } else {
           drawItem(b, { links: b.kind === "wall" ? wallLinks(b) : null });
           ambient(b);
+          if (b.kind === "army_camp" && !b.job) drawTroops(b, (inCamp || (inCamp = campTroops())).get(b.id) || []);
         }
       }
       for (const b of list) if (!b.ghost && b.job) drawProgress(b);
+      if (armyState) {                                       // الثكنة تدرّب / المختبر يبحث ← شريط ووقت فوقها
+        for (const b of list) {
+          if (b.ghost || b.job || b.level < 1) continue;
+          if (b.kind === "barracks" && armyState.queue && armyState.queue.length) {
+            const head = armyState.queue[0];
+            const end = armyState.queue.reduce((t, q) => t + q.count * q.each, armyState.since);
+            drawBar(b, armyState.since, armyState.since + head.each, "⚔️ " + fmtLeft(end - serverNow()), "#ffb347", "#ffe066");
+          } else if (b.kind === "laboratory" && armyState.research) {
+            const r = armyState.research;
+            drawBar(b, r.start, r.end, "⚗️ " + fmtLeft(r.end - serverNow()), "#b45ff0", "#e7b9ff");
+          }
+        }
+      }
       for (const b of list) { const bb = !b.ghost && !b.job && bubbleOf(b); if (bb) drawBubble(bb); }
       drawParticles();
       if (selected != null && byId.has(selected) && selected !== hidden && !ghost) drawLabel(byId.get(selected));
@@ -687,6 +755,8 @@
         wallAt = new Map(items.filter((b) => b.kind === "wall").map((b) => [b.x + "," + b.y, b.id]));
       },
       setClock(fn) { serverNow = fn; },
+      setArmy(list, state) { troops = list || []; armyState = state || null; },
+      get troopCount() { return troops.length; },
       setHelpers(h) { if (h.sizeOf) sizeOf = h.sizeOf; if (h.nameOf) nameOf = h.nameOf; Object.assign(opts, h); },
       select(id) { selected = id; selectT = performance.now(); },
       get selected() { return selected; },
