@@ -138,8 +138,7 @@ BUILDINGS: dict[str, dict] = {
     },
     "barracks": {
         "name": "الثكنة", "emoji": "⚔️", "size": 3, "res": "elixir", "cat": "army",
-        "desc": "هنا تتدرب جنودك. كل مستوى يفتح نوع جندي جديد.",
-        "soon": "تدريب الجنود يفتح مع مرحلة الجيش (المرحلة 2)",
+        "desc": "هنا تتدرب جنودك واحد ورا الثاني. كل مستوى يفتح نوع جندي جديد.",
         "counts": (1,) * 8,
         "levels": _levels(
             cost=(100, 500, 2500, 10000, 30000, 80000, 150000, 300000),
@@ -150,8 +149,7 @@ BUILDINGS: dict[str, dict] = {
     },
     "army_camp": {
         "name": "معسكر الجيش", "emoji": "⛺", "size": 4, "res": "elixir", "cat": "army",
-        "desc": "يسكن فيه جيشك الجاهز للهجوم. كل مستوى يزيد عدد الجنود اللي يسعهم.",
-        "soon": "سكن الجنود يشتغل مع مرحلة الجيش (المرحلة 2)",
+        "desc": "يسكن فيه جيشك الجاهز. مجموع سعة المعسكرات = أكبر جيش تقدر تدربه.",
         "counts": (1, 1, 2, 2, 3, 3, 4, 4),
         "levels": _levels(
             cost=(200, 2000, 10000, 50000, 150000, 400000),
@@ -162,8 +160,7 @@ BUILDINGS: dict[str, dict] = {
     },
     "laboratory": {
         "name": "المختبر", "emoji": "⚗️", "size": 3, "res": "elixir", "cat": "army",
-        "desc": "يطوّر قوة جنودك ومهاراتهم.",
-        "soon": "تطوير الجنود يشتغل مع مرحلة الجيش (المرحلة 2)",
+        "desc": "يطوّر جنودك: كل مستوى بحث يزيد قوة الجندي وصحته. مستوى المختبر يحدد لأي مستوى توصل.",
         "counts": (0, 0, 1, 1, 1, 1, 1, 1),
         "levels": _levels(
             cost=(25000, 50000, 90000, 270000, 500000),
@@ -206,6 +203,94 @@ BUILDINGS: dict[str, dict] = {
             hp=(300, 500, 700, 900, 1400, 2000)),
     },
 }
+
+# ─────────── الجيش (المرحلة 2) ───────────
+# كل جندي: السكن (كم ياخذ من سعة المعسكر)، وقت التدريب، والسرعة/المدى/الهدف/القدرة (للمحاكاة بالمرحلة 3)،
+# ولكل مستوى: تكلفة التدريب (إكسير) والصحة والضرر بالثانية، وتكلفة/وقت بحث المستوى بالمختبر ومستوى المختبر المطلوب.
+# الترتيب = ترتيب الفتح بالثكنة (مستوى الثكنة N يفتح أول N جنود — barracks.unlocks).
+def _troop_levels(train, hp, dps, research=(), rtime=(), heal=None) -> tuple[dict, ...]:
+    n = len(train)
+    assert len(hp) == n and len(dps) == n and len(research) == n - 1 and len(rtime) == n - 1
+    out = []
+    for i in range(n):
+        lv = {"train": train[i], "hp": hp[i], "dps": dps[i],
+              "research": research[i - 1] if i else 0, "rtime": rtime[i - 1] if i else 0, "lab": i}
+        if heal:
+            lv["heal"] = heal[i]
+        out.append(lv)
+    return tuple(out)
+
+
+TROOPS: dict[str, dict] = {
+    "warrior": {
+        "name": "المحارب", "emoji": "⚔️", "housing": 1, "time": 20, "speed": 1.6, "range": 0.6, "target": "any",
+        "desc": "سريع ورخيص ويهجم على أقرب مبنى. أساس أي جيش.",
+        "ability": "هجوم مباشر على أقرب هدف",
+        "levels": _troop_levels(train=(25, 40, 60, 100, 150), hp=(45, 54, 65, 78, 95), dps=(8, 11, 14, 18, 23),
+                                research=(5000, 25000, 75000, 200000), rtime=(3600, 14400, 43200, 86400)),
+    },
+    "archer": {
+        "name": "الرامية", "emoji": "🏹", "housing": 1, "time": 25, "speed": 1.8, "range": 3.5, "target": "any",
+        "desc": "تضرب من بعيد — تقدر تضرب من ورا الأسوار. صحتها خفيفة.",
+        "ability": "ضرب من مسافة (تتجاوز الأسوار بالرمي)",
+        "levels": _troop_levels(train=(50, 80, 120, 200, 300), hp=(20, 23, 28, 33, 40), dps=(7, 9, 12, 16, 20),
+                                research=(8000, 30000, 90000, 250000), rtime=(5400, 18000, 50400, 100800)),
+    },
+    "giant": {
+        "name": "العملاق", "emoji": "🗿", "housing": 5, "time": 90, "speed": 1.2, "range": 1.0, "target": "defense",
+        "desc": "صحته عالية ويروح للدفاعات أول — يحمي باقي الجيش.",
+        "ability": "يستهدف الدفاعات أول",
+        "levels": _troop_levels(train=(250, 750, 1250, 1750, 2250), hp=(300, 360, 430, 520, 670),
+                                dps=(11, 14, 19, 24, 31),
+                                research=(40000, 100000, 250000, 600000), rtime=(14400, 43200, 86400, 172800)),
+    },
+    "wizard": {
+        "name": "الساحر", "emoji": "🔥", "housing": 4, "time": 120, "speed": 1.6, "range": 3.0, "target": "any",
+        "splash": 1.0,
+        "desc": "كرات نار تضرب منطقة كاملة — قوي ضد المباني المتجمعة وضد الجنود.",
+        "ability": "ضرر منطقة (كرة نار)",
+        "levels": _troop_levels(train=(1500, 2000, 2500, 3000, 3500), hp=(75, 90, 108, 130, 156),
+                                dps=(50, 70, 90, 125, 170),
+                                research=(120000, 300000, 600000, 1200000), rtime=(43200, 86400, 172800, 259200)),
+    },
+    "healer": {
+        "name": "المعالجة", "emoji": "💚", "housing": 10, "time": 300, "speed": 1.6, "range": 5.0, "target": "troops",
+        "splash": 2.0,
+        "desc": "ما تهاجم — تعالج جنودك اللي حولها. تبقى ورا الجيش.",
+        "ability": "علاج منطقة للجنود (ما تضرب)",
+        "levels": _troop_levels(train=(5000, 6000, 8000, 10000, 14000), hp=(500, 600, 700, 800, 950),
+                                dps=(0, 0, 0, 0, 0), heal=(35, 42, 55, 71, 90),
+                                research=(300000, 600000, 1000000, 1500000), rtime=(86400, 172800, 259200, 345600)),
+    },
+    "knight": {
+        "name": "الفارس", "emoji": "🛡️", "housing": 6, "time": 180, "speed": 1.8, "range": 0.8, "target": "any",
+        "armor": 0.2,
+        "desc": "درع ثقيل وضربة قوية — ياخذ ضرر أقل من الدفاعات.",
+        "ability": "درع: ضرر الدفاعات عليه أقل 20%",
+        "levels": _troop_levels(train=(3000, 3500, 4000, 4500, 5000), hp=(650, 780, 940, 1120, 1350),
+                                dps=(60, 72, 86, 103, 124),
+                                research=(200000, 450000, 800000, 1400000), rtime=(64800, 129600, 216000, 302400)),
+    },
+}
+TROOP_ORDER = tuple(TROOPS)
+MAX_QUEUE_ITEMS = 12               # عناصر مختلفة بطابور التدريب
+MAX_TRAIN_PER_REQUEST = 50
+PRESETS = 3                        # تشكيلات جيش محفوظة
+
+
+def troop_level(kind: str, level: int) -> dict | None:
+    levels = TROOPS[kind]["levels"]
+    return levels[level - 1] if 1 <= level <= len(levels) else None
+
+
+def troop_unlock_barracks(kind: str) -> int:
+    """أقل مستوى ثكنة يفتح الجندي."""
+    index = TROOP_ORDER.index(kind) + 1
+    for i, lv in enumerate(BUILDINGS["barracks"]["levels"]):
+        if lv["unlocks"] >= index:
+            return i + 1
+    return len(BUILDINGS["barracks"]["levels"]) + 1
+
 
 CATEGORIES = (("resources", "الموارد"), ("army", "الجيش"), ("defense", "الدفاع"), ("other", "أخرى"))
 
@@ -271,4 +356,20 @@ def check_catalog() -> list[str]:
             problems.append(f"{kind}: castle gate")
         if b["res"] not in RESOURCE_KEYS:
             problems.append(f"{kind}: res")
+    lab_max = len(BUILDINGS["laboratory"]["levels"])
+    camp_min = BUILDINGS["army_camp"]["levels"][0]["housing"]
+    for kind, t in TROOPS.items():
+        levels = t["levels"]
+        for prev, cur in zip(levels, levels[1:]):
+            for key in ("train", "hp", "dps", "research", "rtime"):
+                if cur[key] < prev[key]:
+                    problems.append(f"{kind}: {key} not rising")
+        if levels[-1]["lab"] > lab_max:
+            problems.append(f"{kind}: lab gate")
+        if t["housing"] > camp_min:
+            problems.append(f"{kind}: housing > first camp")
+        if troop_unlock_barracks(kind) > len(BUILDINGS["barracks"]["levels"]):
+            problems.append(f"{kind}: never unlocked")
+    if len(TROOPS) != max(lv["unlocks"] for lv in BUILDINGS["barracks"]["levels"]):
+        problems.append("barracks unlocks != troops")
     return problems

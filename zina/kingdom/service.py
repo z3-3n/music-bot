@@ -1,4 +1,5 @@
-"""منطق مملكة زينا — السيرفر هو الحكم بكل شي (المرحلة 1: القرية، الموارد، البناء والتطوير، المؤقتات).
+"""منطق مملكة زينا — السيرفر هو الحكم بكل شي (المرحلة 1: القرية، الموارد، البناء والتطوير، المؤقتات؛
+المرحلة 2: الجيش — army.py).
 
 • قفل واحد + معاملة BEGIN IMMEDIATE لكل تعديل ← يا ينكتب كامل يا ولا شي (اتصال SQLite واحد مشترك).
 • كل عملية تعدّل لازم معها rid: نفس الطلب مرتين = نفس النتيجة بدون تنفيذ ثاني (zk2_requests).
@@ -20,21 +21,16 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from zina.kingdom import config as C
+from zina.kingdom import army as A
 from zina.kingdom import legacy_backup, names
+from zina.kingdom.errors import KingdomError
 from zina.kingdom.store import Store
 
 log = logging.getLogger("zina.kingdom")
 
 RID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
-K_COLS = ("id", "owner", "name", "name_key", "created", "tick", "gold", "elixir", "gems")
+K_COLS = ("id", "owner", "name", "name_key", "created", "tick", "gold", "elixir", "gems", "train_since")
 B_COLS = ("id", "kind", "level", "x", "y", "rot", "job", "job_start", "job_end", "job_paid", "held", "since")
-
-
-class KingdomError(Exception):
-    def __init__(self, reason: str, **extra):
-        super().__init__(reason)
-        self.reason = reason
-        self.extra = extra
 
 
 def player_name(user: dict) -> str:
@@ -105,11 +101,19 @@ def sprite_names() -> list[str]:
     return sorted(p.stem for p in folder.glob("*.webp") if p.stem != "hero" and not p.stem.startswith("troop_"))
 
 
+def troop_sprites() -> list[str]:
+    """صور الجنود الموجودة (troop_<نوع>.webp) — الناقص يطلع برمزه بالواجهة."""
+    folder = Path(__file__).resolve().parent / "static" / "img"
+    if not folder.is_dir():
+        return []
+    return sorted(p.stem[len("troop_"):] for p in folder.glob("troop_*.webp"))
+
+
 def refund(paid: dict) -> dict[str, int]:
     return {res: int(amount * C.CANCEL_REFUND) for res, amount in paid.items() if int(amount * C.CANCEL_REFUND) > 0}
 
 
-class Service:
+class Service(A.ArmyMixin):
     def __init__(self, store: Store | None = None, legacy_dir: Path | None = None):
         self.store = store or Store()
         self.legacy_dir = legacy_dir if legacy_dir is not None else (
@@ -250,12 +254,18 @@ class Service:
             await self._event(k["id"], "built" if job == "build" else "upgraded",
                               {"kind": b["kind"], "level": b["level"]}, end)
             done.append({"id": b["id"], "kind": b["kind"], "job": job, "level": b["level"]})
+        done += await self._settle_army(k, buildings, now)
         if now > k["tick"]:
             k["tick"] = now
             await self.store.run("UPDATE zk2_kingdoms SET tick=? WHERE id=?", (now, k["id"]))
         return done
 
     # ─────────── العرض ───────────
+    async def _full_view(self, k: dict, buildings: list[dict], now: float) -> dict:
+        view = self._view(k, buildings, now)
+        view["army"] = self._army_view(k, buildings, await self._army(k["id"]), now)
+        return view
+
     @staticmethod
     def _view(k: dict, buildings: list[dict], now: float) -> dict:
         items = []
@@ -300,7 +310,7 @@ class Service:
             now = max(self.clock(), k["tick"])
             buildings = await self._buildings(k["id"])
             done = await self._settle(k, buildings, now)
-            return {"kingdom": self._view(k, buildings, now), "done": done, "now": now}
+            return {"kingdom": await self._full_view(k, buildings, now), "done": done, "now": now}
 
     async def events(self, uid: int) -> dict:
         async with self.lock:
@@ -336,6 +346,13 @@ class Service:
             "speedup": [list(p) for p in C.SPEEDUP_POINTS], "refund": C.CANCEL_REFUND,
             "name": {"min": C.NAME_MIN, "max": C.NAME_MAX},
             "images": sprite_names(),
+            "troops": [{"key": key, **{f: t[f] for f in ("name", "emoji", "housing", "time", "speed", "range", "target",
+                                                         "desc", "ability")},
+                        "splash": t.get("splash", 0), "armor": t.get("armor", 0),
+                        "levels": [dict(lv) for lv in t["levels"]], "unlock": C.troop_unlock_barracks(key)}
+                       for key, t in C.TROOPS.items()],
+            "troop_images": troop_sprites(),
+            "army": {"queue_items": C.MAX_QUEUE_ITEMS, "per_request": C.MAX_TRAIN_PER_REQUEST, "presets": C.PRESETS},
         }
 
     # ─────────── الاسم والإنشاء ───────────
@@ -402,7 +419,7 @@ class Service:
                     return {**extra, "kingdom": None, "replay": True, "now": now}
                 buildings = await self._buildings(k["id"])
                 await self._settle(k, buildings, now)
-                return {**extra, "kingdom": self._view(k, buildings, now), "replay": True, "now": now}
+                return {**extra, "kingdom": await self._full_view(k, buildings, now), "replay": True, "now": now}
             if action == "create":
                 if k is not None:
                     raise KingdomError("has_kingdom")
@@ -419,10 +436,10 @@ class Service:
             await db.run("INSERT INTO zk2_requests(uid, rid, at, result) VALUES(?,?,?,?)",
                          (uid, rid, now, db.dumps(extra)))
             await db.run("INSERT INTO zk2_ops(at, uid, action, data) VALUES(?,?,?,?)",
-                         (now, uid, action, db.dumps({key: body[key] for key in ("kind", "id", "x", "y", "rot", "name")
+                         (now, uid, action, db.dumps({key: body[key] for key in ("kind", "id", "x", "y", "rot", "name", "count", "slot")
                                                      if key in body and isinstance(body[key], (int, str))})))
             buildings = await self._buildings(k["id"])
-            return {**extra, "done": done + extra_done, "kingdom": self._view(k, buildings, now), "now": now}
+            return {**extra, "done": done + extra_done, "kingdom": await self._full_view(k, buildings, now), "now": now}
 
     @staticmethod
     def _find(buildings: list[dict], body: dict) -> dict:
@@ -506,6 +523,9 @@ class Service:
                 raise KingdomError("castle_required", castle=nxt["castle"])
             if builders(buildings)["free"] < 1:
                 raise KingdomError("no_builder")
+            if b["kind"] == "laboratory" and await self.store.one("SELECT 1 FROM zk2_research WHERE kingdom=?",
+                                                                  (k["id"],)):
+                raise KingdomError("lab_researching")
             cost = {C.BUILDINGS[b["kind"]]["res"]: nxt["cost"]}
             await self._pay(k, cost, "upgrade", f"b{b['id']}>{b['level'] + 1}", now)
             if nxt["time"] <= 0:

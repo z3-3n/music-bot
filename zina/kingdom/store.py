@@ -9,6 +9,9 @@
 • zk2_inventory: المقتنيات (سكنات/إطارات/أعلام…) — source+ref فريدة ← نفس المكافأة/الشراء ما ينضاف مرتين؛
   bound=1 (المشترى بالنجوم يبقى لصاحبه) و tradable=0 افتراضياً.
 • zk2_payments: مدفوعات نجوم تلجرام — charge_id فريد ← نفس الدفعة ما تنحسب مرتين.
+
+المرحلة 2 (الجيش): zk2_troops (مستوى البحث + العدد الجاهز لكل جندي)، zk2_queue (طابور الثكنة؛ وقت وتكلفة
+كل وحدة محفوظة وقت الطلب)، zk2_research (بحث المختبر الشغال — واحد بالكثير)، zk2_presets (تشكيلات محفوظة).
 """
 from __future__ import annotations
 
@@ -113,6 +116,41 @@ CREATE TABLE IF NOT EXISTS zk2_payments (
     at        REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS zk2_payments_uid ON zk2_payments(uid, at);
+"""),
+    # المرحلة 2 (الجيش) — إضافات بس
+    (2, """
+ALTER TABLE zk2_kingdoms ADD COLUMN train_since REAL NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS zk2_troops (
+    kingdom INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    level   INTEGER NOT NULL DEFAULT 1,
+    count   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (kingdom, kind)
+);
+CREATE TABLE IF NOT EXISTS zk2_queue (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    kingdom INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    count   INTEGER NOT NULL,
+    each    REAL NOT NULL,
+    cost    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS zk2_queue_kingdom ON zk2_queue(kingdom, id);
+CREATE TABLE IF NOT EXISTS zk2_research (
+    kingdom INTEGER PRIMARY KEY,
+    kind    TEXT NOT NULL,
+    level   INTEGER NOT NULL,
+    start   REAL NOT NULL,
+    end     REAL NOT NULL,
+    paid    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS zk2_presets (
+    kingdom INTEGER NOT NULL,
+    slot    INTEGER NOT NULL,
+    name    TEXT NOT NULL,
+    army    TEXT NOT NULL,
+    PRIMARY KEY (kingdom, slot)
+);
 """),
 ]
 
