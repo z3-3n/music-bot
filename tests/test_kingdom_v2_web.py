@@ -448,7 +448,6 @@ class UiTapTests(WebCase):
         self.assertIn("7", ui["goText"])
         self.assertTrue(ui["playing"])
         self.assertEqual(ui["speed"], "×2")
-        self.assertIn(ui["result"], ("🏆 انتصار", "💔 خسارة"))
         self.assertEqual(ui["replayResult"], ui["result"])               # الإعادة نفس النتيجة بالضبط
         self.assertEqual(ui["replayPct"], ui["finalPct"])
         self.assertEqual(ui["armyAfter"]["warrior"], 9)
@@ -462,7 +461,10 @@ class UiTapTests(WebCase):
         self.assertEqual(st["pvp"]["shield_kind"], "new")
         rows = await self.svc.store.all("SELECT attacker, result FROM zk2_battles")
         self.assertEqual(len(rows), 1)
-        self.assertEqual(json.loads(rows[0][1])["pct"], int(ui["finalPct"].rstrip("%")))
+        stored = json.loads(rows[0][1])
+        self.assertEqual(stored["pct"], int(ui["finalPct"].rstrip("%")))            # العرض = نتيجة السيرفر
+        self.assertEqual(ui["starsOn"], stored["stars"])
+        self.assertEqual(ui["result"], "🏆 انتصار!" if stored["stars"] else "💔 خسارة")
 
     async def test_defender_sees_alert_reports_and_replay(self):
         """المدافع: تنبيه + شارة لما يفتح، تقرير الدفاع، وإعادة الهجوم عليه بنفس النتيجة اللي بالسيرفر."""
