@@ -100,7 +100,9 @@ def fits(buildings: list[dict], kind: str, x: int, y: int, skip: int | None = No
 def sprite_names() -> list[str]:
     """صور المباني الموجودة فعلاً (الناقصة تنرسم بالكود بالواجهة — بدون طلبات 404)."""
     folder = Path(__file__).resolve().parent / "static" / "img"
-    return sorted(p.stem for p in folder.glob("*.webp") if p.stem != "hero") if folder.is_dir() else []
+    if not folder.is_dir():
+        return []
+    return sorted(p.stem for p in folder.glob("*.webp") if p.stem != "hero" and not p.stem.startswith("troop_"))
 
 
 def refund(paid: dict) -> dict[str, int]:

@@ -37,6 +37,13 @@ SPRITES = {
     "palms": ("palms.png", 220),
     "rock": ("rock.png", 220),
     "bush": ("bush.png", 160),
+    # الجنود (المرحلة 2) — صور كاملة للبطاقات والمعسكر
+    "troop_warrior": ("troop_warrior.png", 240),
+    "troop_archer": ("troop_archer.png", 240),
+    "troop_giant": ("troop_giant.png", 240),
+    "troop_wizard": ("troop_wizard.png", 240),
+    "troop_knight": ("troop_knight.png", 240),
+    "troop_healer": ("troop_healer.png", 240),
 }
 TOLERANCE = 34          # المسافة اللونية عن لون الخلفية
 
@@ -66,7 +73,10 @@ def cut(src: Path, shadow_min: int = 200) -> Image.Image:
 def main(raw_dir: str) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     total = 0
+    only = set(sys.argv[2:])                     # (اختياري) أسماء معيّنة بس
     for name, (file, width) in SPRITES.items():
+        if only and name not in only:
+            continue
         src = Path(file) if Path(file).is_absolute() else Path(raw_dir) / file
         if not src.exists():
             print(f"  (ما فيه {src.name} — {name} ينرسم بالكود لين تتولّد صورته)")
