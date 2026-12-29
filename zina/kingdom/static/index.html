@@ -46,6 +46,7 @@
         <div class="k-txt">
           <b id="k-name">—</b>
           <small id="k-builders" class="builders">👷 0/0</small>
+          <small id="k-pvp" class="pvp"></small>
         </div>
       </div>
       <div class="res-col">
@@ -79,10 +80,37 @@
 
     <nav id="dock">
       <button id="btn-log" class="dock-btn"><i>📜</i><span>السجل</span></button>
-      <button id="btn-army" class="dock-btn"><i>⚔️</i><span>الجيش</span></button>
+      <button id="btn-army" class="dock-btn"><i>🏕️</i><span>الجيش</span></button>
+      <button id="btn-attack" class="dock-btn attack"><i>⚔️</i><span>هجوم</span><b id="attack-badge" class="badge hidden">0</b></button>
       <button id="btn-shop" class="dock-btn big"><i>🛠️</i><span>بناء</span></button>
       <button id="btn-help" class="dock-btn"><i>❓</i><span>شرح</span></button>
     </nav>
+  </section>
+
+  <!-- المعركة (المرحلة 3): قرية الخصم، الإنزال، تشغيل المعركة -->
+  <section id="battle" class="screen hidden">
+    <canvas id="bcanvas" aria-label="المعركة"></canvas>
+    <header class="b-top">
+      <div class="b-enemy"><b id="b-name"></b><small id="b-sub"></small></div>
+      <div id="b-clock" class="b-clock"></div>
+    </header>
+    <div id="b-loot" class="b-loot"></div>
+    <div id="b-score" class="b-score hidden"><div id="b-stars" class="b-stars"></div><b id="b-pct">0%</b></div>
+    <div id="b-hint" class="b-hint hidden"></div>
+    <footer id="b-bar" class="b-bar">
+      <div id="b-troops" class="b-troops"></div>
+      <div class="b-btns">
+        <button id="b-leave" class="round red" aria-label="رجوع">✕</button>
+        <button id="b-undo" class="round" aria-label="تراجع">↩️</button>
+        <button id="b-multi" class="round" aria-label="عدد كل ضغطة">×1</button>
+        <button id="b-next" class="btn">⏭️ التالي</button>
+        <button id="b-go" class="btn red" disabled>⚔️ هجوم!</button>
+      </div>
+    </footer>
+    <footer id="b-play" class="b-play hidden">
+      <button id="b-speed" class="round" aria-label="السرعة">×1</button>
+      <button id="b-skip" class="btn">⏩ النتيجة</button>
+    </footer>
   </section>
 
   <!-- نافذة (المتجر/التفاصيل/التأكيد/السجل) -->
@@ -98,6 +126,7 @@
 </main>
 <script src="s/village.js"></script>
 <script src="s/army.js"></script>
+<script src="s/battle.js"></script>
 <script src="s/app.js"></script>
 </body>
 </html>

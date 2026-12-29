@@ -1,6 +1,6 @@
 // مشغّل واجهة «مملكة زينا» الحقيقية (index.html + village.js + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
 // يستخدمه tests/test_kingdom_ui.py — يضغط فعلياً (أحداث pointer على الـcanvas وأزرار) ويرجع النتائج JSON.
-// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR • ZK_SCENARIO (create | village | errors | army | snapshot)
+// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR • ZK_SCENARIO (create | village | errors | army | battle | defense | snapshot)
 //      ZK_FOCUS=x,y • ZK_ZOOM=عدد ضغطات التكبير • ZK_SNAPSHOT=ملف.png (اختياري: رسم حقيقي بـ@napi-rs/canvas بدل الوهمي — لمراجعة الشكل بالعين)
 "use strict";
 const path = require("path");
@@ -67,7 +67,7 @@ function realCanvas(w) {
       }).catch(() => { if (this.onerror) this.onerror(); });
     }
   };
-  return (file) => fs.writeFileSync(file, backing(w.document.getElementById("village")).toBuffer("image/png"));
+  return (file, id) => fs.writeFileSync(file, backing(w.document.getElementById(id || "village")).toBuffer("image/png"));
 }
 
 async function main() {
@@ -92,6 +92,7 @@ async function main() {
   w.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
   w.eval(fs.readFileSync(path.join(STATIC, "village.js"), "utf8"));
   w.eval(fs.readFileSync(path.join(STATIC, "army.js"), "utf8"));
+  w.eval(fs.readFileSync(path.join(STATIC, "battle.js"), "utf8"));
   w.eval(fs.readFileSync(path.join(STATIC, "app.js"), "utf8"));
 
   const $ = (id) => d.getElementById(id);
@@ -99,12 +100,12 @@ async function main() {
   const visible = (id) => $(id) && !$(id).classList.contains("hidden");
   const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
   const PE = w.PointerEvent || w.MouseEvent;
-  const pointer = (type, x, y, id = 1) => {
+  const pointer = (type, x, y, id = 1, canvas = "village") => {
     const e = new PE(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: id });
     if (e.pointerId === undefined) Object.defineProperty(e, "pointerId", { value: id });
-    $("village").dispatchEvent(e);
+    $(canvas).dispatchEvent(e);
   };
-  const tapAt = async (p) => { pointer("pointerdown", p.x, p.y); await sleep(30); pointer("pointerup", p.x, p.y); await sleep(30); };
+  const tapAt = async (p, canvas) => { pointer("pointerdown", p.x, p.y, 1, canvas); await sleep(30); pointer("pointerup", p.x, p.y, 1, canvas); await sleep(30); };
   const dragFrom = async (a, b) => {
     pointer("pointerdown", a.x, a.y);
     for (let i = 1; i <= 8; i++) { pointer("pointermove", a.x + (b.x - a.x) * i / 8, a.y + (b.y - a.y) * i / 8); await sleep(15); }
@@ -349,6 +350,117 @@ async function main() {
     click(act("army_train"));
     await until(() => q(".army"), "army from panel");
     click($("sheet-close"));
+    click($("btn-log"));
+    await until(() => d.querySelector("#sheet-body .log li"), "log");
+    out.log = [...d.querySelectorAll("#sheet-body .log li span")].map((x) => x.textContent);
+  }
+
+  if (SCENARIO === "battle") {
+    // الهجوم والدفاع (المرحلة 3): بحث ← إنزال بالضغط على قرية الخصم ← هجوم ← تشغيل المعركة ← النتيجة ← التقارير والإعادة
+    const q = (sel) => d.querySelector("#sheet-body " + sel);
+    const qa = (sel) => [...d.querySelectorAll("#sheet-body " + sel)];
+    const BV = () => w.zkBattleView;
+    const shot = (tag) => { if (save) save(SNAP.replace(/\.png$/, `_${tag}.png`), "bcanvas"); };
+    out.pvp0 = S().k.pvp;
+    out.hudPvp = $("k-pvp").textContent;
+    click($("btn-attack"));
+    await until(() => q(".battle-sheet"), "attack sheet");
+    out.attackSheet = q(".battle-sheet").textContent;
+    const gold0 = S().k.res.gold;
+    click(q('[data-bact="find"]'));
+    await until(() => visible("battle") && w.ZKBattle.mode === "plan", "plan screen");
+    out.enemy = $("b-name").textContent;
+    out.enemySub = $("b-sub").textContent;
+    out.loot = $("b-loot").textContent;
+    out.scoutCost = gold0 - S().k.res.gold;
+    out.gameHidden = !visible("game");
+    out.chips = [...d.querySelectorAll("#b-troops [data-troop]")].map((c) => c.dataset.troop);
+    out.goDisabled0 = $("b-go").disabled;
+    const scout = w.ZKBattle.state().scout;
+    const castle = scout.buildings.find((b) => b.kind === "castle");
+    await tapAt(BV().tileScreen(castle.x + 2, castle.y + 2), "bcanvas");          // فوق القلعة ← ممنوع
+    await waitToast("المنطقة الحمراء", "zone toast");
+    out.zoneToast = toastText();
+    const sp = w.ZKBattle._spot();
+    for (let i = 0; i < 3; i++) await tapAt(BV().tileScreen(sp.x, sp.y), "bcanvas");
+    out.placed = w.ZKBattle.state().placed.length;
+    click(d.querySelector('#b-troops [data-troop="archer"]'));
+    click($("b-multi"));                                                         // ×5 بكل ضغطة
+    await tapAt(BV().tileScreen(sp.x, sp.y), "bcanvas");
+    out.placedMulti = w.ZKBattle.state().placed.map((p) => p[0]);
+    click($("b-undo"));
+    out.afterUndo = w.ZKBattle.state().placed.length;
+    out.goText = $("b-go").textContent;
+    out.chipCounts = [...d.querySelectorAll("#b-troops .c-n")].map((c) => c.textContent);
+    await sleep(300);
+    shot("plan");
+    click($("b-go"));
+    await until(() => w.ZKBattle.mode === "play", "play");
+    out.playing = visible("b-play") && !visible("b-bar");
+    await sleep(Number(process.env.ZK_MID || 1500));
+    out.midClock = $("b-clock").textContent;
+    shot("mid");
+    click($("b-speed"));
+    out.speed = $("b-speed").textContent;
+    click($("b-skip"));
+    await until(() => q(".result"), "result", 15000);
+    await sleep(300);
+    shot("end");
+    out.result = q(".result h2").textContent;
+    out.resultText = q(".result").textContent;
+    out.finalPct = $("b-pct").textContent;
+    out.starsOn = d.querySelectorAll("#b-stars i.on").length;
+    out.armyAfter = Object.fromEntries(Object.entries(S().k.army.troops).map(([k, v]) => [k, v.count]));
+    click(q('[data-bact="again"]'));                                              // نشوفها مرة ثانية (محلياً)
+    await until(() => w.ZKBattle.mode === "play" && !q(".result"), "again");
+    click($("b-skip"));
+    await until(() => q(".result"), "result again", 15000);
+    click(q('[data-bact="home"]'));
+    await until(() => visible("game") && !visible("battle"), "back home");
+    click($("btn-attack"));
+    await until(() => q('[data-bact="reports"]'), "attack sheet 2");
+    click(q('[data-bact="reports"]'));
+    await until(() => q(".reps li"), "reports");
+    out.reports = qa(".rep-main b").map((b) => b.textContent);
+    click(q('[data-bact="replay"]'));
+    await until(() => w.ZKBattle.mode === "play" && visible("battle"), "replay");
+    click($("b-skip"));
+    await until(() => q(".result"), "replay result", 15000);
+    out.replayResult = q(".result h2").textContent;
+    out.replayPct = $("b-pct").textContent;
+    click(q('[data-bact="home"]'));
+    await until(() => visible("game"), "home 2");
+    click($("btn-log"));
+    await until(() => d.querySelector("#sheet-body .log li"), "log");
+    out.log = [...d.querySelectorAll("#sheet-body .log li span")].map((x) => x.textContent);
+  }
+
+  if (SCENARIO === "defense") {
+    // المدافع يفتح بعد ما انهجم عليه: تنبيه + شارة ← التقارير ← إعادة الهجوم عليه ← الشارة تختفي
+    const q = (sel) => d.querySelector("#sheet-body " + sel);
+    const qa = (sel) => [...d.querySelectorAll("#sheet-body " + sel)];
+    await waitToast("انهجم عليك", "raid toast");
+    out.raidToast = toastText();
+    out.badge = visible("attack-badge") ? $("attack-badge").textContent : "";
+    out.hudPvp = $("k-pvp").textContent;
+    click($("btn-attack"));
+    await until(() => q('[data-bact="reports"]'), "attack sheet");
+    click(q('[data-bact="reports"]'));
+    await until(() => q(".reps li"), "reports");
+    out.reports = qa(".rep-main").map((x) => x.textContent.replace(/\s+/g, " ").trim());
+    out.defenseRows = qa(".rep.defense").length;
+    await until(() => !visible("attack-badge"), "badge cleared");
+    out.badgeAfter = visible("attack-badge");
+    click(q('[data-bact="replay"]'));
+    await until(() => w.ZKBattle.mode === "play" && visible("battle"), "replay");
+    out.replayName = $("b-name").textContent;
+    out.replaySub = $("b-sub").textContent;
+    click($("b-skip"));
+    await until(() => q(".result"), "replay result", 15000);
+    out.replayResult = q(".result h2").textContent;
+    out.replayPct = $("b-pct").textContent;
+    click(q('[data-bact="home"]'));
+    await until(() => visible("game"), "home");
     click($("btn-log"));
     await until(() => d.querySelector("#sheet-body .log li"), "log");
     out.log = [...d.querySelectorAll("#sheet-body .log li span")].map((x) => x.textContent);

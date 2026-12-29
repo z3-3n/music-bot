@@ -28,11 +28,12 @@
     const cam = { x: 0, y: G * TH / 2, z: 1, vx: 0, vy: 0 };
     let W = 360, H = 640, dpr = 1;
     let items = [], byId = new Map(), sizeOf = opts.sizeOf || (() => 1), nameOf = opts.nameOf || (() => "");
+    const sz = (b) => b.size || sizeOf(b.kind);           // (الأنقاض بالمعركة تاخذ حجم المبنى اللي انهدم)
     let selected = null, selectT = 0, ghost = null, hidden = null;
     let serverNow = () => Date.now() / 1000;
     const particles = [], floats = [], rings = [];
     const clouds = [0, 1, 2].map((i) => ({ x: -900 + i * 800, y: 200 + i * 260, r: 260 + i * 60, s: 6 + i * 2 }));
-    let ground = null, bg = null, last = performance.now(), running = true, frame = 0;
+    let ground = null, bg = null, last = performance.now(), running = true, paused = false, frame = 0;
 
     // ─────────── الصور ───────────
     const base = opts.images || "s/img/";
@@ -277,7 +278,7 @@
 
     // ─────────── عناصر القرية ───────────
     function geom(b) {
-      const s = sizeOf(b.kind);
+      const s = sz(b);
       const bottom = tileToWorld(b.x + s, b.y + s);
       const center = tileToWorld(b.x + s / 2, b.y + s / 2);
       return { s, bottom, center, w: s * TW };
@@ -583,13 +584,18 @@
       const list = items.filter((b) => b.id !== hidden);
       let inCamp = null;
       if (ghost) list.push(Object.assign({ ghost: true }, ghost));
-      list.sort((a, b) => (a.x + a.y + 2 * sizeOf(a.kind)) - (b.x + b.y + 2 * sizeOf(b.kind)) || a.x - b.x);
+      const units = opts.units ? opts.units() : [];          // المعركة: الجنود يتداخلون مع المباني بالعمق
+      for (const u of units) list.push(u);
+      const depth = (b) => (b.unit ? b.x + b.y : b.x + b.y + 2 * sz(b));
+      list.sort((a, b) => depth(a) - depth(b) || a.x - b.x);
+      if (opts.underlay) opts.underlay(ctx, api);
       if (selected != null && byId.has(selected) && selected !== hidden) {
-        const b = byId.get(selected), fp = footprintScreen(b.x, b.y, sizeOf(b.kind));
+        const b = byId.get(selected), fp = footprintScreen(b.x, b.y, sz(b));
         ctx.fillStyle = `rgba(255,236,150,${0.22 + 0.1 * Math.sin(performance.now() / 180)})`; pathPoly(fp); ctx.fill();
         ctx.strokeStyle = "#ffe08a"; ctx.lineWidth = 2; ctx.stroke();
       }
       for (const b of list) {
+        if (b.unit) { const w = tileToWorld(b.x, b.y); b.draw(ctx, toScreen(w.x, w.y), cam.z); continue; }
         if (b.ghost) {
           const fp = footprintScreen(b.x, b.y, sizeOf(b.kind));
           ctx.fillStyle = b.ok ? "rgba(70,230,100,0.45)" : "rgba(240,60,60,0.5)"; pathPoly(fp); ctx.fill();
@@ -602,10 +608,10 @@
           if (b.kind === "army_camp" && !b.job) drawTroops(b, (inCamp || (inCamp = campTroops())).get(b.id) || []);
         }
       }
-      for (const b of list) if (!b.ghost && b.job) drawProgress(b);
+      for (const b of list) if (!b.ghost && !b.unit && b.job) drawProgress(b);
       if (armyState) {                                       // الثكنة تدرّب / المختبر يبحث ← شريط ووقت فوقها
         for (const b of list) {
-          if (b.ghost || b.job || b.level < 1) continue;
+          if (b.ghost || b.unit || b.job || b.level < 1) continue;
           if (b.kind === "barracks" && armyState.queue && armyState.queue.length) {
             const head = armyState.queue[0];
             const end = armyState.queue.reduce((t, q) => t + q.count * q.each, armyState.since);
@@ -616,7 +622,8 @@
           }
         }
       }
-      for (const b of list) { const bb = !b.ghost && !b.job && bubbleOf(b); if (bb) drawBubble(bb); }
+      for (const b of list) { const bb = !b.ghost && !b.unit && !b.job && bubbleOf(b); if (bb) drawBubble(bb); }
+      if (opts.overlay) opts.overlay(ctx, api);
       drawParticles();
       if (selected != null && byId.has(selected) && selected !== hidden && !ghost) drawLabel(byId.get(selected));
     }
@@ -634,7 +641,7 @@
 
     function loop(now) {
       const dt = Math.min(0.05, (now - last) / 1000);
-      if (running && now - last >= 24) {              // ~40 إطار بالثانية بالكثير (بطارية الجوال)
+      if (running && !paused && now - last >= 24) {              // ~40 إطار بالثانية بالكثير (بطارية الجوال)
         last = now; frame++;
         if (!drag && (Math.abs(cam.vx) > 0.01 || Math.abs(cam.vy) > 0.01)) {
           cam.x -= cam.vx / cam.z; cam.y -= cam.vy / cam.z; cam.vx *= 0.9; cam.vy *= 0.9; clampCam();
@@ -658,8 +665,8 @@
         if (bb && Math.hypot(sx - bb.x, sy - bb.y) <= bb.r + 10) return { bubble: b };
       }
       const t = tileAt(sx, sy);
-      const sorted = items.filter((b) => b.id !== hidden).sort((a, b) => (b.x + b.y + 2 * sizeOf(b.kind)) - (a.x + a.y + 2 * sizeOf(a.kind)));
-      for (const b of sorted) { const s = sizeOf(b.kind); if (t.x >= b.x && t.x < b.x + s && t.y >= b.y && t.y < b.y + s) return { item: b }; }
+      const sorted = items.filter((b) => b.id !== hidden).sort((a, b) => (b.x + b.y + 2 * sz(b)) - (a.x + a.y + 2 * sz(a)));
+      for (const b of sorted) { const s = sz(b); if (t.x >= b.x && t.x < b.x + s && t.y >= b.y && t.y < b.y + s) return { item: b }; }
       for (const b of sorted) {                         // الأجزاء العالية من المبنى (فوق أرضه)
         const g = geom(b), c = toScreen(g.center.x, g.center.y), w = g.w * cam.z;
         if (Math.abs(sx - c.x) < w * 0.3 && sy < c.y && sy > c.y - w * 0.75) return { item: b };
@@ -734,6 +741,7 @@
         if (opts.onGhostMove) opts.onGhostMove(ghost);
         return;
       }
+      if (opts.onTapTile && opts.onTapTile(tileAt(sx, sy), { x: sx, y: sy })) return;     // المعركة: إنزال الجنود
       const h = hit(sx, sy);
       if (h && h.bubble) { if (opts.onCollect) opts.onCollect(h.bubble); return; }
       if (h && h.item) { if (opts.onTap) opts.onTap(h.item); return; }
@@ -789,6 +797,22 @@
         if (p) floats.push({ x: p.x, y: p.top - 10, text, color: color || "#fff", life: 0, big });
       },
       resize,
+      // ─── للمعركة (battle.js) ───
+      pause(v) { paused = !!v; last = performance.now(); },
+      troopImage(kind) { const im = troopImages[kind]; return im && im.complete && im.naturalWidth ? im : null; },
+      troopHeight(kind) { return TH * 1.9 * cam.z * (TROOP_H[kind] || 1); },
+      topOf(id) { const b = byId.get(id); return b ? spriteTop(b) : null; },
+      footprint(x, y, s) { return footprintScreen(x, y, s); },
+      spawnAt(type, x, y, n, color) { spawn(type, x, y, n, color); },
+      ring(x, y) { rings.push({ x, y, life: 0 }); },
+      floatAt(x, y, text, color, big) { floats.push({ x, y, text, color: color || "#fff", life: 0, big }); },
+      bar(x, y, pct, c0, w) {                              // شريط صحة صغير
+        const bw = w || 34, bh = 5;
+        ctx.fillStyle = "rgba(10,8,6,0.75)"; roundRect(x - bw / 2 - 1.5, y - 1.5, bw + 3, bh + 3, 3); ctx.fill();
+        ctx.fillStyle = c0 || (pct > 0.5 ? "#69db7c" : pct > 0.25 ? "#ffd43b" : "#ff6b6b");
+        roundRect(x - bw / 2, y, Math.max(1, bw * clamp(pct, 0, 1)), bh, 2.5); ctx.fill();
+      },
+      get zoom() { return cam.z; },
       stats() { return { items: items.length, particles: particles.length, zoom: cam.z, ghost: !!ghost }; },
     };
     return api;

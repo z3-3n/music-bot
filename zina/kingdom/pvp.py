@@ -350,17 +350,18 @@ class PvpMixin:
             k = await self._kingdom(uid)
             if k is None:
                 raise KingdomError("no_kingdom")
-            row = await self.store.one("SELECT attacker, defender, sim, input, result FROM zk2_battles WHERE id=?", (bid,))
+            row = await self.store.one("SELECT attacker, defender, sim, input, result, a_name FROM zk2_battles WHERE id=?",
+                                       (bid,))
         if row is None or k["id"] not in (row[0], row[1]):
             raise KingdomError("not_found")
-        attacker, _defender, sim, raw, result = row
+        attacker, _defender, sim, raw, result, a_name = row
         if not raw or sim != BT.SIM_VERSION:
             raise KingdomError("replay_gone")
         data = json.loads(raw)
         out = await asyncio.to_thread(BT.simulate, data["snap"], data["troops"], data["deploys"])
         return {"timeline": out["timeline"], "battle": json.loads(result or "{}"),
                 "arena": self._arena(data["snap"], out["summary"]["traps"], k["id"] != attacker),
-                "role": "attack" if k["id"] == attacker else "defense"}
+                "role": "attack" if k["id"] == attacker else "defense", "attacker": a_name}
 
     async def replay(self, uid: int, body: dict) -> dict:
         bid = body.get("id")

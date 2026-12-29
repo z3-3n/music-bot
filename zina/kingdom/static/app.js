@@ -78,7 +78,14 @@
     lab_busy: "المختبر يتطور الحين — انتظر لين يخلص", lab_researching: "المختبر مشغول ببحث — خلّصه أو ألغه أول",
     lab_required: (e) => `يحتاج مختبر مستوى ${e.lab}`, research_busy: "فيه بحث شغال — بحث واحد بنفس الوقت",
     army_ready: "جيش التشكيلة جاهز أو بالطابور ✔️",
+    // الهجوم والدفاع (المرحلة 3)
+    no_army: "ما عندك جيش جاهز — درّب جنود أول ⚔️", no_scout: "ما فيه خصم — دوّر من جديد 🔎",
+    scout_expired: "انتهى وقت الاستكشاف — دوّر من جديد 🔎", target_gone: "الخصم ما عاد موجود — دوّر غيره",
+    bad_deploy: "ترتيب الإنزال غير صحيح", deploy_zone: "ما تقدر تنزل جنود لاصق بالمباني — برا المنطقة الحمراء",
+    not_enough_troops: (e) => `ما عندك جنود كفاية من ${troopName(e.kind)} (عندك ${fmt(e.have)})`,
+    shield_active: "عندك حماية — وافق إنها تنتهي قبل ما تهاجم لاعب 🛡️", replay_gone: "الإعادة قديمة وما عادت محفوظة",
   };
+  function troopName(kind) { const t = ((S.cat && S.cat.troops) || []).find((x) => x.key === kind); return t ? t.name : (kind || ""); }
   function reasonText(err) {
     const v = REASONS[err && err.reason] || REASONS.server;
     return typeof v === "function" ? v(err) : v;
@@ -167,6 +174,7 @@
     S.k = res.kingdom;
     village.setData(S.k.buildings, res.now);
     if (window.ZKArmy) { village.setArmy(window.ZKArmy.villageArmy(), S.k.army); window.ZKArmy.onState(); }
+    if (window.ZKBattle) window.ZKBattle.onState();
     hud(prev);
     if (S.sel != null) {
       const b = S.k.buildings.find((x) => x.id === S.sel);
@@ -573,6 +581,8 @@
     trained: ["⚔️", (e) => `جاهز: ${Object.entries(e.troops || {}).map(([k, n]) => `${n} ${tn(k)}`).join(" و ")}`],
     research_start: ["⚗️", (e) => `بدأ تطوير ${tn(e.troop)} لمستوى ${e.level}`], researched: ["🧬", (e) => `${tn(e.troop)} صار مستوى ${e.level}`],
     research_cancelled: ["✖️", (e) => `انلغى تطوير ${tn(e.troop)}`], dismissed: ["👋", (e) => `تسرّح ${e.count} ${tn(e.troop)}`],
+    battle: ["⚔️", (e) => `هاجمت «${esc(e.name)}»: ${"⭐".repeat(e.stars) || "بدون نجوم"} ${e.pct}% — غنيمة ${fmt((e.loot || {}).gold || 0)} ذهب و${fmt((e.loot || {}).elixir || 0)} إكسير${e.pve ? "" : ` • 🏆 ${e.trophies >= 0 ? "+" : ""}${e.trophies}`}`],
+    raided: ["🛡️", (e) => `«${esc(e.name)}» هاجمك: ${e.pct}% — خسرت ${fmt((e.lost || {}).gold || 0)} ذهب و${fmt((e.lost || {}).elixir || 0)} إكسير • 🏆 ${e.trophies >= 0 ? "+" : ""}${e.trophies}${e.shield ? ` • 🛡️ حماية ${fmtTime(e.shield)}` : ""}`],
   };
   function tn(kind) { const t = ((S.cat && S.cat.troops) || []).find((x) => x.key === kind); return esc(t ? t.name : kind); }
   function nm(kind) { return esc((spec(kind) || {}).name || kind); }
@@ -594,7 +604,9 @@
       <p>↔️ اضغط على أي مبنى عشان تطوّره أو تنقله أو تدوّره. اسحب الشاشة للتنقل، وقرّب بإصبعين.</p>
       <p>⚔️ <b>الجيش</b>: الثكنة تدرّب الجنود واحد ورا الثاني (حتى وأنت طالع)، والمعسكرات تحدد كم جندي تقدر تملك. مستوى الثكنة يفتح جنود جدد.</p>
       <p>⚗️ <b>المختبر</b> يطوّر نوع الجندي كله (صحة وضرر أعلى). و📋 <b>التشكيلات</b> تحفظ جيشك المفضل وتدرّب الناقص بضغطة.</p>
-      <p class="note">الحين: القرية والموارد والبناء (المرحلة 1) + الجيش (المرحلة 2). الهجوم والدفاع جاي بالمرحلة 3 — المدافع والأبراج تقدر تبنيها وتطورها من الحين.</p>
+      <p>⚔️ <b>الهجوم</b>: «ابحث عن خصم» يجيب لك لاعب بنفس مستواك تقريباً (أو قرية مهجورة). اضغط على الأرض برا المنطقة الحمراء عشان تنزّل جنودك، وبعدين «هجوم!» — المعركة تنحسب بالسيرفر وتتفرج عليها. النجوم: ٥٠٪ • تدمير القلعة • ١٠٠٪.</p>
+      <p>🛡️ <b>الدفاع</b>: المدافع والأبراج تضرب المهاجمين، والأسوار تأخرهم، وفخ الرمال مخفي عنهم. أول ٧٢ ساعة عندك حماية — تنتهي لو هاجمت لاعب. ولو انهجمت بقوة تاخذ حماية ١٢–١٦ ساعة. كل هجوم عليك يوصلك تقريره وتقدر تشوف إعادته.</p>
+      <p class="note">الحين: القرية والموارد (المرحلة 1) + الجيش (المرحلة 2) + الهجوم والدفاع (المرحلة 3). التحالفات جاية بالمرحلة 4.</p>
     </div>`);
   }
   $("btn-shop").addEventListener("click", () => { haptic("light"); shopSheet(); });
@@ -608,6 +620,7 @@
     if (!S.k) return;
     const t = now();
     if (S.k.buildings.some((b) => b.job && b.end <= t + 0.3)) refresh();
+    if (window.ZKBattle) window.ZKBattle.tick();
     if (window.ZKArmy) {
       window.ZKArmy.tick();
       const due = window.ZKArmy.nextDue();                   // وحدة خلص تدريبها / بحث خلص ← نجيب الحالة (مرة لكل موعد)
@@ -707,6 +720,10 @@
   window.ZK = { state: () => S, refresh };
   if (window.ZKArmy) {
     window.ZKArmy.init({ S, api, apply, sheet, closeSheet, deselect, toast, fail, haptic, fmt, fmtTime, esc, ico, costHTML, rid, speedupGems, now,
+      reasonText, refresh, village: () => village });
+  }
+  if (window.ZKBattle) {
+    window.ZKBattle.init({ S, api, apply, sheet, closeSheet, toast, fail, haptic, fmt, fmtTime, esc, ico, costHTML, rid, now,
       reasonText, refresh, village: () => village });
   }
   boot();

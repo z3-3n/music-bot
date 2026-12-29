@@ -55,7 +55,7 @@
       const m = mine(t.key), armed = A.confirm === t.key;
       return `<div class="chip">${troopArt(t.key, "c-art")}<span class="c-n">×${C.fmt(m.count)}</span><span class="c-lv">${m.level}</span>
         <button class="c-x ${armed ? "armed" : ""}" data-aact="dismiss" data-troop="${t.key}" aria-label="تسريح">${armed ? "تأكيد؟" : "−"}</button></div>`;
-    }).join("")}</div>${a.used ? `<p class="a-hint">الجيش الجاهز يستخدم بالهجوم (المرحلة 3). «−» تسرّح جندي (بدون استرجاع).</p>` : ""}`;
+    }).join("")}</div>${a.used ? `<p class="a-hint">الجيش الجاهز تستخدمه بالهجوم ⚔️ (زر «هجوم» تحت). «−» تسرّح جندي (بدون استرجاع).</p>` : ""}`;
   }
   function queueBox() {
     const a = army();

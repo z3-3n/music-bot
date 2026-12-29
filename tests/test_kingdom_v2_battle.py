@@ -303,6 +303,7 @@ class AttackTests(BattleCase):
         rep = await self.svc.replay(B["id"], {"id": bt["id"]})
         self.assertEqual(json.dumps(rep["timeline"], sort_keys=True), json.dumps(res["timeline"], sort_keys=True))
         self.assertEqual(rep["role"], "defense")
+        self.assertEqual(rep["attacker"], "مملكة 701")
         e = await self.reason(self.svc.replay(B["id"], {"id": bt["id"]}))
         self.assertEqual(e.reason, "rate")                         # حماية المعالج
         await self.kingdom(user=U3)
