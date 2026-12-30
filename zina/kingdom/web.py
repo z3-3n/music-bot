@@ -1,7 +1,7 @@
 """واجهة مملكة زينا على سيرفر النفق نفسه (probe.build_app) — مسارات /zk/ بس:
 
   GET  /zk/                 صفحة الـMini App
-  GET  /zk/s/<ملف>           app.js / village.js / army.js / app.css (قائمة ثابتة)
+  GET  /zk/s/<ملف>           app.js / village.js / army.js / battle.js / app.css (قائمة ثابتة)
   GET  /zk/s/img/<صورة>      صور المباني (webp — بس الموجودة بمجلد img وقت التشغيل)
   POST /zk/api/<عملية>       JSON. الهوية من هيدر X-Init-Data (initData تلجرام) — تتحقق بكل طلب (HMAC)
 
@@ -21,7 +21,7 @@ log = logging.getLogger("zina.kingdom.web")
 
 STATIC = Path(__file__).resolve().parent / "static"
 FILES = {"app.js": "application/javascript", "village.js": "application/javascript", "army.js": "application/javascript",
-         "app.css": "text/css"}
+         "battle.js": "application/javascript", "app.css": "text/css"}
 IMAGES = frozenset(p.name for p in (STATIC / "img").glob("*.webp")) if (STATIC / "img").is_dir() else frozenset()
 
 # العملية ← (تعدّل؟، الدالة)
@@ -48,7 +48,16 @@ ACTIONS = {
     "speedup_research": (True, lambda user, body: KINGDOM.speedup_research(user, body)),
     "save_preset": (True, lambda user, body: KINGDOM.save_preset(user, body)),
     "train_preset": (True, lambda user, body: KINGDOM.train_preset(user, body)),
+    # المرحلة 3: الهجوم والدفاع
+    "find_opponent": (True, lambda user, body: KINGDOM.find_opponent(user, body)),
+    "scout": (False, lambda user, body: KINGDOM.scout(user["id"])),
+    "leave_battle": (True, lambda user, body: KINGDOM.leave_battle(user, body)),
+    "attack": (True, lambda user, body: KINGDOM.attack(user, body)),
+    "battles": (False, lambda user, body: KINGDOM.battles(user["id"])),
+    "replay": (False, lambda user, body: KINGDOM.replay(user["id"], body)),
+    "battles_seen": (True, lambda user, body: KINGDOM.battles_seen(user, body)),
 }
+BODY_LIMITS = {"attack": C.MAX_BODY_ATTACK}      # ترتيب الإنزال (٣٠٠ جندي بالكثير) أكبر من باقي الطلبات
 
 
 def _limits():
@@ -109,7 +118,8 @@ def setup(app) -> None:
             return reply({"ok": False, "reason": "not_found"}, 404)
         if not LIMITS["ip"].allow(client_ip(request)):
             return reply({"ok": False, "reason": "rate"}, 429)
-        if (request.content_length or 0) > C.MAX_BODY:
+        limit = BODY_LIMITS.get(action, C.MAX_BODY)
+        if (request.content_length or 0) > limit:
             return reply({"ok": False, "reason": "too_big"}, 413)
         try:
             info = auth.verify_init_data(request.headers.get("X-Init-Data", ""), BOT_TOKEN)
@@ -122,8 +132,8 @@ def setup(app) -> None:
         key = str(user["id"])
         if not LIMITS["user"].allow(key) or (writes and not LIMITS["write"].allow(key)):
             return reply({"ok": False, "reason": "rate"}, 429)
-        raw = await request.content.read(C.MAX_BODY + 1)
-        if len(raw) > C.MAX_BODY:
+        raw = await request.content.read(limit + 1)
+        if len(raw) > limit:
             return reply({"ok": False, "reason": "too_big"}, 413)
         try:
             body = json.loads(raw or b"{}")

@@ -20,6 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from zina.gamehub import auth
 from zina.gamehub.play import links
+from zina.kingdom import battle as BT
 from zina.kingdom import config as C
 from zina.kingdom import router as kingdom_router, web as kingdom_web
 from zina.kingdom.service import Service
@@ -182,10 +183,11 @@ class FrontendContractTests(unittest.TestCase):
     def setUp(self):
         self.js = (STATIC / "app.js").read_text(encoding="utf-8")
         self.army_js = (STATIC / "army.js").read_text(encoding="utf-8")
+        self.battle_js = (STATIC / "battle.js").read_text(encoding="utf-8")
 
     def test_every_server_reason_has_an_arabic_message(self):
         reasons = set()
-        for name in ("service.py", "army.py", "names.py", "web.py"):
+        for name in ("service.py", "army.py", "pvp.py", "battle.py", "names.py", "web.py"):
             text = (ROOT / "zina" / "kingdom" / name).read_text(encoding="utf-8")
             reasons |= set(re.findall(r'KingdomError\("([a-z_]+)"', text))
             reasons |= set(re.findall(r'NameError_\("([a-z_]+)"', text))
@@ -197,10 +199,12 @@ class FrontendContractTests(unittest.TestCase):
             self.assertRegex(block, rf"\b{reason}:", reason)
 
     def test_every_api_call_in_the_ui_exists_on_the_server(self):
-        used = set(re.findall(r'api\("([a-z_]+)"', self.js)) | set(re.findall(r'send\("([a-z_]+)"', self.army_js))
+        used = (set(re.findall(r'api\("([a-z_]+)"', self.js)) | set(re.findall(r'send\("([a-z_]+)"', self.army_js))
+                | set(re.findall(r'api\("([a-z_]+)"', self.battle_js)))
         self.assertTrue(used)
         self.assertLessEqual({"train", "untrain", "speedup_train", "dismiss", "research", "cancel_research",
-                              "speedup_research", "save_preset", "train_preset"}, used)
+                              "speedup_research", "save_preset", "train_preset",
+                              "find_opponent", "attack", "leave_battle", "battles", "battles_seen", "replay"}, used)
         self.assertLessEqual(used, set(kingdom_web.ACTIONS))
 
     def test_static_files_listed_and_present(self):
@@ -215,7 +219,7 @@ class FrontendContractTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "node غير موجود")
     def test_js_syntax(self):
-        for f in (STATIC / "app.js", STATIC / "village.js", STATIC / "army.js", DRIVER):
+        for f in (STATIC / "app.js", STATIC / "village.js", STATIC / "army.js", STATIC / "battle.js", DRIVER):
             done = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
 
@@ -414,6 +418,83 @@ class UiTapTests(WebCase):
         self.assertEqual(army["troops"]["warrior"], {"level": 2, "count": 3})
         self.assertEqual((army["queue"], army["research"]), ([], None))
         self.assertEqual(army["presets"][0]["army"], {"warrior": 3})
+
+    async def test_battle_find_deploy_attack_result_reports_replay_by_tapping(self):
+        """المرحلة 3: بحث ← إنزال بالضغط على قرية الخصم ← هجوم ← تشغيل ← النتيجة ← التقارير ← الإعادة."""
+        await self.svc.open()
+        res = await self.svc.create(A, {"rid": "ui-create-004", "name": "مملكة الهجوم"})
+        kid = res["kingdom"]["id"]
+        for kind, n in (("warrior", 12), ("archer", 8)):
+            await self.svc.store.run(
+                "INSERT INTO zk2_troops(kingdom, kind, level, count) VALUES(?,?,1,?) "
+                "ON CONFLICT(kingdom, kind) DO UPDATE SET count=excluded.count", (kid, kind, n))
+        await self.svc.store.run("UPDATE zk2_kingdoms SET gold=1000 WHERE id=?", (kid,))
+        ui = await self.drive("battle")
+        self.assertEqual(ui["pvp0"]["shield_kind"], "new")
+        self.assertIn("🛡️", ui["hudPvp"])
+        self.assertIn("حماية اللاعب الجديد", ui["attackSheet"])          # القاعدة تنعرض قبل الهجوم
+        self.assertIn("تنتهي حمايتك", ui["attackSheet"])
+        self.assertEqual(ui["scoutCost"], C.SCOUT_COST[0])
+        self.assertTrue(ui["gameHidden"])
+        self.assertIn("قرية مهجورة", ui["enemySub"])                     # ما فيه لاعبين ثانيين ← قرية مهجورة
+        self.assertTrue(ui["enemy"])
+        self.assertIn("الغنيمة", ui["loot"])
+        self.assertEqual(ui["chips"], ["warrior", "archer"])
+        self.assertTrue(ui["goDisabled0"])
+        self.assertIn("المنطقة الحمراء", ui["zoneToast"])
+        self.assertEqual(ui["placed"], 3)
+        self.assertEqual(ui["placedMulti"], ["warrior"] * 3 + ["archer"] * 5)   # ضغطة ×5
+        self.assertEqual(ui["afterUndo"], 7)                             # تراجع = آخر جندي
+        self.assertIn("7", ui["goText"])
+        self.assertTrue(ui["playing"])
+        self.assertEqual(ui["speed"], "×2")
+        self.assertEqual(ui["replayResult"], ui["result"])               # الإعادة نفس النتيجة بالضبط
+        self.assertEqual(ui["replayPct"], ui["finalPct"])
+        self.assertEqual(ui["armyAfter"]["warrior"], 9)
+        self.assertEqual(ui["armyAfter"]["archer"], 4)
+        self.assertEqual(len(ui["reports"]), 1)
+        self.assertIn("هجومك", ui["reports"][0])
+        self.assertTrue(any("هاجمت" in line for line in ui["log"]))
+        # السيرفر هو المرجع: المعركة محفوظة والجنود انخصموا والحماية باقية (قرية مهجورة)
+        st = (await self.svc.state(A["id"]))["kingdom"]
+        self.assertEqual(st["army"]["troops"]["warrior"]["count"], 9)
+        self.assertEqual(st["pvp"]["shield_kind"], "new")
+        rows = await self.svc.store.all("SELECT attacker, result FROM zk2_battles")
+        self.assertEqual(len(rows), 1)
+        stored = json.loads(rows[0][1])
+        self.assertEqual(stored["pct"], int(ui["finalPct"].rstrip("%")))            # العرض = نتيجة السيرفر
+        self.assertEqual(ui["starsOn"], stored["stars"])
+        self.assertEqual(ui["result"], "🏆 انتصار!" if stored["stars"] else "💔 خسارة")
+
+    async def test_defender_sees_alert_reports_and_replay(self):
+        """المدافع: تنبيه + شارة لما يفتح، تقرير الدفاع، وإعادة الهجوم عليه بنفس النتيجة اللي بالسيرفر."""
+        await self.svc.open()
+        b_id = (await self.svc.create(B, {"rid": "ui-create-005", "name": "مملكة المدافع"}))["kingdom"]["id"]
+        a_id = (await self.svc.create(A, {"rid": "ui-create-006", "name": "مملكة المهاجم"}))["kingdom"]["id"]
+        await self.svc.store.run("UPDATE zk2_kingdoms SET shield_until=0, shield_kind='', gold=1000, elixir=1000 "
+                                 "WHERE id=?", (b_id,))
+        await self.svc.store.run("UPDATE zk2_kingdoms SET gold=1000 WHERE id=?", (a_id,))
+        await self.svc.store.run("INSERT INTO zk2_troops(kingdom, kind, level, count) VALUES(?, 'warrior', 1, 20)",
+                                 (a_id,))
+        sc = (await self.svc.find_opponent(A, {"rid": "ui-find-1"}))["scout"]
+        self.assertEqual(sc["name"], "مملكة المدافع")
+        ok = [(i * 0.5, 0.2) for i in range(65) if BT.deploy_ok(sc["buildings"], i * 0.5, 0.2)]
+        res = await self.svc.attack(A, {"rid": "ui-attack-1", "deploys": [["warrior", x, y] for x, y in ok[:20]],
+                                        "drop_shield": True})
+        bt = res["battle"]
+        ui = await self.drive("defense", user=B)
+        self.assertIn("انهجم عليك", ui["raidToast"])
+        self.assertEqual(ui["badge"], "1")
+        if bt["pct"] >= 40:                                               # حماية دفاعية تبان بالشريط
+            self.assertIn("🛡️", ui["hudPvp"])
+        self.assertEqual(ui["defenseRows"], 1)
+        self.assertIn("مملكة المهاجم", ui["reports"][0])
+        self.assertIn(f"{bt['pct']}%", ui["reports"][0])
+        self.assertFalse(ui["badgeAfter"])                                # شافها ← الشارة راحت (بالسيرفر)
+        self.assertIn("مملكة المهاجم", ui["replayName"] + ui["replaySub"])
+        self.assertEqual(ui["replayPct"], f"{bt['pct']}%")               # الإعادة = نفس نتيجة السيرفر
+        self.assertTrue(any("هاجمك" in line for line in ui["log"]))
+        self.assertEqual((await self.svc.state(B["id"]))["kingdom"]["pvp"]["unseen"], 0)
 
 
 if __name__ == "__main__":

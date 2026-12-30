@@ -44,6 +44,9 @@ SPRITES = {
     "troop_wizard": ("troop_wizard.png", 240),
     "troop_knight": ("troop_knight.png", 240),
     "troop_healer": ("troop_healer.png", 240),
+    # المرحلة 3: فخ الرمال والأنقاض (المبنى المدمّر بالهجوم)
+    "sand_trap": ("sand_trap.png", 110),
+    "rubble": ("rubble.png", 260),
 }
 TOLERANCE = 34          # المسافة اللونية عن لون الخلفية
 

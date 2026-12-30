@@ -97,12 +97,13 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(prices, sorted(prices))
 
     def test_no_half_done_combat_or_shop(self):
-        """الشرط 6: الجيش شغال (المرحلة 2)، والدفاعات مكتوب متى تشتغل — وما فيه عمليات متجر/VIP/هجوم/دفع."""
-        for kind in ("barracks", "army_camp", "laboratory"):
+        """الشرط 6: الجيش (المرحلة 2) والهجوم والدفاع (المرحلة 3) شغالين كاملين — وما فيه متجر/VIP/دفع/سوق
+        (المرحلة 6) لين تنبني كاملة."""
+        for kind in ("barracks", "army_camp", "laboratory", "cannon", "archer_tower", "sand_trap"):
             self.assertNotIn("soon", C.BUILDINGS[kind], kind)
-        for kind in ("cannon", "archer_tower"):
-            self.assertIn("المرحلة 3", C.BUILDINGS[kind]["soon"], kind)
-        for action in ("buy", "shop", "vip", "attack", "pay", "trade", "battle", "matchmake"):
+        for action in ("attack", "find_opponent", "replay", "battles"):
+            self.assertTrue(hasattr(Service, action), action)
+        for action in ("buy", "shop", "vip", "pay", "trade", "market", "stars"):
             self.assertFalse(hasattr(Service, action), action)
 
 

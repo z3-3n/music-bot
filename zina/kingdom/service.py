@@ -1,5 +1,5 @@
 """منطق مملكة زينا — السيرفر هو الحكم بكل شي (المرحلة 1: القرية، الموارد، البناء والتطوير، المؤقتات؛
-المرحلة 2: الجيش — army.py).
+المرحلة 2: الجيش — army.py؛ المرحلة 3: الهجوم والدفاع — pvp.py + محرك المعارك battle.py).
 
 • قفل واحد + معاملة BEGIN IMMEDIATE لكل تعديل ← يا ينكتب كامل يا ولا شي (اتصال SQLite واحد مشترك).
 • كل عملية تعدّل لازم معها rid: نفس الطلب مرتين = نفس النتيجة بدون تنفيذ ثاني (zk2_requests).
@@ -22,6 +22,7 @@ from pathlib import Path
 
 from zina.kingdom import config as C
 from zina.kingdom import army as A
+from zina.kingdom import pvp as P
 from zina.kingdom import legacy_backup, names
 from zina.kingdom.errors import KingdomError
 from zina.kingdom.store import Store
@@ -29,7 +30,8 @@ from zina.kingdom.store import Store
 log = logging.getLogger("zina.kingdom")
 
 RID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
-K_COLS = ("id", "owner", "name", "name_key", "created", "tick", "gold", "elixir", "gems", "train_since")
+K_COLS = ("id", "owner", "name", "name_key", "created", "tick", "gold", "elixir", "gems", "train_since",
+          "shield_until", "shield_kind", "trophies", "busy_until")
 B_COLS = ("id", "kind", "level", "x", "y", "rot", "job", "job_start", "job_end", "job_paid", "held", "since")
 
 
@@ -113,7 +115,7 @@ def refund(paid: dict) -> dict[str, int]:
     return {res: int(amount * C.CANCEL_REFUND) for res, amount in paid.items() if int(amount * C.CANCEL_REFUND) > 0}
 
 
-class Service(A.ArmyMixin):
+class Service(A.ArmyMixin, P.PvpMixin):
     def __init__(self, store: Store | None = None, legacy_dir: Path | None = None):
         self.store = store or Store()
         self.legacy_dir = legacy_dir if legacy_dir is not None else (
@@ -122,6 +124,8 @@ class Service(A.ArmyMixin):
         self._lock_loop = None
         self._backup_checked = False
         self.clock = time.time                      # الاختبارات تقدر تقدّم الوقت
+        self._fresh: dict = {}                      # آخر خطوط زمنية للمعارك (ترجع مع رد الهجوم بدون ما تنحفظ)
+        self._replay_at: dict = {}
 
     # ─────────── التشغيل ───────────
     @property
@@ -264,6 +268,7 @@ class Service(A.ArmyMixin):
     async def _full_view(self, k: dict, buildings: list[dict], now: float) -> dict:
         view = self._view(k, buildings, now)
         view["army"] = self._army_view(k, buildings, await self._army(k["id"]), now)
+        view["pvp"] = await self._pvp_view(k, castle_level(buildings), now)
         return view
 
     @staticmethod
@@ -353,6 +358,13 @@ class Service(A.ArmyMixin):
                        for key, t in C.TROOPS.items()],
             "troop_images": troop_sprites(),
             "army": {"queue_items": C.MAX_QUEUE_ITEMS, "per_request": C.MAX_TRAIN_PER_REQUEST, "presets": C.PRESETS},
+            "battle": {"seconds": C.BATTLE_SECONDS, "deploy_gap": C.DEPLOY_GAP, "margin": C.DEPLOY_MARGIN,
+                       "max_deploys": C.MAX_DEPLOYS, "scout_ttl": C.SCOUT_TTL, "scout_cost": list(C.SCOUT_COST),
+                       "new_shield": C.NEW_PLAYER_SHIELD, "defense_shields": [list(x) for x in C.DEFENSE_SHIELDS],
+                       "loot_pct": C.LOOT_PCT, "collector_pct": C.COLLECTOR_LOOT_PCT,
+                       "trophies": {"win": C.TROPHY_WIN_BASE, "star": C.TROPHY_PER_STAR, "loss": C.TROPHY_LOSS},
+                       "defenses": list(C.DEFENSES), "traps": list(C.TRAPS)},
+            "troop_hit": {key: t["hit"] for key, t in C.TROOPS.items()},
         }
 
     # ─────────── الاسم والإنشاء ───────────
@@ -396,6 +408,8 @@ class Service(A.ArmyMixin):
         k = await self._kingdom(uid)
         for res, amount in C.START.items():
             await self._change(k, res, amount, "start", f"k{kid}", now)
+        await self.store.run("UPDATE zk2_kingdoms SET shield_until=?, shield_kind='new' WHERE id=?",
+                             (now + C.NEW_PLAYER_SHIELD, kid))
         placed = []
         for kind, x, y in C.START_LAYOUT:
             bid = await self._insert_building(kid, kind, x, y, 0, 1, now)

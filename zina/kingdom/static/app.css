@@ -284,3 +284,69 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 .stepper button[disabled] { filter: grayscale(1) brightness(.6); box-shadow: none; }
 .info-art.troop { background-position: center bottom; height: 170px; }
 .army .field { margin-bottom: 6px; }
+
+/* ─────────── الهجوم والدفاع (المرحلة 3) ─────────── */
+#dock { gap: 7px; }
+.dock-btn { position: relative; }
+.dock-btn.attack { border-color: rgba(255,120,120,.8); background: linear-gradient(rgba(120,24,24,.95), rgba(60,12,12,.95)); }
+.dock-btn.attack span { color: #ffd0d0; }
+.badge { position: absolute; top: -6px; left: -4px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: #e5484d; color: #fff;
+  font-size: 12px; font-weight: 900; display: grid; place-items: center; box-shadow: 0 2px 0 #6b1418; animation: bump .5s ease; }
+.btn .badge, .rep .badge { position: static; display: inline-grid; margin-right: 6px; }
+.pvp { display: block; font-size: 11.5px; font-weight: 800; color: #ffe08a; }
+.pvp .shield { color: #8fd3ff; margin-right: 4px; }
+.battle-sheet { display: flex; flex-direction: column; gap: 10px; }
+.battle-sheet .btn small { font-size: 13px; margin-right: 6px; direction: ltr; }
+.b-me { display: flex; justify-content: space-between; padding: 10px 12px; border-radius: 14px; background: rgba(255,255,255,.06); font-size: 14px; }
+.b-shield { padding: 10px 12px; border-radius: 14px; background: rgba(80,160,255,.14); border: 1px solid rgba(143,211,255,.5); color: #cfeaff; font-size: 13.5px; }
+.b-shield p { margin: 4px 0 0; line-height: 1.6; }
+.b-army { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 8px; }
+.b-rules { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.b-warn { margin: 0; padding: 10px 12px; border-radius: 12px; background: rgba(229,72,77,.15); color: #ffd0d0; font-size: 14px; line-height: 1.7; }
+.loot { direction: ltr; display: inline-flex; align-items: center; gap: 2px; font-weight: 900; white-space: nowrap; }
+.loot .ico { width: 18px; height: 18px; vertical-align: middle; }
+.stars i { font-style: normal; color: rgba(255,255,255,.22); font-size: 15px; }
+.stars i.on { color: #ffd43b; text-shadow: 0 0 6px rgba(255,200,40,.7); }
+.stars.big { display: flex; justify-content: center; gap: 6px; }
+.stars.big i { font-size: 46px; }
+.stars.big i.on { animation: bump .5s ease backwards; }
+.stars.big i.on:nth-child(2) { animation-delay: .2s; } .stars.big i.on:nth-child(3) { animation-delay: .4s; }
+.result h2 { text-align: center; font-size: 28px; }
+.result h2.win { color: #ffd43b; } .result h2.lose { color: #ff9a9a; }
+.b-pct-big { margin: 0; text-align: center; font-size: 22px; font-weight: 900; }
+.b-res { display: flex; gap: 10px; } .b-res > div { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px; border-radius: 14px; background: rgba(255,255,255,.06); }
+.b-res small { color: var(--muted); }
+.b-res .up { color: #8ff0a0; } .b-res .down { color: #ff9a9a; }
+.reps { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.rep { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: rgba(255,255,255,.06); }
+.rep.defense { background: rgba(80,160,255,.1); } .rep.new { border: 1px solid #ff9a9a; }
+.rep > i { font-style: normal; font-size: 24px; }
+.rep-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.rep-main b { font-size: 14px; } .rep-main small { color: var(--muted); }
+.rep .round { width: 40px; height: 40px; font-size: 16px; flex: none; }
+
+#battle { background: #c99a57; z-index: 5; }
+#bcanvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.b-top { position: absolute; top: calc(8px + env(safe-area-inset-top, 0px)); left: 10px; right: 10px; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; pointer-events: none; }
+.b-enemy { display: flex; flex-direction: column; padding: 8px 12px; border-radius: 16px; background: var(--panel); border: 2px solid rgba(255,120,120,.7); max-width: 62%; }
+.b-enemy b { font-size: 16px; } .b-enemy small { color: var(--muted); font-size: 12px; }
+.b-clock { padding: 8px 12px; border-radius: 16px; background: var(--panel); border: 2px solid rgba(242,193,78,.6); font-weight: 900; font-size: 16px; direction: ltr; }
+.b-loot { position: absolute; top: calc(70px + env(safe-area-inset-top, 0px)); right: 10px; display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-radius: 14px; background: var(--panel); pointer-events: none; }
+.b-loot small { color: var(--muted); font-size: 11px; }
+.b-score { position: absolute; top: calc(70px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center;
+  padding: 6px 16px; border-radius: 16px; background: var(--panel); border: 2px solid rgba(242,193,78,.6); pointer-events: none; }
+.b-stars i { font-style: normal; font-size: 26px; color: rgba(255,255,255,.2); margin: 0 2px; } .b-stars i.on { color: #ffd43b; text-shadow: 0 0 8px rgba(255,200,40,.8); }
+.b-stars.pop { animation: bump .5s ease; }
+.b-score b { font-size: 20px; direction: ltr; }
+.b-hint { position: absolute; top: calc(124px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 90vw; padding: 8px 14px; border-radius: 14px;
+  background: rgba(255,248,225,.95); color: #3b2414; font-weight: 800; font-size: 13.5px; text-align: center; pointer-events: none; animation: drop .35s ease; }
+.b-bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 10px calc(10px + var(--safe-b)); background: linear-gradient(transparent, rgba(20,12,6,.85) 30%); }
+.b-troops { display: flex; gap: 8px; overflow-x: auto; padding: 6px 2px 10px; }
+.b-chip { position: relative; flex: none; width: 62px; height: 74px; border-radius: 14px; background: linear-gradient(#f9ecd0, #e3c991); box-shadow: 0 3px 0 #8a6a33; }
+.b-chip.on { outline: 3px solid #ffd43b; transform: translateY(-4px); box-shadow: 0 6px 0 #8a6a33, 0 0 14px rgba(255,212,59,.6); }
+.b-chip.out { filter: grayscale(1) brightness(.7); }
+.b-btns { display: flex; gap: 8px; align-items: center; }
+.b-btns .round { width: 44px; height: 44px; font-size: 18px; flex: none; }
+.b-btns .btn { padding: 10px 12px; font-size: 15px; white-space: nowrap; }
+.b-btns #b-go { flex: 1; } .b-btns small { font-size: 12px; margin-right: 4px; direction: ltr; }
+.b-play { position: absolute; left: 10px; right: 10px; bottom: calc(14px + var(--safe-b)); display: flex; gap: 10px; justify-content: center; }

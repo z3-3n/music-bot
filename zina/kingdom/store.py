@@ -152,6 +152,41 @@ CREATE TABLE IF NOT EXISTS zk2_presets (
     PRIMARY KEY (kingdom, slot)
 );
 """),
+    # المرحلة 3 (الهجوم والدفاع) — إضافات بس. الممالك الموجودة تاخذ حماية اللاعب الجديد من وقت إنشائها.
+    (3, """
+ALTER TABLE zk2_kingdoms ADD COLUMN shield_until REAL NOT NULL DEFAULT 0;
+ALTER TABLE zk2_kingdoms ADD COLUMN shield_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE zk2_kingdoms ADD COLUMN trophies INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE zk2_kingdoms ADD COLUMN busy_until REAL NOT NULL DEFAULT 0;
+UPDATE zk2_kingdoms SET shield_until = created + 259200, shield_kind = 'new' WHERE shield_until = 0;
+CREATE TABLE IF NOT EXISTS zk2_scouts (
+    kingdom  INTEGER PRIMARY KEY,
+    target   INTEGER NOT NULL,
+    seed     INTEGER NOT NULL,
+    name     TEXT NOT NULL,
+    castle   INTEGER NOT NULL,
+    trophies INTEGER NOT NULL,
+    snap     TEXT NOT NULL,
+    pool     TEXT NOT NULL,
+    expires  REAL NOT NULL,
+    created  REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS zk2_battles (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    at       REAL NOT NULL,
+    attacker INTEGER NOT NULL,
+    defender INTEGER NOT NULL,
+    a_name   TEXT NOT NULL,
+    d_name   TEXT NOT NULL,
+    pve      INTEGER NOT NULL DEFAULT 0,
+    sim      INTEGER NOT NULL,
+    input    TEXT NOT NULL,
+    result   TEXT NOT NULL,
+    seen     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS zk2_battles_attacker ON zk2_battles(attacker, id);
+CREATE INDEX IF NOT EXISTS zk2_battles_defender ON zk2_battles(defender, id);
+"""),
 ]
 
 _ADD_COLUMN = re.compile(r"^\s*ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)", re.I)
