@@ -329,37 +329,96 @@
       ctx.restore();
       if (b.job) drawScaffold(b);
     }
-    // ─────────── الجنود بالمعسكر ───────────
+    // ─────────── الجنود: هيكل مشي (رجلين تتحرك بالتناوب + جسم يطلع وينزل ويتمايل) ───────────
+    // الصورة وحدة لكل جندي؛ نقسمها: الجسم فوق، والرجلين (النص اليسار واليمين تحت الورك) كل وحدة تتحرك لحالها.
+    // الخطوة مربوطة بالمسافة اللي مشاها (phase) ← الرجلين ما تنزلق على الأرض.
     const TROOP_H = { giant: 1.4, knight: 1.15, healer: 1.2, wizard: 1.05 };
+    const HIP = { warrior: 0.64, archer: 0.62, giant: 0.66, wizard: 0.68, healer: 0.7, knight: 0.64 };
+    const STRIDE = 0.42;                                    // طول الخطوة (بالمربعات) لكل نص دورة
+    function figure(c, kind, x, y, o) {
+      o = o || {};
+      const h = TH * 1.9 * cam.z * (TROOP_H[kind] || 1) * (o.scale || 1), img = troopImages[kind];
+      const m = Math.max(0, Math.min(1, o.move || 0)), ph = (o.phase || 0) * Math.PI * 2;
+      const sn = Math.sin(ph), cs = Math.cos(ph), tt = performance.now() / 1000;
+      const bob = m * h * 0.035 * Math.abs(cs) + (1 - m) * h * 0.006 * (1 + Math.sin(tt * 2.2 + (o.seed || 0)));
+      const fall = Math.max(0, Math.min(1, o.fall || 0));
+      c.save();
+      c.globalAlpha *= o.alpha == null ? 1 : o.alpha;
+      const sh = 1 - bob / h * 3;                                     // الظل يصغر لما يرتفع
+      c.fillStyle = "rgba(0,0,0,0.26)"; c.beginPath(); c.ellipse(x, y, h * 0.22 * sh, h * 0.08 * sh, 0, 0, Math.PI * 2); c.fill();
+      c.translate(x + (o.lunge || 0), y);
+      if (o.flip) c.scale(-1, 1);
+      if (fall) c.rotate(-fall * 1.35);                               // يطيح على ظهره
+      if (!(img && img.complete && img.naturalWidth)) {
+        c.translate(0, -bob);
+        c.fillStyle = "#2bb3a3"; c.strokeStyle = "#f2c14e"; c.lineWidth = 2;
+        c.beginPath(); c.arc(0, -h * 0.4, h * 0.3, 0, Math.PI * 2); c.fill(); c.stroke();
+        c.font = `${Math.round(h * 0.34)}px system-ui, sans-serif`; c.textAlign = "center"; c.textBaseline = "middle";
+        c.fillStyle = "#fff"; c.fillText(opts.troopEmoji ? opts.troopEmoji(kind) : "⚔️", 0, -h * 0.4);
+        c.restore(); return h;
+      }
+      const W = img.naturalWidth, H = img.naturalHeight, w = W * h / H;
+      const hip = HIP[kind] || 0.64, hipY = -h * (1 - hip), legH = h * (1 - hip), srcHip = H * hip;
+      const A = 0.2 * m, L = h * 0.07 * m;                           // زاوية الرجل وارتفاع الخطوة
+      for (const side of [-1, 1]) {                                   // الرجل اللي ورا أول
+        const swing = side * sn, lift = L * Math.max(0, side * sn);
+        c.save();
+        c.translate(side * w * 0.11, hipY);
+        c.rotate(swing * A);
+        c.translate(0, -lift - bob * 0.35);
+        const sx = side < 0 ? 0 : W / 2;
+        c.drawImage(img, sx, srcHip, W / 2, H - srcHip, (side < 0 ? -w / 2 : 0) - side * w * 0.11, 0, w / 2, legH);
+        c.restore();
+      }
+      c.save();                                                       // الجسم: يطلع وينزل ويتمايل ويميل لقدام
+      c.translate(0, hipY - bob);
+      c.rotate(m * (0.045 * sn + 0.06) + (o.lean || 0));
+      const over = h * 0.05;                                          // يغطي خط الورك
+      c.drawImage(img, 0, 0, W, srcHip + H * 0.05, -w / 2, -hip * h, w, hip * h + over);
+      c.restore();
+      c.restore();
+      return h;
+    }
+    // الجنود بالمعسكر: كل واحد يمشي لنقطة حول النار، يوقف شوي يتلفت، ويمشي لغيرها
+    const walkers = new Map();
+    let walkAt = 0;
+    const WALK_SPEED = { giant: 0.32, knight: 0.42, healer: 0.38 };
+    function rnd(seed) { const v = Math.sin(seed * 12.9898) * 43758.5453; return v - Math.floor(v); }
     function drawTroops(camp, list) {
       if (!list.length || camp.id === hidden || camp.level < 1) return;
-      const s = sizeOf(camp.kind), t = performance.now() / 1000;
+      const s = sizeOf(camp.kind), cx = camp.x + s / 2, cy = camp.y + s / 2;
+      const now = performance.now() / 1000, dt = paused ? 0 : Math.min(0.1, Math.max(0, now - (walkAt || now)));
+      const sector = (Math.PI * 2) / Math.max(1, list.length);
+      const pick = (wk) => {                                 // كل جندي له جهة حول النار (ما يتكدسون)
+        wk.n++;
+        const a = (wk.slot + rnd(wk.seed + wk.n * 7.1)) * sector, r = 0.9 + rnd(wk.seed + wk.n * 3.7) * 0.9;
+        wk.tx = cx + Math.cos(a) * r; wk.ty = cy + Math.sin(a) * r;
+      };
       const spots = list.map((kind, i) => {
-        const seed = (camp.id * 31 + i * 17) % 97;
-        const ring = 0.85 + (i % 3) * 0.38;                     // ثلاث حلقات حول النار
-        const speed = (0.05 + (seed % 7) * 0.012) * (i % 2 ? 1 : -1);
-        const a = seed + t * speed;
-        const tx = camp.x + s / 2 + Math.cos(a) * ring, ty = camp.y + s / 2 + Math.sin(a) * ring;
-        const w = tileToWorld(tx, ty), p = toScreen(w.x, w.y);
-        const dir = -Math.sin(a) * speed + Math.cos(a) * speed;      // اتجاه المشي على الشاشة (يمين/يسار)
-        return { kind, p, flip: dir < 0, bob: Math.abs(Math.sin(t * 6 + seed)) * 2.2 };
-      }).sort((a, b) => a.p.y - b.p.y);
-      for (const q of spots) {
-        const h = TH * 1.9 * cam.z * (TROOP_H[q.kind] || 1), img = troopImages[q.kind];
-        ctx.fillStyle = "rgba(0,0,0,0.25)"; ctx.beginPath(); ctx.ellipse(q.p.x, q.p.y, h * 0.24, h * 0.09, 0, 0, Math.PI * 2); ctx.fill();
-        ctx.save(); ctx.translate(q.p.x, q.p.y - q.bob * cam.z);
-        if (q.flip) ctx.scale(-1, 1);
-        if (img && img.complete && img.naturalWidth) {
-          const w = img.naturalWidth * h / img.naturalHeight;
-          ctx.drawImage(img, -w / 2, -h, w, h);
-        } else {
-          ctx.fillStyle = "#2bb3a3"; ctx.strokeStyle = "#f2c14e"; ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.arc(0, -h * 0.4, h * 0.3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-          ctx.font = `${Math.round(h * 0.34)}px system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-          ctx.fillStyle = "#fff"; ctx.fillText(opts.troopEmoji ? opts.troopEmoji(q.kind) : "⚔️", 0, -h * 0.4);
+        const key = camp.id + ":" + i;
+        let wk = walkers.get(key);
+        if (wk) wk.slot = i;
+        if (!wk || wk.kind !== kind) {
+          const seed = camp.id * 31 + i * 17;
+          wk = { kind, seed, slot: i, n: 0, phase: rnd(seed), idle: rnd(seed + 1) * 3, flip: false };
+          pick(wk); wk.x = wk.tx; wk.y = wk.ty; pick(wk);
+          walkers.set(key, wk);
         }
-        ctx.restore();
-      }
+        let move = 0;
+        if (wk.idle > 0) { wk.idle -= dt; }
+        else {
+          const dx = wk.tx - wk.x, dy = wk.ty - wk.y, d = Math.hypot(dx, dy), step = (WALK_SPEED[kind] || 0.5) * dt;
+          if (d <= step || d < 0.01) { wk.x = wk.tx; wk.y = wk.ty; wk.idle = 1.2 + rnd(wk.seed + wk.n) * 3.5; pick(wk); }
+          else {
+            wk.x += dx / d * step; wk.y += dy / d * step; wk.phase += step / (STRIDE * 2); move = 1;
+            if (Math.abs(dx - dy) > 0.02) wk.flip = (dx - dy) < 0;       // اتجاهه على الشاشة
+          }
+        }
+        wk.move = (wk.move || 0) + (move - (wk.move || 0)) * Math.min(1, dt * 8);   // يبدأ ويوقف بنعومة
+        const w = tileToWorld(wk.x, wk.y);
+        return { kind, p: toScreen(w.x, w.y), wk };
+      }).sort((a, b) => a.p.y - b.p.y);
+      for (const q of spots) figure(ctx, q.kind, q.p.x, q.p.y, { flip: q.wk.flip, phase: q.wk.phase, move: q.wk.move, seed: q.wk.seed, scale: 0.8 });
     }
     function campTroops() {                                  // نوزّع الجنود على المعسكرات (١٢ بالكثير بكل معسكر — للشكل بس)
       const camps = items.filter((b) => b.kind === "army_camp" && b.level >= 1).sort((a, b) => a.id - b.id);
@@ -608,6 +667,7 @@
           if (b.kind === "army_camp" && !b.job) drawTroops(b, (inCamp || (inCamp = campTroops())).get(b.id) || []);
         }
       }
+      walkAt = performance.now() / 1000;                     // ساعة مشي جنود المعسكر (مرة بكل إطار)
       for (const b of list) if (!b.ghost && !b.unit && b.job) drawProgress(b);
       if (armyState) {                                       // الثكنة تدرّب / المختبر يبحث ← شريط ووقت فوقها
         for (const b of list) {
@@ -801,6 +861,8 @@
       pause(v) { paused = !!v; last = performance.now(); },
       troopImage(kind) { const im = troopImages[kind]; return im && im.complete && im.naturalWidth ? im : null; },
       troopHeight(kind) { return TH * 1.9 * cam.z * (TROOP_H[kind] || 1); },
+      figure(c, kind, x, y, o) { return figure(c, kind, x, y, o); },   // رسم جندي بهيكل المشي (للمعركة)
+      stride: STRIDE,
       topOf(id) { const b = byId.get(id); return b ? spriteTop(b) : null; },
       footprint(x, y, s) { return footprintScreen(x, y, s); },
       spawnAt(type, x, y, n, color) { spawn(type, x, y, n, color); },
