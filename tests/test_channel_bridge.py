@@ -13,6 +13,8 @@ from zina import channel_bridge, judgment_game, roles
 CHANNEL = Chat(id=-1007770001, type="channel", title="قناة")
 CH_OWNER = User(id=5150, is_bot=False, first_name="Boss")
 CH_ADMIN = User(id=5160, is_bot=False, first_name="Admin")   # مشرف بالقناة (مو صاحبها)
+CH_ADMIN2 = User(id=5161, is_bot=False, first_name="Admin2")
+SUB = User(id=5170, is_bot=False, first_name="Sub")          # مشترك (مو مشرف)
 
 
 def _admin(user):
@@ -29,6 +31,8 @@ class ChannelBridgeTests(DispatcherHarness):
         channel_bridge._ADMIN_CACHE.clear()
         roles.CHANNEL_IDS.clear()
         judgment_game.GAMES.clear()
+        from zina.online_games.core import GAMES as OG
+        OG.clear()
         await super().asyncSetUp()
 
     async def _fake(self, method, request_timeout=None):
@@ -38,9 +42,13 @@ class ChannelBridgeTests(DispatcherHarness):
         if isinstance(method, M.GetChatMember) and method.chat_id == CHANNEL.id and method.user_id == CH_OWNER.id:
             self.calls.append(method)
             return ChatMemberOwner(user=CH_OWNER, status="creator", is_anonymous=False)
-        if isinstance(method, M.GetChatMember) and method.chat_id == CHANNEL.id and method.user_id == CH_ADMIN.id:
+        if isinstance(method, M.GetChatMember) and method.chat_id == CHANNEL.id and method.user_id in (CH_ADMIN.id, CH_ADMIN2.id):
             self.calls.append(method)
-            return _admin(CH_ADMIN)
+            return _admin(CH_ADMIN if method.user_id == CH_ADMIN.id else CH_ADMIN2)
+        if isinstance(method, M.GetChatMember) and method.chat_id == CHANNEL.id and method.user_id == SUB.id:
+            self.calls.append(method)
+            from aiogram.types import ChatMemberMember
+            return ChatMemberMember(user=SUB, status="member")
         if isinstance(method, M.GetChat) and method.chat_id == CHANNEL.id:
             self.calls.append(method)
             from aiogram.types import ChatFullInfo
@@ -131,6 +139,54 @@ class ChannelBridgeTests(DispatcherHarness):
         out = await self.post("نعم")
         self.assertTrue(out and out[0].text.startswith("⚖️ تم اختيار "), out)
         self.assertEqual(await self.post("نعم يا جماعة"), [])
+
+
+    async def test_challenge_game_in_channel_every_admin_joins_by_name(self):
+        """«المشابه» بالقناة: كل مشرف يدخل باسمه (قبل: كلهم ينحسبون المالك ← «أنت داخل ✅» وما ينضافون)،
+        وأي مشرف يدير اللعبة (الجولات/ابدأ)، والمشترك يلعب بس ما يدير."""
+        from zina.online_games.core import GAMES as OG
+
+        sent = await self.post("المشابه")
+        self.assertTrue(sent)
+        game = next(iter(OG.values()))
+        self.assertEqual(game.players, [])                              # ما ندري مين نشر ← محد ينضاف تلقائي
+        join = f"og:{game.gid}:j"
+        for user in (CH_ADMIN, CH_ADMIN2, CH_OWNER, SUB):
+            answers = await self.press(user, join)
+            self.assertIn("✅ دخلت اللعبة", [a.text for a in answers], user.first_name)
+        self.assertEqual([p.id for p in game.players], [CH_ADMIN.id, CH_ADMIN2.id, CH_OWNER.id, SUB.id])
+        self.assertIn("أنت داخل ✅", [a.text for a in await self.press(CH_ADMIN, join)])
+        self.assertIn("بس اللي بدأ اللعبة يختار عدد الجولات 🙂",
+                      [a.text for a in await self.press(SUB, f"og:{game.gid}:n:15")])
+        self.assertIn("✅ 15 جولة", [a.text for a in await self.press(CH_ADMIN2, f"og:{game.gid}:n:15")])
+        self.assertIn("بس اللي بدأ اللعبة يبدأها.", [a.text for a in await self.press(SUB, f"og:{game.gid}:s")])
+        self.assertEqual(game.phase, "lobby")
+        await self.press(CH_ADMIN, f"og:{game.gid}:s")
+        self.assertEqual((game.phase, game.total), ("play", 15))
+        target = game.target
+        answers = await self.press(CH_ADMIN2, f"og:{game.gid}:c:{game.round}.{target}")
+        self.assertFalse([a for a in answers if a.text and "مو باللعبة" in a.text])
+        self.assertEqual(game.player(CH_ADMIN2.id).score, 1)            # النقطة للمشرف نفسه (مو للمالك)
+        self.assertEqual(game.player(CH_OWNER.id).score, 0)
+        for g in list(OG.values()):
+            await g.cancel("test")
+
+    async def test_channel_admin_leaves_or_cancels_challenge_lobby(self):
+        from zina.online_games.core import GAMES as OG
+
+        await self.post("المشابه")
+        game = next(iter(OG.values()))
+        await self.press(CH_ADMIN, f"og:{game.gid}:j")
+        await self.press(SUB, f"og:{game.gid}:j")
+        self.assertIn("طلعت من اللعبة.", [a.text for a in await self.press(CH_ADMIN, f"og:{game.gid}:x")])
+        self.assertEqual([p.id for p in game.players], [SUB.id])     # اللاعب المشرف يطلع بس
+        await self.press(SUB, f"og:{game.gid}:x")
+        self.assertIn(game.phase, ("lobby",))
+        self.assertIn("انلغت.", [a.text for a in await self.press(CH_ADMIN2, f"og:{game.gid}:x")])   # مشرف مو لاعب ← يلغي
+        self.assertNotIn(game.gid, OG)
+
+    def test_only_game_buttons_keep_own_identity(self):
+        self.assertEqual(channel_bridge.OWN_IDENTITY_PREFIXES, ("og:", "ogm:"))
 
 
 if __name__ == "__main__":
