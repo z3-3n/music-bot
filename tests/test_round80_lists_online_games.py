@@ -73,8 +73,10 @@ class ListTests(unittest.IsolatedAsyncioTestCase):
         for command in og_registry.COMMAND_OF.values():
             self.assertIn(f"• <code>{command}</code>", text)
         self.assertIn("العاب اونلاين", text)
+        self.assertIn("• <code>ارسم وخمن</code>", text)                  # لعبة القروب صارت هنا (مو بالأونلاين)
         self.assertTrue(one_per_row(markup))
-        self.assertEqual(len(markup.inline_keyboard), len(og_registry.KINDS))
+        self.assertEqual(len(markup.inline_keyboard), len(og_registry.KINDS) + 1)
+        self.assertEqual(markup.inline_keyboard[-1][0].callback_data, "wgm:draw")
 
     def test_challenge_menu_renamed_and_vertical(self):
         self.assertNotIn("العاب اونلاين", og_registry.MENU_COMMANDS)
@@ -101,7 +103,10 @@ class ListTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cm.vertical("الأوامر: واحد، اثنين، ثلاثة، أربعة."), "الأوامر:\n• واحد\n• اثنين\n• ثلاثة\n• أربعة")
         self.assertEqual(cm.vertical("جملة عادية، فيها فاصلة."), "جملة عادية، فيها فاصلة.")
         text, _ = await cm.node_view("g_online", 7, 0, -100)
-        self.assertIn("ارسم وخمن", text)
+        self.assertIn("مملكة زينا", text)                               # «العاب اونلاين» = مملكة زينا و ZEENA PLAY
+        self.assertNotIn("ارسم وخمن", text)
+        text, _ = await cm.node_view("g_games", 7, 0, -100)
+        self.assertIn("ارسم وخمن", text)                                # صارت مع ألعاب القروب
 
 
 class WordTests(unittest.TestCase):
@@ -264,11 +269,7 @@ class TelegramTests(Base):
         with patch.object(wg_router, "_games_on", AsyncMock(return_value=True)), \
                 patch.object(rooms, "web_running", return_value=True), \
                 patch.dict(os.environ, {"WEB_PUBLIC_URL": "", "SERVER_IP": ""}):
-            msg = message(".العاب اونلاين", bot=self.bot)
-            await wg_router.web_games_command(msg)
-            text = msg.reply.await_args.args[0]
-            self.assertIn("WEB_PUBLIC_URL", text)
-            self.assertTrue(one_per_row(msg.reply.await_args.kwargs["reply_markup"]))
+            self.assertIsNone(wg_router._CMD.match(".العاب اونلاين"))       # القائمة صارت لـ online_hub
             msg = message("ارسم وخمن", bot=self.bot)
             await wg_router.web_games_command(msg)
             self.assertIn("WEB_PUBLIC_URL", msg.reply.await_args.args[0])
@@ -339,6 +340,8 @@ class DispatcherTests(DispatcherHarness):
                 patch.dict(os.environ, {"WEB_PUBLIC_URL": "http://203.0.113.10:8080"}):
             await self.say(ali, "العاب اونلاين")
             self.assertIn("الألعاب الأونلاين", self.sent()[-1].text)
+            self.assertIn("مملكة زينا", self.sent()[-1].text)
+            self.assertNotIn("<code>ارسم وخمن</code> —", self.sent()[-1].text)
             await self.say(ali, "ارسم وخمن")
             self.assertIn("ارسم وخمن", self.sent()[-1].text)
             self.assertEqual(len(rooms.ROOMS), 1)

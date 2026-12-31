@@ -84,8 +84,17 @@
     bad_deploy: "ترتيب الإنزال غير صحيح", deploy_zone: "ما تقدر تنزل جنود لاصق بالمباني — برا المنطقة الحمراء",
     not_enough_troops: (e) => `ما عندك جنود كفاية من ${troopName(e.kind)} (عندك ${fmt(e.have)})`,
     shield_active: "عندك حماية — وافق إنها تنتهي قبل ما تهاجم لاعب 🛡️", replay_gone: "الإعادة قديمة وما عادت محفوظة",
+    // ورشة الحصار + VIP
+    no_workshop: "ابنِ ورشة الحصار أول (تفتح بقلعة مستوى ٢) 🛠️", unknown_siege: "آلة غير معروفة",
+    siege_locked: (e) => `هذي الآلة تفتح بورشة مستوى ${e.workshop}`,
+    siege_full: (e) => `الورشة مليانة — تخزن ${fmt(e.holds)} آلات بالكثير (طوّرها عشان تخزن أكثر)`,
+    siege_limit: (e) => `تقدر تنزل ${e.limit} آلة حصار بكل هجوم${e.vip ? "" : " — VIP ينزل آلتين 👑"}`,
+    vip_only: "هذي الميزة لـ VIP بس 👑", pay_down: "الدفع مو متاح الحين — جرّب بعد شوي أو اكتب /vip بخاص البوت",
   };
-  function troopName(kind) { const t = ((S.cat && S.cat.troops) || []).find((x) => x.key === kind); return t ? t.name : (kind || ""); }
+  function troopName(kind) {
+    const t = ((S.cat && S.cat.troops) || []).concat((S.cat && S.cat.siege) || []).find((x) => x.key === kind);
+    return t ? t.name : (kind || "");
+  }
   function reasonText(err) {
     const v = REASONS[err && err.reason] || REASONS.server;
     return typeof v === "function" ? v(err) : v;
@@ -175,6 +184,9 @@
     village.setData(S.k.buildings, res.now);
     if (window.ZKArmy) { village.setArmy(window.ZKArmy.villageArmy(), S.k.army); window.ZKArmy.onState(); }
     if (window.ZKBattle) window.ZKBattle.onState();
+    village.setSiege(S.k.siege);
+    if (window.ZKSiege) window.ZKSiege.onState();
+    if (window.ZKVip) window.ZKVip.onState();
     hud(prev);
     if (S.sel != null) {
       const b = S.k.buildings.find((x) => x.id === S.sel);
@@ -183,6 +195,7 @@
   }
   function celebrate(d, prev) {
     if (window.ZKArmy && window.ZKArmy.celebrate(d)) { haptic("ok"); return; }
+    if (window.ZKSiege && window.ZKSiege.celebrate(d)) { haptic("ok"); return; }
     const name = spec(d.kind) ? spec(d.kind).name : "";
     if (d.job === "clear") {
       village.effect(d.id, "done"); village.floatText(d.id, `+${d.gems} 💎`, "#7ff5dc", true);
@@ -247,6 +260,7 @@
     if (l.housing) out.push(`يسع ${l.housing} من الجنود`);
     if (b.kind === "wall") out.push(`الصلابة ${fmt(l.hp)}`);
     if (window.ZKArmy && S.k.army) out.push(...window.ZKArmy.panelLines(b));
+    if (window.ZKSiege && S.k.siege) out.push(...window.ZKSiege.panelLines(b));
     if (s.soon) out.push(`<span class="soon">⏳ ${esc(s.soon)}</span>`);
     return out.join("<br>") || esc(s.desc);
   }
@@ -265,6 +279,7 @@
     } else {
       if (b.cap != null && storedNow(b) >= 1) acts.push(`<button class="act" data-act="collect"><i>${s.produces === "gold" ? "🪙" : "🧪"}</i>جمع<small>${fmt(storedNow(b))}</small></button>`);
       if (window.ZKArmy && S.k.army) { const a = window.ZKArmy.panelAction(b); if (a) acts.push(a); }
+      if (window.ZKSiege && S.k.siege) { const a = window.ZKSiege.panelAction(b); if (a) acts.push(a); }
       const nxt = lvl(b.kind, b.level + 1);
       if (nxt) acts.push(`<button class="act up" data-act="upgrade"><i>⬆️</i>تطوير<small>${costHTML(s.res, nxt.cost)}</small></button>`);
     }
@@ -290,7 +305,8 @@
     if (!b) return;
     haptic("light");
     ({ upgrade: upgradeSheet, info: infoSheet, move: startMove, rotate, speedup: speedupSheet, cancel: cancelSheet, clear: doClear, collect: doCollect,
-      army_train: () => window.ZKArmy.open("train"), army_view: () => window.ZKArmy.open("train"), army_lab: () => window.ZKArmy.open("lab") })[btn.dataset.act](b);
+      army_train: () => window.ZKArmy.open("train"), army_view: () => window.ZKArmy.open("train"), army_lab: () => window.ZKArmy.open("lab"),
+      siege_open: () => window.ZKSiege.open() })[btn.dataset.act](b);
   });
 
   // ─────────── النافذة ───────────
@@ -582,9 +598,11 @@
     research_start: ["⚗️", (e) => `بدأ تطوير ${tn(e.troop)} لمستوى ${e.level}`], researched: ["🧬", (e) => `${tn(e.troop)} صار مستوى ${e.level}`],
     research_cancelled: ["✖️", (e) => `انلغى تطوير ${tn(e.troop)}`], dismissed: ["👋", (e) => `تسرّح ${e.count} ${tn(e.troop)}`],
     battle: ["⚔️", (e) => `هاجمت «${esc(e.name)}»: ${"⭐".repeat(e.stars) || "بدون نجوم"} ${e.pct}% — غنيمة ${fmt((e.loot || {}).gold || 0)} ذهب و${fmt((e.loot || {}).elixir || 0)} إكسير${e.pve ? "" : ` • 🏆 ${e.trophies >= 0 ? "+" : ""}${e.trophies}`}`],
+    siege_built: ["🛠️", (e) => `جاهز بالورشة: ${Object.entries(e.machines || {}).map(([k, n]) => `${n} ${tn(k)}`).join(" و ")}`],
+    vip: ["👑", (e) => `تفعّل VIP — لين ${new Date(e.until * 1000).toLocaleDateString("ar")}`],
     raided: ["🛡️", (e) => `«${esc(e.name)}» هاجمك: ${e.pct}% — خسرت ${fmt((e.lost || {}).gold || 0)} ذهب و${fmt((e.lost || {}).elixir || 0)} إكسير • 🏆 ${e.trophies >= 0 ? "+" : ""}${e.trophies}${e.shield ? ` • 🛡️ حماية ${fmtTime(e.shield)}` : ""}`],
   };
-  function tn(kind) { const t = ((S.cat && S.cat.troops) || []).find((x) => x.key === kind); return esc(t ? t.name : kind); }
+  function tn(kind) { return esc(troopName(kind)); }
   function nm(kind) { return esc((spec(kind) || {}).name || kind); }
   async function logSheet() {
     sheet(`<h2>📜 سجل المملكة</h2><p class="sub">جاري التحميل…</p>`);
@@ -606,7 +624,9 @@
       <p>⚗️ <b>المختبر</b> يطوّر نوع الجندي كله (صحة وضرر أعلى). و📋 <b>التشكيلات</b> تحفظ جيشك المفضل وتدرّب الناقص بضغطة.</p>
       <p>⚔️ <b>الهجوم</b>: «ابحث عن خصم» يجيب لك لاعب بنفس مستواك تقريباً (أو قرية مهجورة). اضغط على الأرض برا المنطقة الحمراء عشان تنزّل جنودك، وبعدين «هجوم!» — المعركة تنحسب بالسيرفر وتتفرج عليها. النجوم: ٥٠٪ • تدمير القلعة • ١٠٠٪.</p>
       <p>🛡️ <b>الدفاع</b>: المدافع والأبراج تضرب المهاجمين، والأسوار تأخرهم، وفخ الرمال مخفي عنهم. أول ٧٢ ساعة عندك حماية — تنتهي لو هاجمت لاعب. ولو انهجمت بقوة تاخذ حماية ١٢–١٦ ساعة. كل هجوم عليك يوصلك تقريره وتقدر تشوف إعادته.</p>
-      <p class="note">الحين: القرية والموارد (المرحلة 1) + الجيش (المرحلة 2) + الهجوم والدفاع (المرحلة 3). التحالفات جاية بالمرحلة 4.</p>
+      <p>🛠️ <b>ورشة الحصار</b> (قلعة ٢): تصنع <b>المنجنيق</b> (يهد المدافع والأبراج من أبعد من مداها — الحل لما الدفاعات تبيد جيشك)، و<b>الكبش</b> (يكسر الأسوار ويروح للقلعة)، و<b>مدفع الحصار</b> (يهد أي مبنى). تنزّلها مع جيشك بالهجوم. بشاشة الهجوم الدوائر الحمراء = مدى الدفاعات.</p>
+      <p>👑 <b>VIP</b> (بنجوم تلجرام ⭐): قوة جيش +١٥٪، تدريب أسرع، آلة حصار زيادة، عين الصقر (تشوف فخاخ الرمال)، ودرع الرمال (الفخ ما يضر).</p>
+      <p class="note">الحين: القرية والموارد (المرحلة 1) + الجيش (المرحلة 2) + الهجوم والدفاع (المرحلة 3) + آلات الحصار و VIP. التحالفات جاية بالمرحلة 4.</p>
     </div>`);
   }
   $("btn-shop").addEventListener("click", () => { haptic("light"); shopSheet(); });
@@ -621,6 +641,11 @@
     const t = now();
     if (S.k.buildings.some((b) => b.job && b.end <= t + 0.3)) refresh();
     if (window.ZKBattle) window.ZKBattle.tick();
+    if (window.ZKSiege) {
+      window.ZKSiege.tick();
+      const due = window.ZKSiege.nextDue();                  // آلة خلص صنعها ← نجيب الحالة
+      if (due != null && due <= t + 0.3 && S.siegeDue !== due) { S.siegeDue = due; refresh(); }
+    }
     if (window.ZKArmy) {
       window.ZKArmy.tick();
       const due = window.ZKArmy.nextDue();                   // وحدة خلص تدريبها / بحث خلص ← نجيب الحالة (مرة لكل موعد)
@@ -645,7 +670,7 @@
     if (!village) {
       village = window.ZKVillage.create($("village"), {
         grid: S.cat.grid, sizeOf, fits, sprites: S.cat.images || [], troopSprites: S.cat.troop_images || [],
-        troopEmoji: (kind) => (((S.cat.troops || []).find((t) => t.key === kind)) || {}).emoji || "⚔️",
+        troopEmoji: (kind) => (((S.cat.troops || []).concat(S.cat.siege || []).find((t) => t.key === kind)) || {}).emoji || "⚔️",
         nameOf: (b) => (spec(b.kind) || {}).name || "", emojiOf: (kind) => (spec(kind) || {}).emoji || "🏠",
         producesOf: (kind) => (S.kinds[kind] || {}).produces,
         onTap: select, onTapEmpty: deselect, onCollect: doCollect,
@@ -725,6 +750,10 @@
   if (window.ZKBattle) {
     window.ZKBattle.init({ S, api, apply, sheet, closeSheet, toast, fail, haptic, fmt, fmtTime, esc, ico, costHTML, rid, now,
       reasonText, refresh, village: () => village });
+  }
+  for (const mod of [window.ZKSiege, window.ZKVip]) {
+    if (mod) mod.init({ S, api, apply, sheet, closeSheet, deselect, toast, fail, haptic, fmt, fmtTime, esc, ico, costHTML, rid, speedupGems,
+      now, reasonText, refresh, village: () => village });
   }
   boot();
 })();

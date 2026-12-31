@@ -6,6 +6,9 @@
   التوازن بعدين ما يخرّب الإعادات القديمة. SIM_VERSION يتغير بس لو تغيّر منطق المحاكاة نفسه.
 • الجنود يمشون خط مستقيم للهدف؛ السور الحي يوقفهم ويضربونه. العملاق يروح للدفاعات أول. الساحر ضرره منطقة.
   المعالجة ما تضرب — تعالج اللي حولها وتلحق الجيش. الفارس درعه يقلل ضرر الدفاعات. فخ الرمال مخفي وينفجر مرة.
+• آلات الحصار وحدات بنفس المحاكاة: المنجنيق مداه أبعد من الدفاعات ويستهدفها، الكبش يروح للقلعة وضربه على الأسوار
+  مضاعف (wall)، ومدفع الحصار يضرب أي مبنى بضرر منطقة. قوة VIP تنضرب بالأرقام وقت الهجوم وتنحفظ باللقطة،
+  و«درع الرمال» (ward) يخلي الفخ ينفجر بدون ضرر — كلها إضافات: المدخلات القديمة تطلع نفس النتيجة بالضبط.
 • النتيجة: نسبة التدمير (المباني بدون الأسوار والفخاخ)، النجوم (٥٠٪، القلعة، ١٠٠٪)، والمدمّر — والغنيمة تنحسب
   بالخدمة (pvp.py) من المدمّر.
 • «الخط الزمني» للواجهة: نقاط مفتاحية لكل جندي (يتحرك/يضرب) + صحة بالتقريب + طلقات الدفاعات + الانهيارات ←
@@ -47,11 +50,27 @@ def snapshot_buildings(buildings: list[dict]) -> list[dict]:
     return out
 
 
-def troop_stats(kind: str, level: int) -> dict:
+def _boost(value, boost: float):
+    return int(round(value * (1 + boost))) if boost else value
+
+
+def troop_stats(kind: str, level: int, boost: float = 0.0) -> dict:
+    """boost: زيادة القوة (VIP) على الصحة والضرر والعلاج — تنحفظ باللقطة ← الإعادة نفسها."""
     t, lv = C.TROOPS[kind], C.troop_level(kind, level)
-    return {"level": level, "hp": lv["hp"], "dps": lv["dps"], "heal": lv.get("heal", 0), "speed": t["speed"],
+    return {"level": level, "hp": _boost(lv["hp"], boost), "dps": _boost(lv["dps"], boost),
+            "heal": _boost(lv.get("heal", 0), boost), "speed": t["speed"],
             "range": t["range"], "target": t["target"], "splash": t.get("splash", 0), "armor": t.get("armor", 0),
             "hit": t["hit"]}
+
+
+def siege_stats(kind: str, level: int, boost: float = 0.0) -> dict:
+    """أرقام آلة حصار بمستوى الورشة (نفس شكل troop_stats + wall + siege)."""
+    m = C.SIEGE[kind]
+    level = max(1, min(level, len(m["levels"])))
+    lv = C.siege_level(kind, level)
+    return {"level": level, "hp": _boost(lv["hp"], boost), "dps": _boost(lv["dps"], boost), "heal": 0,
+            "speed": m["speed"], "range": m["range"], "target": m["target"], "splash": m["splash"],
+            "armor": m["armor"], "hit": m["hit"], "wall": m["wall"], "siege": True}
 
 
 def visible(snap: list[dict]) -> list[dict]:
@@ -125,8 +144,10 @@ def _r(v: float, n: int = 2) -> float:
     return round(v + 0.0, n)
 
 
-def simulate(snap: list[dict], troops: dict[str, dict], deploys: list[list], seconds: float | None = None) -> dict:
-    """snap: مباني اللقطة. troops: {النوع: troop_stats}. deploys: [[النوع، x، y], …] بالترتيب.
+def simulate(snap: list[dict], troops: dict[str, dict], deploys: list[list], seconds: float | None = None,
+             ward: bool = False) -> dict:
+    """snap: مباني اللقطة. troops: {النوع: troop_stats/siege_stats}. deploys: [[النوع، x، y], …] بالترتيب.
+    ward: «درع الرمال» (VIP) — الفخ ينفجر بس ما يضر.
     يرجع {"summary": …, "timeline": …}."""
     dt = C.BATTLE_TICK
     limit = int(round((seconds or C.BATTLE_SECONDS) / dt))
@@ -194,6 +215,10 @@ def simulate(snap: list[dict], troops: dict[str, dict], deploys: list[list], sec
         pool = [b for b in blds if b.alive and b.counted]
         if u.st["target"] == "defense":
             pool = [b for b in pool if b.defense] or pool
+        elif u.st["target"] == "defense_only":       # (المنجنيق) الدفاعات بس — لو خلصت يوقف
+            pool = [b for b in pool if b.defense]
+        elif u.st["target"] == "castle":
+            pool = [b for b in pool if b.kind == "castle"] or pool
         for b in pool:
             d = b.dist(u.x, u.y)
             if best is None or d < best_d - EPS:
@@ -215,12 +240,13 @@ def simulate(snap: list[dict], troops: dict[str, dict], deploys: list[list], sec
             if u.cd <= EPS:
                 u.cd += u.st["hit"]
                 amount = u.st["dps"] * u.st["hit"]
+                wall_x = u.st.get("wall", 1.0)              # (آلات الحصار) ضرر مضاعف على الأسوار
                 if u.st["splash"]:
                     for b in blds:
                         if b.alive and not b.trap and (b is tgt or b.dist(tgt.cx, tgt.cy) <= u.st["splash"] + EPS):
-                            damage_building(b, amount, t)
+                            damage_building(b, amount * (wall_x if b.kind == "wall" else 1.0), t)
                 else:
-                    damage_building(tgt, amount, t)
+                    damage_building(tgt, amount * (wall_x if tgt.kind == "wall" else 1.0), t)
             return
         if u.state != "move":
             key(u, t, "move", 0)
@@ -303,7 +329,7 @@ def simulate(snap: list[dict], troops: dict[str, dict], deploys: list[list], sec
             if any(u.alive and math.hypot(u.x - trap.cx, u.y - trap.cy) <= spec["trigger"] + EPS for u in alive):
                 trap.alive = False
                 sprung.append([_r(t, 1), trap.id])
-                for u in alive:
+                for u in ([] if ward else alive):
                     if u.alive and math.hypot(u.x - trap.cx, u.y - trap.cy) <= spec["splash"] + EPS:
                         damage_unit(u, spec["damage"], t)
         alive = [u for u in alive if u.alive]
@@ -326,8 +352,8 @@ def simulate(snap: list[dict], troops: dict[str, dict], deploys: list[list], sec
         tick += 1
         if destroyed_counted >= total and total:
             break
-        if next_plan >= len(plan) and not any(u.alive and not u.st["heal"] for u in units):
-            break
+        if next_plan >= len(plan) and not any(u.alive and not u.st["heal"] and u.state != "idle" for u in units):
+            break                                   # ما بقى أحد يضرب (ماتوا أو واقفين بلا هدف — مثل المنجنيق بعد الدفاعات)
     end = tick * dt
     for b in blds:
         if b.log and b.alive and b.log[-1][1] != int(math.ceil(b.hp)):
@@ -345,6 +371,8 @@ def simulate(snap: list[dict], troops: dict[str, dict], deploys: list[list], sec
         "duration": _r(end, 1), "deployed": len(units), "lost": sum(1 for u in units if not u.alive),
         "traps": [tid for _t, tid in sprung], "sim": SIM_VERSION,
     }
+    if ward:
+        summary["ward"] = True
     timeline = {
         "v": SIM_VERSION, "dur": _r(end, 1), "tick": dt,
         "units": [{"i": u.i, "k": u.kind, "l": u.st["level"], "hp": int(u.max), "p": u.keys, "h": u.log,
@@ -352,6 +380,8 @@ def simulate(snap: list[dict], troops: dict[str, dict], deploys: list[list], sec
         "hp": {str(b.id): b.log for b in blds if b.log},
         "shots": shots, "fall": fallen, "traps": sprung,
     }
+    if ward:
+        timeline["ward"] = True
     return {"summary": summary, "timeline": timeline}
 
 

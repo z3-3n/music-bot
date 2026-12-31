@@ -23,6 +23,8 @@ from pathlib import Path
 from zina.kingdom import config as C
 from zina.kingdom import army as A
 from zina.kingdom import pvp as P
+from zina.kingdom import siege as SG
+from zina.kingdom import vip as V
 from zina.kingdom import legacy_backup, names
 from zina.kingdom.errors import KingdomError
 from zina.kingdom.store import Store
@@ -115,7 +117,7 @@ def refund(paid: dict) -> dict[str, int]:
     return {res: int(amount * C.CANCEL_REFUND) for res, amount in paid.items() if int(amount * C.CANCEL_REFUND) > 0}
 
 
-class Service(A.ArmyMixin, P.PvpMixin):
+class Service(A.ArmyMixin, P.PvpMixin, SG.SiegeMixin, V.VipMixin):
     def __init__(self, store: Store | None = None, legacy_dir: Path | None = None):
         self.store = store or Store()
         self.legacy_dir = legacy_dir if legacy_dir is not None else (
@@ -126,6 +128,7 @@ class Service(A.ArmyMixin, P.PvpMixin):
         self.clock = time.time                      # الاختبارات تقدر تقدّم الوقت
         self._fresh: dict = {}                      # آخر خطوط زمنية للمعارك (ترجع مع رد الهجوم بدون ما تنحفظ)
         self._replay_at: dict = {}
+        self._invoices: dict = {}                   # روابط فواتير VIP (مؤقتة)
 
     # ─────────── التشغيل ───────────
     @property
@@ -259,6 +262,7 @@ class Service(A.ArmyMixin, P.PvpMixin):
                               {"kind": b["kind"], "level": b["level"]}, end)
             done.append({"id": b["id"], "kind": b["kind"], "job": job, "level": b["level"]})
         done += await self._settle_army(k, buildings, now)
+        done += await self._settle_siege(k, buildings, now)
         if now > k["tick"]:
             k["tick"] = now
             await self.store.run("UPDATE zk2_kingdoms SET tick=? WHERE id=?", (now, k["id"]))
@@ -269,6 +273,8 @@ class Service(A.ArmyMixin, P.PvpMixin):
         view = self._view(k, buildings, now)
         view["army"] = self._army_view(k, buildings, await self._army(k["id"]), now)
         view["pvp"] = await self._pvp_view(k, castle_level(buildings), now)
+        view["vip"] = await self._vip_view(k["owner"], now)
+        view["siege"] = self._siege_view(buildings, await self._siege(k["id"]), view["vip"]["active"], now)
         return view
 
     @staticmethod
@@ -364,7 +370,17 @@ class Service(A.ArmyMixin, P.PvpMixin):
                        "loot_pct": C.LOOT_PCT, "collector_pct": C.COLLECTOR_LOOT_PCT,
                        "trophies": {"win": C.TROPHY_WIN_BASE, "star": C.TROPHY_PER_STAR, "loss": C.TROPHY_LOSS},
                        "defenses": list(C.DEFENSES), "traps": list(C.TRAPS)},
-            "troop_hit": {key: t["hit"] for key, t in C.TROOPS.items()},
+            "troop_hit": {**{key: t["hit"] for key, t in C.TROOPS.items()},
+                          **{key: m["hit"] for key, m in C.SIEGE.items()}},
+            "siege": [{"key": key, **{f: m[f] for f in ("name", "emoji", "time", "speed", "range", "target", "hit",
+                                                         "splash", "armor", "wall", "desc", "ability")},
+                       "levels": [dict(lv) for lv in m["levels"]], "unlock": C.siege_unlock(key)}
+                      for key, m in C.SIEGE.items()],
+            "siege_rules": {"per_attack": C.SIEGE_PER_ATTACK, "queue": C.SIEGE_QUEUE_MAX},
+            "vip": {"plans": [{"key": key, "stars": p["stars"], "days": p["days"], "sub": p["sub"], "title": p["title"],
+                               "desc": p["desc"]} for key, p in C.VIP_PLANS.items()],
+                    "perks": [list(x) for x in C.VIP_PERKS], "power": C.VIP_POWER, "speed": C.VIP_TRAIN_SPEED,
+                    "siege_extra": C.VIP_SIEGE_EXTRA},
         }
 
     # ─────────── الاسم والإنشاء ───────────

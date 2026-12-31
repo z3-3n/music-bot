@@ -76,6 +76,7 @@ from zina.rank_commands import router as rank_router
 from zina.call_all import router as call_all_router
 from zina.online_games import router as online_games_router
 from zina.web_games.router import router as web_games_router
+from zina.online_hub import router as online_hub_router
 from zina.whispers import router as whispers_router
 from zina.social import SocialObserverMiddleware, start_social, stop_social
 from zina.social.conversation import ConversationMiddleware as NayaConversationMiddleware, ZeenaReactionTracker
@@ -94,6 +95,7 @@ from zina.updater import router as updater_router
 from zina.gamehub.router import router as gamehub_router
 from zina.gamehub.play.router import router as gamehub_play_router
 from zina.kingdom.router import router as kingdom_router
+from zina.kingdom.payments import router as kingdom_pay_router
 from zina.developer_profile import router as developer_profile_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
@@ -192,6 +194,8 @@ def build_dispatcher() -> Dispatcher:
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
     # تسجيل المشتركين الجدد (/start بالخاص) ثم يكمل لباقي المعالجات
+    # ⭐ مدفوعات مملكة زينا (VIP بنجوم تلجرام): أول راوتر — رسائل الدفع ما يمسكها غيره (يمسك بس فواتير zk1:)
+    dp.include_router(kingdom_pay_router)
     dp.include_router(owner_notify_router)
     # 📣 الإذاعة و🔄 التحديث: لمالك البوت بس (غيره ما ينمسك)
     dp.include_router(broadcast_router)
@@ -223,7 +227,9 @@ def build_dispatcher() -> Dispatcher:
     # 🎮 R66 الألعاب الأونلاين: أوامرها مطابقة بالضبط، والنص بس من صاحب الدور بلعبة شغالة
     dp.include_router(online_games_router)
     dp.include_router(kingdom_router)              # 🏰 ZEENA KINGDOM: «المملكة» ← زر اللعبة (مشروع مستقل)
-    # 🌐 R80 الألعاب الأونلاين بالمتصفح («العاب اونلاين»، «ارسم وخمن») — أوامر مطابقة بالضبط
+    # 🌐 «العاب اونلاين» = الألعاب الأونلاين الحقيقية (مملكة زينا + ZEENA PLAY) — نص مطابق بالضبط
+    dp.include_router(online_hub_router)
+    # 🎨 R80 «ارسم وخمن» (لعبة القروب بالمتصفح، ضمن قائمة «الالعاب») — أمر مطابق بالضبط
     dp.include_router(web_games_router)
     dp.include_router(group_controls_router)
     dp.include_router(contests_router)

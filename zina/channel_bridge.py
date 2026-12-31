@@ -81,12 +81,19 @@ async def _is_channel_admin(bot, chat_id: int, user_id: int) -> bool:
     return ok
 
 
+# أزرار «ألعاب التحدي» (og: اللعب/الدخول، ogm: قائمتها): كل مشرف يلعب باسمه — لو انحسب للمالك كان كل المشرفين
+# يصيرون لاعب واحد («أنت داخل ✅» وما ينضافون). صلاحيات إدارة اللعبة للمشرفين بالقناة: online_games.router.
+OWN_IDENTITY_PREFIXES = ("og:", "ogm:")
+
+
 class ChannelCallbackMiddleware(BaseMiddleware):
     """بالقناة: ضغط أي مشرف ينحسب لمالك القناة (نفس قاعدة المنشورات)، عشان أزرار «صاحب الأمر» والمسودات تشتغل.
-    المشتركين (مو مشرفين) يبقون بأسمائهم (تصويت/ألعاب)، والزر اللي فيه آيدي المشرف نفسه يبقى له."""
+    المشتركين (مو مشرفين) يبقون بأسمائهم (تصويت/ألعاب)، والزر اللي فيه آيدي المشرف نفسه يبقى له،
+    وأزرار ألعاب التحدي (OWN_IDENTITY_PREFIXES) تبقى باسم اللي ضغط."""
 
     async def __call__(self, handler, event, data):
-        if isinstance(event, CallbackQuery) and event.message and event.from_user and event.data:
+        if (isinstance(event, CallbackQuery) and event.message and event.from_user and event.data
+                and not event.data.startswith(OWN_IDENTITY_PREFIXES)):
             chat = getattr(event.message, "chat", None)
             if chat is not None and chat.type == "channel":
                 from zina.roles import remember_channel

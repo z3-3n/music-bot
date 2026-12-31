@@ -11,6 +11,9 @@
   تنخصم من الخصم فعلاً (بحد اللي عنده وقتها) وتنضاف لك لين حد مخازنك. كل شي بسجل الموارد (zk2_ledger).
 • الحماية: اللاعب الجديد عنده ٧٢ ساعة حماية. تنتهي لو هاجم لاعب (مو قرية مهجورة) — والواجهة توضح القاعدة
   ويلزم تأكيد (drop_shield) قبل. اللي ينهجم عليه بقوة ياخذ حماية (٤٠٪ ← ١٢ ساعة، ٨٠٪ ← ١٦ ساعة).
+• آلات الحصار (من الورشة) تنزل مع الجيش بنفس الطلب: بالكثير SIEGE_PER_ATTACK بكل هجوم (VIP: +VIP_SIEGE_EXTRA).
+• VIP: قوة +VIP_POWER بأرقام الجنود والآلات (تنحفظ باللقطة)، «عين الصقر» (الفخاخ تبان بالاستكشاف)، و«درع الرمال»
+  (sand_ward: الفخ ينفجر بس ما يضر). غير الـVIP لو طلب الدرع ← vip_only. كله يتأكد منه السيرفر.
 • تقرير الدفاع يوصل للمدافع (zk2_battles + حدث)، والإعادة لأي طرف من المعركة تنحسب من جديد من المدخلات.
 • كل شي عبر _write (rid، معاملة وحدة، سجل العمليات) ← نفس الطلب مرتين = معركة وحدة.
 """
@@ -72,7 +75,8 @@ def parse_deploys(raw, snap: list[dict]) -> list[list]:
         raise KingdomError("bad_deploy")
     out = []
     for i, item in enumerate(raw):
-        if not (isinstance(item, list) and len(item) == 3 and item[0] in C.TROOPS
+        if not (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
+                and (item[0] in C.TROOPS or item[0] in C.SIEGE)
                 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in item[1:])):
             raise KingdomError("bad_deploy", index=i)
         x, y = round(float(item[1]), 1), round(float(item[2]), 1)
@@ -115,11 +119,16 @@ class PvpMixin:
         await self.store.run("DELETE FROM zk2_scouts WHERE kingdom=?", (kid,))
 
     @staticmethod
-    def _scout_view(sc: dict, now: float) -> dict:
+    def _scout_view(sc: dict, now: float, vip: bool = False) -> dict:
         snap = json.loads(sc["snap"])
-        return {"name": sc["name"], "castle": sc["castle"], "trophies": sc["trophies"], "pve": not sc["target"],
-                "buildings": BT.visible(snap), "loot": pool_total(json.loads(sc["pool"])),
-                "expires": sc["expires"], "left": max(0.0, sc["expires"] - now)}
+        out = {"name": sc["name"], "castle": sc["castle"], "trophies": sc["trophies"], "pve": not sc["target"],
+               "buildings": BT.visible(snap), "loot": pool_total(json.loads(sc["pool"])),
+               "expires": sc["expires"], "left": max(0.0, sc["expires"] - now), "hawk": vip}
+        if vip:                                     # VIP «عين الصقر»: الفخاخ المخفية تبان (لغير الـVIP ما تنرسل أصلاً)
+            out["traps"] = [{"id": b["id"], "kind": b["kind"], "x": b["x"], "y": b["y"], "s": b["s"],
+                             "trigger": b.get("trigger", 0), "splash": b.get("splash", 0)}
+                            for b in snap if b["kind"] in C.TRAPS]
+        return out
 
     async def _pvp_view(self, k: dict, castle: int, now: float) -> dict:
         unseen = await self.store.one("SELECT COUNT(*) FROM zk2_battles WHERE defender=? AND seen=0", (k["id"],))
@@ -147,7 +156,8 @@ class PvpMixin:
 
         async def run(k, buildings, now, body):
             army = await self._army(k["id"])
-            if not any(t["count"] for t in army["troops"].values()):
+            siege = await self._siege(k["id"])
+            if not any(t["count"] for t in army["troops"].values()) and not any(siege["machines"].values()):
                 raise KingdomError("no_army")
             castle = _castle(buildings)
             prev = await self._scout(k["id"])
@@ -177,7 +187,7 @@ class PvpMixin:
                   "pool": self.store.dumps(pool), "expires": now + C.SCOUT_TTL, "created": now}
             await self.store.run(f"INSERT INTO zk2_scouts({', '.join(SCOUT_COLS)}) VALUES({', '.join('?' * len(SCOUT_COLS))})",
                                  tuple(sc[c] for c in SCOUT_COLS))
-            return {"scout": self._scout_view(sc, now), "cost": cost}
+            return {"scout": self._scout_view(sc, now, await self._vip_active(k["owner"], now)), "cost": cost}
         return await self._write(user, body, "find_opponent", run)
 
     async def scout(self, uid: int) -> dict:
@@ -187,7 +197,8 @@ class PvpMixin:
                 raise KingdomError("no_kingdom")
             sc = await self._scout(k["id"])
             now = self.clock()
-            return {"scout": self._scout_view(sc, now) if sc and sc["expires"] > now else None, "now": now}
+            vip = await self._vip_active(uid, now)
+            return {"scout": self._scout_view(sc, now, vip) if sc and sc["expires"] > now else None, "now": now}
 
     async def leave_battle(self, user: dict, body: dict) -> dict:
         async def run(k, buildings, now, body):
@@ -208,12 +219,22 @@ class PvpMixin:
             snap = json.loads(sc["snap"])
             deploys = parse_deploys(body.get("deploys"), snap)
             army = await self._army(k["id"])
+            siege = await self._siege(k["id"])
+            vip = await self._vip_active(k["owner"], now)
             used: dict[str, int] = {}
             for kind, _x, _y in deploys:
                 used[kind] = used.get(kind, 0) + 1
             for kind, n in used.items():
-                if army["troops"][kind]["count"] < n:
-                    raise KingdomError("not_enough_troops", kind=kind, have=army["troops"][kind]["count"])
+                have = siege["machines"][kind] if kind in C.SIEGE else army["troops"][kind]["count"]
+                if have < n:
+                    raise KingdomError("not_enough_troops", kind=kind, have=have)
+            machines = sum(n for kind, n in used.items() if kind in C.SIEGE)
+            limit = C.SIEGE_PER_ATTACK + (C.VIP_SIEGE_EXTRA if vip else 0)
+            if machines > limit:
+                raise KingdomError("siege_limit", limit=limit, vip=vip)
+            ward = body.get("sand_ward") is True
+            if ward and not vip:
+                raise KingdomError("vip_only")
             pve = not sc["target"]
             target = None
             if not pve:
@@ -222,8 +243,11 @@ class PvpMixin:
                 target = await self._kingdom_by_id(sc["target"])
                 if target is None:
                     raise KingdomError("target_gone")
-            troops = {kind: BT.troop_stats(kind, army["troops"][kind]["level"]) for kind in used}
-            sim = await asyncio.to_thread(BT.simulate, snap, troops, deploys)
+            boost = C.VIP_POWER if vip else 0.0
+            mlevel = max(1, max((b["level"] for b in buildings if b["kind"] == "siege_workshop"), default=1))
+            troops = {kind: (BT.siege_stats(kind, mlevel, boost) if kind in C.SIEGE
+                             else BT.troop_stats(kind, army["troops"][kind]["level"], boost)) for kind in used}
+            sim = await asyncio.to_thread(BT.simulate, snap, troops, deploys, None, ward)
             summary = sim["summary"]
             for kind, n in used.items():
                 await self.store.run("UPDATE zk2_troops SET count=count-? WHERE kingdom=? AND kind=?", (n, k["id"], kind))
@@ -231,7 +255,7 @@ class PvpMixin:
                 "INSERT INTO zk2_battles(at, attacker, defender, a_name, d_name, pve, sim, input, result, seen) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (now, k["id"], target["id"] if target else 0, k["name"], sc["name"], int(pve), BT.SIM_VERSION,
-                 self.store.dumps({"snap": snap, "troops": troops, "deploys": deploys}), "{}", int(pve)))
+                 self.store.dumps({"snap": snap, "troops": troops, "deploys": deploys, "ward": ward}), "{}", int(pve)))
             ref = f"battle:{bid}"
             destroyed = {str(i) for i in summary["destroyed"]}
             pool = json.loads(sc["pool"])
@@ -292,7 +316,8 @@ class PvpMixin:
             result = {"id": bid, "pve": pve, "name": sc["name"], "pct": summary["pct"], "stars": summary["stars"],
                       "castle": summary["castle"], "loot": loot, "lost": taken, "trophies": trophies,
                       "d_trophies": d_delta, "duration": summary["duration"], "deployed": summary["deployed"],
-                      "used": used, "shield_dropped": dropped}
+                      "used": used, "shield_dropped": dropped, "vip": vip, "ward": ward,
+                      "ward_saved": len(summary["traps"]) if ward else 0}
             await self.store.run("UPDATE zk2_battles SET result=? WHERE id=?", (self.store.dumps(result), bid))
             await self._event(k["id"], "battle", {"name": sc["name"], "pct": summary["pct"], "stars": summary["stars"],
                                                   "loot": loot, "trophies": trophies, "pve": pve, "battle": bid}, now)
@@ -358,7 +383,8 @@ class PvpMixin:
         if not raw or sim != BT.SIM_VERSION:
             raise KingdomError("replay_gone")
         data = json.loads(raw)
-        out = await asyncio.to_thread(BT.simulate, data["snap"], data["troops"], data["deploys"])
+        out = await asyncio.to_thread(BT.simulate, data["snap"], data["troops"], data["deploys"], None,
+                                      bool(data.get("ward")))
         return {"timeline": out["timeline"], "battle": json.loads(result or "{}"),
                 "arena": self._arena(data["snap"], out["summary"]["traps"], k["id"] != attacker),
                 "role": "attack" if k["id"] == attacker else "defense", "attacker": a_name}

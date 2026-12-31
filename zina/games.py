@@ -375,7 +375,10 @@ def games_list_view():
     """R80: قائمة الألعاب واحدة تحت الثانية (مو ورا بعض)، وألعاب التحدي ضمنها بأزرار (كل زر بسطر)."""
     from aiogram.types import InlineKeyboardMarkup
 
+    from aiogram.types import InlineKeyboardButton
+
     from zina.online_games.router import challenge_buttons, challenge_lines
+    from zina.web_games.draw import DrawGuess
 
     by_target: dict[str, list[str]] = {}
     for alias, target in GAME_ALIASES.items():
@@ -402,9 +405,14 @@ def games_list_view():
         "🕹 <b>ألعاب التحدي</b> (اضغط زر اللعبة تحت):",
         *challenge_lines(),
         "",
-        "🌐 <b>الألعاب الأونلاين بالمتصفح:</b> <code>العاب اونلاين</code>",
+        "🎨 <b>لعبة للقروب كله</b> (كل واحد يلعب من جواله):",
+        f"• <code>{DrawGuess.title}</code> — {DrawGuess.rules}",
+        "",
+        "🌐 <b>الألعاب الأونلاين</b> (مملكة زينا و ZEENA PLAY): <code>العاب اونلاين</code>",
     ]
-    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=challenge_buttons())
+    rows = challenge_buttons() + [[InlineKeyboardButton(text=f"{DrawGuess.emoji} {DrawGuess.title}",
+                                                        callback_data=f"wgm:{DrawGuess.kind}")]]
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 @router.message(F.text.regexp(

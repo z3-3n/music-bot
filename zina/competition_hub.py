@@ -1659,6 +1659,13 @@ async def competition_private_start(message: Message):
         return
     from zina.kingdom import router as kingdom_router
 
+    from zina import online_hub
+
+    if payload == online_hub.START_PAYLOAD:                   # 🌐 «العاب اونلاين» من القروب ← أزرار الألعاب بالخاص
+        await online_hub.send_private(message)
+        if lines:
+            await message.answer("🗳 <b>أصواتك</b>\n" + "\n".join(lines))
+        return
     if payload == kingdom_router.START_PAYLOAD:                # 🏰 ZEENA KINGDOM: من زر القروب
         await kingdom_router.send_entry(message)
         if lines:

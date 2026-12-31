@@ -12,6 +12,10 @@
 
 المرحلة 2 (الجيش): zk2_troops (مستوى البحث + العدد الجاهز لكل جندي)، zk2_queue (طابور الثكنة؛ وقت وتكلفة
 كل وحدة محفوظة وقت الطلب)، zk2_research (بحث المختبر الشغال — واحد بالكثير)، zk2_presets (تشكيلات محفوظة).
+
+الترقية 4: آلات الحصار تنحفظ بنفس zk2_troops (نوعها غير الجنود) وطابور الورشة zk2_siege_queue (بداية ونهاية
+كل آلة محسوبة وقت الطلب)؛ و VIP: zk2_players.vip_until/vip_sub، و zk2_payments.granted (كم ثانية VIP عطت
+الدفعة ← الاسترجاع يشيلها بالضبط) و refunded_at.
 """
 from __future__ import annotations
 
@@ -186,6 +190,22 @@ CREATE TABLE IF NOT EXISTS zk2_battles (
 );
 CREATE INDEX IF NOT EXISTS zk2_battles_attacker ON zk2_battles(attacker, id);
 CREATE INDEX IF NOT EXISTS zk2_battles_defender ON zk2_battles(defender, id);
+"""),
+    # آلات الحصار + VIP بنجوم تلجرام — إضافات بس (ولا عمود ينحذف)
+    (4, """
+ALTER TABLE zk2_players ADD COLUMN vip_until REAL NOT NULL DEFAULT 0;
+ALTER TABLE zk2_players ADD COLUMN vip_sub TEXT NOT NULL DEFAULT '';
+ALTER TABLE zk2_payments ADD COLUMN granted REAL NOT NULL DEFAULT 0;
+ALTER TABLE zk2_payments ADD COLUMN refunded_at REAL NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS zk2_siege_queue (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    kingdom INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    start   REAL NOT NULL,
+    end     REAL NOT NULL,
+    cost    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS zk2_siege_queue_kingdom ON zk2_siege_queue(kingdom, id);
 """),
 ]
 

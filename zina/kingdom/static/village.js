@@ -52,7 +52,7 @@
       img.onload = () => { troopImages[kind] = img; };
       img.src = base + "troop_" + kind + ".webp";
     }
-    let troops = [], armyState = null;                     // الجنود الجاهزين (يتمشون بالمعسكر) + حالة الطابور/البحث
+    let troops = [], armyState = null, siegeState = null;                     // الجنود الجاهزين (يتمشون بالمعسكر) + حالة الطابور/البحث
 
     // ─────────── الإحداثيات ───────────
     const tileToWorld = (tx, ty) => ({ x: (tx - ty) * TW / 2, y: (tx + ty) * TH / 2 });
@@ -332,8 +332,9 @@
     // ─────────── الجنود: هيكل مشي (رجلين تتحرك بالتناوب + جسم يطلع وينزل ويتمايل) ───────────
     // الصورة وحدة لكل جندي؛ نقسمها: الجسم فوق، والرجلين (النص اليسار واليمين تحت الورك) كل وحدة تتحرك لحالها.
     // الخطوة مربوطة بالمسافة اللي مشاها (phase) ← الرجلين ما تنزلق على الأرض.
-    const TROOP_H = { giant: 1.4, knight: 1.15, healer: 1.2, wizard: 1.05 };
-    const HIP = { warrior: 0.64, archer: 0.62, giant: 0.66, wizard: 0.68, healer: 0.7, knight: 0.64 };
+    const TROOP_H = { giant: 1.4, knight: 1.15, healer: 1.2, wizard: 1.05, catapult: 1.3, ram: 1.25, siege_cannon: 1.2 };
+    const HIP = { warrior: 0.64, archer: 0.62, giant: 0.66, wizard: 0.68, healer: 0.7, knight: 0.64, catapult: 1, ram: 1, siege_cannon: 1 };
+    const RIGID = { catapult: 1, ram: 1, siege_cannon: 1 };       // آلات الحصار: قطعة وحدة على عجلات (بدون رجول)
     const STRIDE = 0.42;                                    // طول الخطوة (بالمربعات) لكل نص دورة
     function figure(c, kind, x, y, o) {
       o = o || {};
@@ -358,6 +359,13 @@
         c.restore(); return h;
       }
       const W = img.naturalWidth, H = img.naturalHeight, w = W * h / H;
+      if (RIGID[kind]) {                                              // تتدحرج: هزة خفيفة مع المشي
+        c.translate(0, -bob * 0.5);
+        c.rotate(m * 0.03 * sn + (o.lean || 0));
+        c.drawImage(img, -w / 2, -h, w, h);
+        c.restore();
+        return h;
+      }
       const hip = HIP[kind] || 0.64, hipY = -h * (1 - hip), legH = h * (1 - hip), srcHip = H * hip;
       const A = 0.2 * m, L = h * 0.07 * m;                           // زاوية الرجل وارتفاع الخطوة
       for (const side of [-1, 1]) {                                   // الرجل اللي ورا أول
@@ -682,6 +690,20 @@
           }
         }
       }
+      if (siegeState) {                                      // ورشة الحصار: الآلات الجاهزة جنبها + شريط الصنع
+        for (const b of list) {
+          if (b.ghost || b.unit || b.job || b.level < 1 || b.kind !== "siege_workshop" || b.id === hidden) continue;
+          const parked = Object.entries(siegeState.machines || {}).flatMap(([k, n]) => Array(Math.min(n, 4)).fill(k)).slice(0, 4);
+          const s = sizeOf(b.kind);
+          parked.forEach((k, i) => {
+            const w = tileToWorld(b.x + s + 0.35, b.y + 0.5 + i * (s - 0.6) / Math.max(1, parked.length - 1 || 1));
+            const p = toScreen(w.x, w.y);
+            figure(ctx, k, p.x, p.y, { scale: 0.62, seed: b.id + i, flip: true });
+          });
+          const q = siegeState.queue || [];
+          if (q.length) drawBar(b, q[0].start, q[0].end, "🛠️ " + fmtLeft(q[q.length - 1].end - serverNow()), "#e8932c", "#ffd43b");
+        }
+      }
       for (const b of list) { const bb = !b.ghost && !b.unit && !b.job && bubbleOf(b); if (bb) drawBubble(bb); }
       if (opts.overlay) opts.overlay(ctx, api);
       drawParticles();
@@ -824,6 +846,7 @@
       },
       setClock(fn) { serverNow = fn; },
       setArmy(list, state) { troops = list || []; armyState = state || null; },
+      setSiege(state) { siegeState = state || null; },
       get troopCount() { return troops.length; },
       setHelpers(h) { if (h.sizeOf) sizeOf = h.sizeOf; if (h.nameOf) nameOf = h.nameOf; Object.assign(opts, h); },
       select(id) { selected = id; selectT = performance.now(); },

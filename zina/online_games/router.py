@@ -10,7 +10,7 @@ import time
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import BaseFilter
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
 from zina.group_controls import is_feature_enabled
 from zina.online_games.core import (GAMES, MAX_GAMES_PER_CHAT, Player, ensure_sweeper, find_public, full_name,
@@ -61,7 +61,9 @@ async def _allowed(chat) -> bool:
     return chat.type == "private" or await is_feature_enabled(chat.id, "games_enabled")
 
 
-async def open_game(bot, chat_id: int, user, kind: str, reply_to: int | None = None):
+async def open_game(bot, chat_id: int, user, kind: str, reply_to: int | None = None, join: bool = True):
+    """join=False: اللي بدأ ما ينضاف لاعب تلقائي (منشور القناة: تلجرام ما يقول مين المشرف اللي نشر،
+    فالأمر يوصل باسم مالك القناة ← كل واحد، والمالك معهم، يدخل بزر «🎮 ادخل»)."""
     cls = KINDS[kind]
     if sum(1 for g in GAMES.values() if chat_id in g.chats()) >= MAX_GAMES_PER_CHAT:
         await bot.send_message(chat_id, "فيه ألعاب كثير شغالة هنا الحين، انتظروا وحدة تخلص 🙂")
@@ -71,6 +73,8 @@ async def open_game(bot, chat_id: int, user, kind: str, reply_to: int | None = N
             async with old.lock:
                 await old.cancel("🎮 انلغت — بدأ لعبة جديدة.")
     game = cls(bot, Player(user.id, full_name(user), chat_id))
+    if not join and not game.solo:
+        game.players.clear()
     if game.solo:
         game.phase = "play"
         game.started = True
@@ -96,7 +100,27 @@ async def game_command(m: Message):
     if name in MENU_COMMANDS:
         await m.answer(MENU_TEXT, reply_markup=menu_markup())
         return
-    await open_game(m.bot, m.chat.id, m.from_user, COMMANDS[name], reply_to=m.message_id)
+    await open_game(m.bot, m.chat.id, m.from_user, COMMANDS[name], reply_to=m.message_id,
+                    join=m.chat.type != "channel")
+
+
+MANAGE = {"s", "b", "n"}                         # ابدأ / ضد زينا / عدد الجولات (+ «إلغاء» لمشرف مو لاعب)
+
+
+async def _as_manager(game, q: CallbackQuery, act: str) -> CallbackQuery:
+    """بالقناة: أي مشرف يدير اللعبة (يبدأ/يلغي/يختار الجولات) كأنه اللي بدأها — الأمر نفسه وصل باسم المالك.
+    الدخول واللعب يبقون باسمه هو (channel_bridge ما يغيّر أزرار og:)."""
+    chat = q.message.chat if q.message else None
+    if chat is None or chat.type != "channel" or game.phase != "lobby" or q.from_user.id == game.owner_id:
+        return q
+    if act not in MANAGE and not (act == "x" and not game.player(q.from_user.id)):
+        return q
+    from zina.channel_bridge import _is_channel_admin
+
+    if not await _is_channel_admin(q.bot, chat.id, q.from_user.id):
+        return q
+    owner = User(id=game.owner_id, is_bot=False, first_name="مشرف القناة")
+    return q.model_copy(update={"from_user": owner})
 
 
 @router.callback_query(F.data.startswith("ogm:"))
@@ -206,7 +230,7 @@ async def game_button(q: CallbackQuery):
                 alert = "اللعبة هذي خلصت."
             elif game.phase == "lobby":
                 game.touched = time.monotonic()
-                alert = await _lobby_action(game, q, act, arg)
+                alert = await _lobby_action(game, await _as_manager(game, q, act), act, arg)
             else:
                 player = game.player(q.from_user.id)
                 if not player or not player.alive:
