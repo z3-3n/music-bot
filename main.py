@@ -76,6 +76,7 @@ from zina.rank_commands import router as rank_router
 from zina.call_all import router as call_all_router
 from zina.online_games import router as online_games_router
 from zina.web_games.router import router as web_games_router
+from zina.online_hub import router as online_hub_router
 from zina.whispers import router as whispers_router
 from zina.social import SocialObserverMiddleware, start_social, stop_social
 from zina.social.conversation import ConversationMiddleware as NayaConversationMiddleware, ZeenaReactionTracker
@@ -226,7 +227,9 @@ def build_dispatcher() -> Dispatcher:
     # 🎮 R66 الألعاب الأونلاين: أوامرها مطابقة بالضبط، والنص بس من صاحب الدور بلعبة شغالة
     dp.include_router(online_games_router)
     dp.include_router(kingdom_router)              # 🏰 ZEENA KINGDOM: «المملكة» ← زر اللعبة (مشروع مستقل)
-    # 🌐 R80 الألعاب الأونلاين بالمتصفح («العاب اونلاين»، «ارسم وخمن») — أوامر مطابقة بالضبط
+    # 🌐 «العاب اونلاين» = الألعاب الأونلاين الحقيقية (مملكة زينا + ZEENA PLAY) — نص مطابق بالضبط
+    dp.include_router(online_hub_router)
+    # 🎨 R80 «ارسم وخمن» (لعبة القروب بالمتصفح، ضمن قائمة «الالعاب») — أمر مطابق بالضبط
     dp.include_router(web_games_router)
     dp.include_router(group_controls_router)
     dp.include_router(contests_router)

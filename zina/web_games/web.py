@@ -18,7 +18,7 @@ GONE_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
 font-family:system-ui,Tahoma,sans-serif;background:linear-gradient(135deg,#2b1055,#7597de);color:#fff;text-align:center}
 .c{background:rgba(255,255,255,.12);padding:28px 34px;border-radius:18px}</style></head>
-<body><div class="c"><h2>الرابط هذا انتهى ⌛</h2><p>ارجع للقروب وادخل لعبة جديدة من «العاب اونلاين».</p></div></body></html>"""
+<body><div class="c"><h2>الرابط هذا انتهى ⌛</h2><p>ارجع للقروب وابدؤوا لعبة جديدة بـ«ارسم وخمن».</p></div></body></html>"""
 
 
 @lru_cache(maxsize=8)

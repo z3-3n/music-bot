@@ -1,4 +1,5 @@
-"""R80: أوامر وأزرار الألعاب الأونلاين (بالمتصفح) في تلجرام."""
+"""R80: «ارسم وخمن» — لعبة القروب بالمتصفح (أمرها + زرها بقائمة «الالعاب» + روابط اللاعبين).
+«العاب اونلاين» صارت لقائمة الألعاب الأونلاين الحقيقية (zina/online_hub.py: مملكة زينا و ZEENA PLAY)."""
 from __future__ import annotations
 
 import logging
@@ -15,36 +16,15 @@ log = logging.getLogger("zina.web_games")
 router = Router(name="web_games")
 
 GAMES = {DrawGuess.kind: DrawGuess}
-MENU_COMMANDS = ("العاب اونلاين", "العاب أونلاين", "الالعاب الاونلاين", "الألعاب الأونلاين")
 START_COMMANDS = {"ارسم وخمن": DrawGuess.kind, "أرسم وخمن": DrawGuess.kind}
-ALL_COMMANDS = (*MENU_COMMANDS, *START_COMMANDS)
+ALL_COMMANDS = tuple(START_COMMANDS)
 _CMD = re.compile(r"^\.?(" + "|".join(re.escape(c) for c in sorted(ALL_COMMANDS, key=len, reverse=True)) + r")$")
 
-NO_URL = ("⚠️ الألعاب الأونلاين تحتاج رابط صفحة زينا.\n"
+NO_URL = ("⚠️ «ارسم وخمن» تحتاج رابط صفحة زينا.\n"
           "المطور يحط بملف <code>.env</code>:\n<code>WEB_PUBLIC_URL=http://IP:المنفذ</code>\n"
           "(نفس العنوان اللي بتبويب Network، مثل <code>http://203.0.113.10:8080</code>) ويسوي ريستارت.")
-NO_WEB = ("⚠️ صفحة زينا مو شغالة، فالألعاب الأونلاين متوقفة.\n"
+NO_WEB = ("⚠️ صفحة زينا مو شغالة، فـ«ارسم وخمن» متوقفة.\n"
           "المطور يحط <code>WEB_PORT=المنفذ</code> بملف <code>.env</code> (منفذ تبويب Network) ويسوي ريستارت.")
-
-
-def menu_text() -> str:
-    lines = ["🌐 <b>الألعاب الأونلاين</b>",
-             "تنلعب بالمتصفح مع الكل على الهواء:",
-             "",
-             "1️⃣ اختار اللعبة من تحت.",
-             "2️⃣ كل واحد يضغط «🎮 ادخل اللعبة» ← زينا ترسل له رابطه بالخاص.",
-             "3️⃣ يفتح الرابط ويلعب.",
-             "",
-             "🎮 <b>الألعاب:</b>"]
-    lines += [f"• {cls.emoji} <code>{cls.title}</code> — {cls.rules}" for cls in GAMES.values()]
-    lines += ["", "🔜 ألعاب أونلاين ثانية جاية قريب."]
-    return "\n".join(lines)
-
-
-def menu_markup() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"{cls.emoji} {cls.title}", callback_data=f"wgm:{kind}")]   # كل زر بسطر
-        for kind, cls in GAMES.items()])
 
 
 async def _games_on(chat) -> bool:
@@ -65,7 +45,7 @@ def problem() -> str:
 
 async def open_room(bot, chat, user, kind: str) -> tuple[rooms.Room | None, str]:
     if chat.type not in {"group", "supergroup"}:
-        return None, "الألعاب الأونلاين تبدأ من القروب 🙂"
+        return None, "«ارسم وخمن» تبدأ من القروب 🙂"
     issue = problem()
     if issue:
         return None, issue
@@ -93,11 +73,6 @@ async def web_games_command(message: Message):
         await message.reply("الألعاب متوقفة بهذا القروب.")
         return
     name = message.text.strip().lstrip(".")
-    if name in MENU_COMMANDS:
-        issue = problem()
-        await message.reply(menu_text() + (f"\n\n{issue}" if issue else ""), reply_markup=menu_markup(),
-                            disable_web_page_preview=True)
-        return
     _room, issue = await open_room(message.bot, message.chat, message.from_user, START_COMMANDS[name])
     if issue:
         await message.reply(issue, disable_web_page_preview=True)
@@ -145,7 +120,7 @@ async def handle_join_start(message: Message, payload: str) -> None:
     """«/start wg_<الغرفة>» بالخاص ← رابط اللاعب الشخصي."""
     room = rooms.ROOMS.get(payload[len(rooms.JOIN_PREFIX):])
     if room is None or room.phase == "over":
-        await message.answer("اللعبة هذي خلصت ⌛ ارجع للقروب واكتبوا «العاب اونلاين» وابدؤوا وحدة جديدة.")
+        await message.answer("اللعبة هذي خلصت ⌛ ارجع للقروب واكتبوا «ارسم وخمن» وابدؤوا وحدة جديدة.")
         return
     user = message.from_user
     member = room.add_member(user.id, user.full_name)
