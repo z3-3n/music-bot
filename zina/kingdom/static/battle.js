@@ -210,24 +210,12 @@
   // ─────────── الرسم فوق قرية الخصم ───────────
   function drawTroop(ctx, p, z, kind, o) {
     o = o || {};
-    const h = view.troopHeight(kind), img = view.troopImage(kind);
-    ctx.save();
-    ctx.globalAlpha = o.alpha == null ? 1 : o.alpha;
-    ctx.fillStyle = "rgba(0,0,0,0.28)"; ctx.beginPath(); ctx.ellipse(p.x, p.y, h * 0.22, h * 0.08, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.translate(p.x + (o.lunge || 0), p.y - (o.bob || 0) * z);
-    if (o.flip) ctx.scale(-1, 1);
-    if (img) { const w = img.naturalWidth * h / img.naturalHeight; ctx.drawImage(img, -w / 2, -h, w, h); }
-    else {
-      ctx.fillStyle = "#2bb3a3"; ctx.beginPath(); ctx.arc(0, -h * 0.4, h * 0.3, 0, Math.PI * 2); ctx.fill();
-      ctx.font = `${Math.round(h * 0.34)}px system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillStyle = "#fff"; ctx.fillText(troop(kind).emoji, 0, -h * 0.4);
-    }
-    ctx.restore();
+    const h = view.figure(ctx, kind, p.x, p.y, o);       // هيكل المشي المشترك مع القرية (رجلين وجسم)
     if (o.hp != null && o.hp < 1) view.bar(p.x, p.y - h - 8, o.hp, null, 26);
   }
   function units() {
     if (B.mode === "plan") {
-      return B.placed.map(([kind, x, y], i) => ({ unit: true, x, y, draw: (ctx, p, z) => drawTroop(ctx, p, z, kind, { alpha: 0.92, bob: Math.abs(Math.sin(performance.now() / 300 + i)) * 2 }) }));
+      return B.placed.map(([kind, x, y], i) => ({ unit: true, x, y, draw: (ctx, p, z) => drawTroop(ctx, p, z, kind, { alpha: 0.95, seed: i }) }));
     }
     if (B.mode === "play" && B.play) return playUnits();
     return [];
@@ -327,14 +315,22 @@
     if (i >= k.length || k[i][0] > t) i = 0;
     while (i + 1 < k.length && k[i + 1][0] <= t) i++;
     u.idx = i;
+    if (!u.cum) {                                     // المسافة المقطوعة عند كل نقطة ← الخطوات على قد المشي
+      u.cum = [0];
+      for (let j = 1; j < k.length; j++) {
+        const moved = k[j - 1][3] === 0 ? Math.hypot(k[j][1] - k[j - 1][1], k[j][2] - k[j - 1][2]) : 0;
+        u.cum.push(u.cum[j - 1] + moved);
+      }
+    }
     const a = k[i], b = k[i + 1];
-    let x = a[1], y = a[2], dx = 0, dy = 0;
+    let x = a[1], y = a[2], dx = 0, dy = 0, dist = u.cum[i];
     if (a[3] === 0 && b && (b[1] !== a[1] || b[2] !== a[2])) {
       const f = Math.min(1, (t - a[0]) / Math.max(0.001, b[0] - a[0]));
       dx = b[1] - a[1]; dy = b[2] - a[2];
       x = a[1] + dx * f; y = a[2] + dy * f;
+      dist += Math.hypot(dx, dy) * f;
     }
-    return { x, y, target: a[3], since: a[0], dx, dy };
+    return { x, y, target: a[3], since: a[0], dx, dy, dist };
   }
   function bcenter(id) { const b = B.play.byId.get(id); return b ? { x: b.x + b.s / 2, y: b.y + b.s / 2 } : null; }
   function playUnits() {
@@ -345,10 +341,10 @@
       const dead = u.d != null && t >= u.d;
       if (dead) {
         if (!u.puff) { u.puff = true; const s = view.tileScreen(q.x, q.y); view.spawnAt("smoke", s.x, s.y - 10, 4, "rgba(90,80,70,0.28)"); }
-        if (t > u.d + 0.8) continue;
+        if (t > u.d + 1.4) continue;
       }
       const hit = (cat().troop_hit || {})[u.k] || 1;
-      let flip = false, lunge = 0, bob = 0;
+      let flip = u.flip || false, lunge = 0, lean = 0, move = 0;
       if (!dead && q.target !== 0) {
         const c = q.target > 0 ? bcenter(q.target) : (() => { const o = P.units[-q.target - 1]; return o ? posAt(o, t) : null; })();
         if (c) {
@@ -362,14 +358,22 @@
               P.lastShot.set(key, n);
               P.shots.push({ kind: u.k === "wizard" ? "fire" : q.target < 0 ? "heal" : "arrow", from: { x: q.x, y: q.y, lift: 0.6 }, to: { x: c.x, y: c.y, lift: q.target > 0 ? 0.8 : 0.5 }, t0: t, dur: 0.35, unit: u.k });
             }
-          } else lunge = Math.sin(phase * Math.PI) * 5 * view.zoom * (flip ? -1 : 1);
+            lean = -0.08 * Math.max(0, 1 - phase * 4);           // ارتداد خفيف مع كل رمية/علاج
+          } else {
+            const sw = Math.sin(phase * Math.PI);                 // ضربة: يندفع ويميل لقدام وبعدين يرجع
+            lunge = sw * 6 * view.zoom * (flip ? -1 : 1);
+            lean = sw * 0.22;
+          }
         }
       } else if (!dead && (q.dx || q.dy)) {
-        flip = (q.dx - q.dy) < 0;
-        bob = Math.abs(Math.sin(t * 9 + u.i)) * 2.4;
+        if (Math.abs(q.dx - q.dy) > 0.001) flip = (q.dx - q.dy) < 0;
+        move = 1;
       }
-      const hp = hpAt(u.h, t);
-      out.push({ unit: true, x: q.x, y: q.y, draw: (ctx, p, z) => drawTroop(ctx, p, z, u.k, { flip, lunge, bob, alpha: dead ? Math.max(0, 1 - (t - u.d) / 0.8) : 1, hp: dead ? null : hp / u.hp }) });
+      u.flip = flip;
+      const hp = hpAt(u.h, t), fall = dead ? Math.min(1, (t - u.d) / 0.35) : 0;
+      const o = { flip, lunge, lean, move, phase: q.dist / (2 * view.stride), seed: u.i, fall,
+        alpha: dead ? Math.max(0, 1 - Math.max(0, t - u.d - 0.6) / 0.8) : 1, hp: dead ? null : hp / u.hp };
+      out.push({ unit: true, x: q.x, y: q.y, draw: (ctx, p, z) => drawTroop(ctx, p, z, u.k, o) });
     }
     return out;
   }

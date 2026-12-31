@@ -466,6 +466,29 @@ async function main() {
     out.log = [...d.querySelectorAll("#sheet-body .log li span")].map((x) => x.textContent);
   }
 
+  if (SCENARIO === "walksheet") {
+    // مراجعة بالعين: كل جندي بست لحظات من دورة الخطوة (نفس كود الرسم الحقيقي) + لحظة ضربة + طايح
+    await sleep(900);
+    for (let i = 0; i < 4; i++) $("village").dispatchEvent(new w.WheelEvent("wheel", { deltaY: -100, clientX: W / 2, clientY: H / 2, bubbles: true, cancelable: true }));
+    await sleep(300);
+    V().pause(true);
+    await sleep(100);
+    const c = $("village").getContext("2d");
+    c.setTransform(2, 0, 0, 2, 0, 0);
+    c.fillStyle = "#c9a55e"; c.fillRect(0, 0, W, H);
+    const big = process.env.ZK_WALK_BIG ? process.env.ZK_WALK_BIG.split(",") : null;   // تكبير لأنواع معينة
+    const kinds = big || ["warrior", "archer", "giant", "wizard", "healer", "knight"];
+    const cols = big ? [0, 0.25, 0.5, 0.75] : [0, 0.125, 0.25, 0.375, 0.5, 0.625, "hit", "fall"];
+    const cw = W / cols.length, rh = H / kinds.length;
+    kinds.forEach((k, r) => cols.forEach((ph, i) => {
+      const o = ph === "hit" ? { lunge: 6, lean: 0.22 } : ph === "fall" ? { fall: 0.7 } : { move: 1, phase: ph };
+      if (big) o.scale = 2.2;
+      V().figure(c, k, cw * i + cw / 2, rh * (r + 1) - 8, o);
+    }));
+    if (save) save(SNAP);
+    out.saved = SNAP;
+  }
+
   if (SCENARIO === "snapshot") {
     await sleep(900);                                // الصور تنحمّل والمؤثرات تتحرك
     const mine = byKind("gold_mine")[0];

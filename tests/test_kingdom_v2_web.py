@@ -217,6 +217,15 @@ class FrontendContractTests(unittest.TestCase):
             if name.endswith(".js"):
                 self.assertIn(f'src="s/{name}"', html, name)
 
+    def test_every_troop_walks_with_legs(self):
+        """هيكل المشي: كل جندي له خط ورك (الرجلين تتحرك لحالها)، والمعركة تستخدم نفس الرسم مو صورة ثابتة."""
+        village_js = (STATIC / "village.js").read_text(encoding="utf-8")
+        hip = re.search(r"const HIP = \{([^}]*)\}", village_js).group(1)
+        for kind in C.TROOP_ORDER:
+            self.assertRegex(hip, rf"\b{kind}: 0\.\d+", kind)
+        self.assertIn("view.figure(", self.battle_js)
+        self.assertNotIn("drawImage", self.battle_js.split("function drawTroop")[1].split("function units")[0])
+
     @unittest.skipUnless(shutil.which("node"), "node غير موجود")
     def test_js_syntax(self):
         for f in (STATIC / "app.js", STATIC / "village.js", STATIC / "army.js", STATIC / "battle.js", DRIVER):
