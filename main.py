@@ -94,6 +94,7 @@ from zina.updater import router as updater_router
 from zina.gamehub.router import router as gamehub_router
 from zina.gamehub.play.router import router as gamehub_play_router
 from zina.kingdom.router import router as kingdom_router
+from zina.kingdom.payments import router as kingdom_pay_router
 from zina.developer_profile import router as developer_profile_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
@@ -192,6 +193,8 @@ def build_dispatcher() -> Dispatcher:
     dp.edited_message.outer_middleware(AutoCleanMiddleware())
     # نايا أول راوتر عشان ترد بسرعة؛ ما يمسك إلا أوامرها والكلام الموجّه لها (يبدأ باسمها/رد عليها).
     # تسجيل المشتركين الجدد (/start بالخاص) ثم يكمل لباقي المعالجات
+    # ⭐ مدفوعات مملكة زينا (VIP بنجوم تلجرام): أول راوتر — رسائل الدفع ما يمسكها غيره (يمسك بس فواتير zk1:)
+    dp.include_router(kingdom_pay_router)
     dp.include_router(owner_notify_router)
     # 📣 الإذاعة و🔄 التحديث: لمالك البوت بس (غيره ما ينمسك)
     dp.include_router(broadcast_router)

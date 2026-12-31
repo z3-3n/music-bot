@@ -1,6 +1,6 @@
 // مشغّل واجهة «مملكة زينا» الحقيقية (index.html + village.js + app.js) داخل jsdom ضد سيرفر اختبار حقيقي.
 // يستخدمه tests/test_kingdom_ui.py — يضغط فعلياً (أحداث pointer على الـcanvas وأزرار) ويرجع النتائج JSON.
-// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR • ZK_SCENARIO (create | village | errors | army | battle | defense | snapshot)
+// env: ZK_URL (…/zk/) • ZK_INIT (initData موقّعة) • JSDOM_DIR • ZK_SCENARIO (create | village | errors | army | battle | siege | defense | snapshot)
 //      ZK_FOCUS=x,y • ZK_ZOOM=عدد ضغطات التكبير • ZK_SNAPSHOT=ملف.png (اختياري: رسم حقيقي بـ@napi-rs/canvas بدل الوهمي — لمراجعة الشكل بالعين)
 "use strict";
 const path = require("path");
@@ -93,6 +93,8 @@ async function main() {
   w.eval(fs.readFileSync(path.join(STATIC, "village.js"), "utf8"));
   w.eval(fs.readFileSync(path.join(STATIC, "army.js"), "utf8"));
   w.eval(fs.readFileSync(path.join(STATIC, "battle.js"), "utf8"));
+  w.eval(fs.readFileSync(path.join(STATIC, "siege.js"), "utf8"));
+  w.eval(fs.readFileSync(path.join(STATIC, "vip.js"), "utf8"));
   w.eval(fs.readFileSync(path.join(STATIC, "app.js"), "utf8"));
 
   const $ = (id) => d.getElementById(id);
@@ -433,6 +435,76 @@ async function main() {
     click($("btn-log"));
     await until(() => d.querySelector("#sheet-body .log li"), "log");
     out.log = [...d.querySelectorAll("#sheet-body .log li span")].map((x) => x.textContent);
+  }
+
+  if (SCENARIO === "siege") {
+    // ورشة الحصار + VIP: لوحة الورشة ← صنع ← إلغاء ← تسريع ← الهجوم بآلة (حدها وحدة) ← درع الرمال مقفل ← VIP ← الفاتورة
+    const q = (sel) => d.querySelector("#sheet-body " + sel);
+    const qa = (sel) => [...d.querySelectorAll("#sheet-body " + sel)];
+    const BV = () => w.zkBattleView;
+    const advance = async (sec) => { await fetch(process.env.ZK_ADVANCE + "?s=" + sec, { method: "POST" }); await w.ZK.refresh(); };
+    const ws = byKind("siege_workshop")[0];
+    await tapAt(V().screenOf(ws.id));
+    await until(() => visible("panel") && act("siege_open"), "workshop panel");
+    out.wsInfo = $("p-info").textContent;
+    click(act("siege_open"));
+    await until(() => q(".siege .tcard"), "siege sheet");
+    out.cards = qa(".tcard").map((c) => c.dataset.machine);
+    out.locked = qa(".tcard.locked").map((c) => c.dataset.machine);
+    out.cardArt = qa(".tcard .t-art").filter((el) => el.style.backgroundImage.includes("troop_")).length;
+    const gold0 = S().k.res.gold;
+    click(q('.tcard[data-machine="catapult"]'));
+    await until(() => S().k.siege.queue.length === 1 && q(".q-item"), "catapult queued");
+    out.goldSpent = gold0 - S().k.res.gold;
+    click(q('.tcard[data-machine="catapult"]'));
+    await until(() => S().k.siege.queue.length === 2 && qa(".q-item").length === 2, "second catapult");
+    click(q('.tcard[data-machine="catapult"]'));                    // الورشة مليانة ← رفض بالواجهة
+    await waitToast("الورشة", "full toast");
+    out.fullToast = toastText();
+    click(qa('[data-gact="cancel"]')[1]);
+    await until(() => S().k.siege.queue.length === 1, "cancelled");
+    await waitToast("انلغى", "cancel toast");
+    out.cancelToast = toastText();
+    click(q('[data-gact="speedup"]'));
+    await until(() => S().k.siege.machines.catapult === 1, "speedup");
+    await waitToast("جاهز", "ready toast");
+    out.readyToast = toastText();
+    out.ready = q(".a-ready") ? q(".a-ready").textContent : "";
+    $("sheet-close").click();
+    click($("btn-attack"));
+    await until(() => q(".battle-sheet"), "attack sheet");
+    out.attackSheet = q(".battle-sheet").textContent;
+    click(q('[data-bact="find"]'));
+    await until(() => visible("battle") && w.ZKBattle.mode === "plan", "plan");
+    out.chips = [...d.querySelectorAll("#b-troops [data-troop]")].map((c) => c.dataset.troop);
+    out.machineChip = !!d.querySelector('#b-troops .b-chip.machine[data-troop="catapult"]');
+    out.wardText = $("b-ward").textContent;
+    out.hawk = w.ZKBattle.state().scout.hawk;
+    click($("b-ward"));                                              // مو VIP ← يفتح شاشة VIP
+    await until(() => q(".vip"), "vip sheet from ward");
+    out.vipSheet = q(".vip").textContent;
+    out.vipPlans = qa("[data-vact=buy]").map((b) => b.dataset.plan);
+    w.Telegram.WebApp.openInvoice = (link, cb) => { out.invoice = link; cb("cancelled"); };
+    click(q('[data-vact="buy"][data-plan="vip30"]'));
+    await until(() => out.invoice, "invoice");
+    $("sheet-close").click();
+    click(d.querySelector('#b-troops [data-troop="catapult"]'));
+    const sp = w.ZKBattle._spot();
+    await tapAt(BV().tileScreen(sp.x, sp.y), "bcanvas");
+    await tapAt(BV().tileScreen(sp.x, sp.y), "bcanvas");
+    out.placed = w.ZKBattle.state().placed.map((p) => p[0]);
+    click($("b-go"));
+    await until(() => w.ZKBattle.mode === "play", "play");
+    click($("b-speed")); click($("b-speed"));                       // ×4 لين يرمي أول صخرة
+    out.rocks = await until(() => (w.ZKBattle.state().play.shots || []).filter((x) => x.kind === "rock").length, "rock", 20000);
+    click($("b-skip"));
+    await until(() => q(".result"), "result", 15000);
+    out.resultText = q(".result").textContent;
+    out.machinesAfter = S().k.siege.machines;
+    click(q('[data-bact="home"]'));
+    await until(() => visible("game"), "home");
+    out.vipChip = $("btn-vip").textContent;
+    await advance(0);
   }
 
   if (SCENARIO === "defense") {

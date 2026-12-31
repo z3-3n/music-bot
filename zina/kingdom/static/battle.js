@@ -7,12 +7,16 @@
   "use strict";
   let C = null;                                    // أدوات app.js
   let view = null;                                 // محرك القرية الثاني (قرية الخصم)
-  const B = { mode: "", scout: null, placed: [], sel: null, multi: 1, flash: 0, play: null, busy: false, role: "attack" };
+  const B = { mode: "", scout: null, placed: [], sel: null, multi: 1, flash: 0, play: null, busy: false, role: "attack", ward: false };
   const $ = (id) => document.getElementById(id);
   const cat = () => C.S.cat;
   const pvp = () => (C.S.k && C.S.k.pvp) || null;
   const army = () => (C.S.k && C.S.k.army) || null;
-  const troop = (kind) => (cat().troops || []).find((t) => t.key === kind) || { name: kind, emoji: "⚔️", range: 1 };
+  const troop = (kind) => (cat().troops || []).concat(cat().siege || []).find((t) => t.key === kind) || { name: kind, emoji: "⚔️", range: 1 };
+  const isMachine = (kind) => (cat().siege || []).some((m) => m.key === kind);
+  const siege = () => (C.S.k && C.S.k.siege) || { machines: {}, per_attack: 0 };
+  const isVip = () => !!(C.S.k && C.S.k.vip && C.S.k.vip.active);
+  const RANGE_OF = { cannon: "#ff6b4a", archer_tower: "#ffd43b" };
   const bspec = (kind) => (cat().buildings || []).find((b) => b.key === kind);
   const sizeOf = (kind) => (bspec(kind) ? bspec(kind).size : 1);
   const battleCat = () => cat().battle || { seconds: 180, margin: 1, max_deploys: 300, defenses: [], traps: [] };
@@ -67,21 +71,30 @@
 
   // ─────────── نافذة الهجوم ───────────
   function readyTroops() {
-    const a = army();
-    return a ? (cat().troops || []).filter((t) => (a.troops[t.key] || {}).count > 0) : [];
+    const a = army(), m = siege().machines || {};
+    const men = a ? (cat().troops || []).filter((t) => (a.troops[t.key] || {}).count > 0) : [];
+    return men.concat((cat().siege || []).filter((t) => m[t.key] > 0));
   }
+  function haveOf(kind) {
+    if (isMachine(kind)) return siege().machines[kind] || 0;
+    const a = army();
+    return a && a.troops[kind] ? a.troops[kind].count : 0;
+  }
+  function levelOf(kind) { return isMachine(kind) ? siege().level : (army().troops[kind] || {}).level; }
+  function machinesPlaced() { return B.placed.filter((p) => isMachine(p[0])).length; }
   function open() {
     const p = pvp(), a = army();
     if (!p || !a) return;
-    const have = readyTroops(), left = shieldLeft();
+    const have = readyTroops(), left = shieldLeft(), men = have.filter((t) => !isMachine(t.key)), sg = siege();
     const shield = left > 0 ? `<div class="b-shield"><b>🛡️ ${p.shield_kind === "new" ? "حماية اللاعب الجديد" : "حماية بعد الدفاع"} — باقي ${C.fmtTime(left)}</b>
       <p>ما أحد يقدر يهاجمك وهي شغالة. <b>لو هاجمت لاعب تنتهي حمايتك فوراً.</b> الهجوم على القرى المهجورة ما يلغيها.</p></div>` : "";
     C.sheet(`<div class="battle-sheet">
       <h2>⚔️ الهجوم</h2>
-      <div class="b-me"><span>🏆 كؤوسك <b>${C.fmt(p.trophies)}</b></span><span>${have.reduce((n, t) => n + a.troops[t.key].count, 0)} جندي جاهز</span></div>
+      <div class="b-me"><span>🏆 كؤوسك <b>${C.fmt(p.trophies)}</b></span><span>${men.reduce((n, t) => n + a.troops[t.key].count, 0)} جندي جاهز${have.length > men.length ? ` • 🛠️ ${have.filter((t) => isMachine(t.key)).reduce((n, t) => n + haveOf(t.key), 0)} آلة` : ""}</span></div>
       ${shield}
-      ${have.length ? `<div class="b-army">${have.map((t) => `<div class="chip">${art(t.key, "c-art")}<span class="c-n">×${C.fmt(a.troops[t.key].count)}</span><span class="c-lv">${a.troops[t.key].level}</span></div>`).join("")}</div>`
+      ${have.length ? `<div class="b-army">${have.map((t) => `<div class="chip ${isMachine(t.key) ? "machine" : ""}">${art(t.key, "c-art")}<span class="c-n">×${C.fmt(haveOf(t.key))}</span><span class="c-lv">${levelOf(t.key)}</span></div>`).join("")}</div>`
         : `<p class="a-empty">ما عندك جيش جاهز — درّب جنود من الثكنة أول ⚔️</p>`}
+      ${sg.workshop ? `<p class="b-rules">🛠️ تنزّل ${sg.per_attack} ${sg.per_attack > 1 ? "آلات" : "آلة"} حصار بكل هجوم${isVip() ? " 👑" : ""}. المنجنيق يهد المدافع والأبراج من بعيد — نزّله أول قبل الجنود.</p>` : ""}
       <button class="btn gold big" data-bact="find" ${have.length ? "" : "disabled"}>🔎 ابحث عن خصم <small>${C.costHTML("gold", p.cost)}</small></button>
       <button class="btn" data-bact="reports">📜 التقارير والإعادات ${p.unseen ? `<b class="badge">${p.unseen}</b>` : ""}</button>
       <p class="b-rules">الخصم بنفس مستوى قلعتك تقريباً. لو ما فيه لاعب مناسب تطلع لك قرية مهجورة (غنيمتها من اللعبة). كل جندي تنزله ينصرف بعد المعركة. النجوم: ⭐ ٥٠٪ • ⭐ تدمير القلعة • ⭐ ١٠٠٪.</p>
@@ -140,22 +153,27 @@
     $("b-bar").classList.remove("hidden");
     $("b-play").classList.add("hidden");
     $("b-next").innerHTML = `⏭️ التالي <small>${C.costHTML("gold", pvp().cost)}</small>`;
-    hint("👆 اختر جندي من تحت واضغط على الأرض برا المنطقة الحمراء");
+    B.ward = false;
+    hint(scout.hawk && (scout.traps || []).length ? `🦅 عين الصقر: شايف ${scout.traps.length} فخ رمال (الدوائر الصفرا)` : "👆 اختر جندي من تحت واضغط على الأرض برا المنطقة الحمراء");
     bar();
     tick();
   }
   function hint(text) { const h = $("b-hint"); h.textContent = text || ""; h.classList.toggle("hidden", !text); }
   function leftOf(kind) {
-    const a = army();
-    const have = a && a.troops[kind] ? a.troops[kind].count : 0;
-    return have - B.placed.filter((p) => p[0] === kind).length;
+    return haveOf(kind) - B.placed.filter((p) => p[0] === kind).length;
   }
   function bar() {
     const have = readyTroops();
     $("b-troops").innerHTML = have.map((t) => {
       const n = leftOf(t.key);
-      return `<button class="b-chip ${B.sel === t.key ? "on" : ""} ${n <= 0 ? "out" : ""}" data-troop="${t.key}">${art(t.key, "c-art")}<span class="c-n">×${n}</span></button>`;
+      const capped = isMachine(t.key) && machinesPlaced() >= siege().per_attack;
+      return `<button class="b-chip ${B.sel === t.key ? "on" : ""} ${n <= 0 || capped ? "out" : ""} ${isMachine(t.key) ? "machine" : ""}" data-troop="${t.key}">${art(t.key, "c-art")}<span class="c-n">×${n}</span></button>`;
     }).join("") || `<p class="a-empty">ما بقى جنود</p>`;
+    const w = $("b-ward");
+    if (w) {
+      w.classList.toggle("on", B.ward); w.classList.toggle("locked", !isVip());
+      w.innerHTML = isVip() ? `🛡️ درع الرمال ${B.ward ? "✓" : ""}` : "🔒 درع الرمال 👑";
+    }
     $("b-go").disabled = !B.placed.length;
     $("b-undo").disabled = !B.placed.length;
     $("b-multi").textContent = "×" + B.multi;
@@ -189,7 +207,12 @@
       return true;
     }
     let n = 0;
-    for (let i = 0; i < B.multi; i++) {
+    const machine = isMachine(B.sel);
+    if (machine && machinesPlaced() >= siege().per_attack) {
+      C.toast("❌ " + C.reasonText({ reason: "siege_limit", limit: siege().per_attack, vip: isVip() }), "bad"); C.haptic("bad");
+      return true;
+    }
+    for (let i = 0; i < (machine ? 1 : B.multi); i++) {
       if (leftOf(B.sel) <= 0) break;
       if (B.placed.length >= battleCat().max_deploys) break;
       const a = i * 2.4, rr = i ? 0.35 : 0;
@@ -201,7 +224,8 @@
     const p = view.tileScreen(x, y);
     view.spawnAt("dust", p.x, p.y, 8);
     C.haptic("light");
-    if (leftOf(B.sel) <= 0) { const nxt = readyTroops().find((tr) => leftOf(tr.key) > 0); if (nxt) B.sel = nxt.key; }
+    const usable = (k) => leftOf(k) > 0 && !(isMachine(k) && machinesPlaced() >= siege().per_attack);
+    if (!usable(B.sel)) { const nxt = readyTroops().find((tr) => usable(tr.key)); if (nxt) B.sel = nxt.key; }
     hint("");
     bar();
     return true;
@@ -229,6 +253,37 @@
       const s = b.s || sizeOf(b.kind), fp = view.footprint(b.x - m, b.y - m, s + 2 * m);
       ctx.beginPath(); fp.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y))); ctx.closePath(); ctx.fill(); ctx.stroke();
     }
+    const sel = B.sel ? troop(B.sel) : null;
+    for (const b of B.scout.buildings) {                       // مدى المدافع والأبراج (ومقارنته بمدى الجندي المختار)
+      if (!RANGE_OF[b.kind] || !b.range) continue;
+      const s = b.s || sizeOf(b.kind);
+      ring(ctx, b.x + s / 2, b.y + s / 2, b.range, RANGE_OF[b.kind], 0.45);
+      if (sel && sel.range > b.range) ring(ctx, b.x + s / 2, b.y + s / 2, sel.range, "#8ff0a0", 0.5, true);  // المنجنيق يضرب من هنا وهو برا مداه
+    }
+    if (B.scout.hawk) {                                        // 🦅 عين الصقر (VIP): الفخاخ المخفية
+      const t = performance.now() / 1000;
+      for (const tr of B.scout.traps || []) {
+        const cx = tr.x + (tr.s || 1) / 2, cy = tr.y + (tr.s || 1) / 2;
+        ring(ctx, cx, cy, tr.trigger || 1, "#ffd43b", 0.6 + 0.3 * Math.sin(t * 4));
+        const p = view.tileScreen(cx, cy);
+        ctx.font = `${Math.round(16 + 6 * view.zoom)}px system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(B.ward ? "🛡️" : "🌀", p.x, p.y);
+      }
+    }
+  }
+  function ring(ctx, cx, cy, r, color, alpha, dashed) {        // دائرة على الأرض (بالمربعات) ← شكل بيضاوي بالشاشة
+    const N = 48;
+    ctx.save();
+    ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = 2;
+    if (dashed && ctx.setLineDash) ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    for (let i = 0; i <= N; i++) {
+      const a = i / N * Math.PI * 2, p = view.tileScreen(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+      if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = alpha * 0.18; ctx.fillStyle = color; ctx.fill();
+    ctx.restore();
   }
   function overlay(ctx) {
     if (B.mode === "play" && B.play) stepPlay(ctx);
@@ -255,7 +310,9 @@
     $("b-go").disabled = true;
     hint("⚔️ الجنود ينزلون…");
     try {
-      const res = await C.api("attack", { rid: C.rid(), deploys: B.placed, drop_shield: !!drop }, true);
+      const body = { rid: C.rid(), deploys: B.placed, drop_shield: !!drop };
+      if (B.ward) body.sand_ward = true;
+      const res = await C.api("attack", body, true);
       C.apply(res);
       C.closeSheet();
       C.haptic("heavy");
@@ -356,7 +413,8 @@
             const key = u.i + ":" + q.target;
             if (P.lastShot.get(key) !== n) {
               P.lastShot.set(key, n);
-              P.shots.push({ kind: u.k === "wizard" ? "fire" : q.target < 0 ? "heal" : "arrow", from: { x: q.x, y: q.y, lift: 0.6 }, to: { x: c.x, y: c.y, lift: q.target > 0 ? 0.8 : 0.5 }, t0: t, dur: 0.35, unit: u.k });
+              const kind = u.k === "wizard" ? "fire" : q.target < 0 ? "heal" : u.k === "catapult" ? "rock" : u.k === "siege_cannon" ? "ball" : "arrow";
+              P.shots.push({ kind, from: { x: q.x, y: q.y, lift: 0.6 }, to: { x: c.x, y: c.y, lift: q.target > 0 ? 0.8 : 0.5 }, t0: t, dur: kind === "rock" ? 1.1 : kind === "ball" ? 0.5 : 0.35, unit: u.k });
             }
             lean = -0.08 * Math.max(0, 1 - phase * 4);           // ارتداد خفيف مع كل رمية/علاج
           } else {
@@ -403,7 +461,8 @@
       if (b) {
         const c = view.tileScreen(b.x + 0.5, b.y + 0.5);
         view.spawnAt("dust", c.x, c.y, 30); view.spawnAt("spark", c.x, c.y - 10, 16, "#ffcf6b"); view.ring(c.x, c.y);
-        view.floatAt(c.x, c.y - 30, "🌀 فخ!", "#ffe066", true);
+        if (tl.ward) { view.spawnAt("spark", c.x, c.y - 20, 18, "#8fe3ff"); view.floatAt(c.x, c.y - 30, "🛡️ الدرع صدّ الفخ", "#8fe3ff", true); }
+        else view.floatAt(c.x, c.y - 30, "🌀 فخ!", "#ffe066", true);
       }
     }
     while (P.shot < tl.shots.length && tl.shots[P.shot][0] <= t) {       // طلقة دفاع
@@ -430,10 +489,19 @@
     P.shots = P.shots.filter((s) => t - s.t0 <= s.dur && t >= s.t0);
     for (const s of P.shots) {
       const f = (t - s.t0) / s.dur, a = screenOfTile(s.from), b = screenOfTile(s.to);
-      const arc = (s.kind === "ball" || s.kind === "fire") ? Math.sin(f * Math.PI) * 40 * view.zoom : Math.sin(f * Math.PI) * 14 * view.zoom;
+      const arc = s.kind === "rock" ? Math.sin(f * Math.PI) * 150 * view.zoom
+        : (s.kind === "ball" || s.kind === "fire") ? Math.sin(f * Math.PI) * 40 * view.zoom : Math.sin(f * Math.PI) * 14 * view.zoom;
       const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f - arc;
       ctx.save();
       if (s.kind === "ball") { ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(x, y, 4.5 * view.zoom + 1.5, 0, Math.PI * 2); ctx.fill(); }
+      else if (s.kind === "rock") {                                    // صخرة المنجنيق: تدور بقوس عالي وظلها على الأرض
+        const gx = a.x + (b.x - a.x) * f, gy = a.y + (b.y - a.y) * f, r = 7 * view.zoom + 3;
+        ctx.fillStyle = "rgba(0,0,0,0.22)"; ctx.beginPath(); ctx.ellipse(gx, gy, r * (0.6 + 0.4 * f), r * 0.35, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.translate(x, y); ctx.rotate(f * 9);
+        ctx.fillStyle = "#7d6b58"; ctx.strokeStyle = "#4a3c2e"; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(-r, -r * 0.3); ctx.lineTo(-r * 0.4, -r); ctx.lineTo(r * 0.6, -r * 0.8); ctx.lineTo(r, 0); ctx.lineTo(r * 0.5, r * 0.85); ctx.lineTo(-r * 0.6, r * 0.7); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+      }
       else if (s.kind === "fire") {
         const g = ctx.createRadialGradient(x, y, 1, x, y, 10 * view.zoom + 4);
         if (g) { g.addColorStop(0, "rgba(255,240,160,1)"); g.addColorStop(0.5, "rgba(255,120,20,0.9)"); g.addColorStop(1, "rgba(255,60,0,0)"); ctx.fillStyle = g; }
@@ -451,6 +519,7 @@
       if (f > 0.9 && !s.hit) {
         s.hit = true;
         if (s.kind === "ball" || s.kind === "fire") view.spawnAt("spark", b.x, b.y, s.kind === "fire" ? 8 : 4, s.kind === "fire" ? "#ff9a3c" : "#ffe066");
+        if (s.kind === "rock") { view.spawnAt("dust", b.x, b.y, 14); view.spawnAt("spark", b.x, b.y - 6, 8, "#ffb347"); view.ring(b.x, b.y); }
       }
     }
   }
@@ -554,6 +623,11 @@
       B.sel = chip.dataset.troop; C.haptic("light"); bar();
     });
     $("b-undo").addEventListener("click", () => { B.placed.pop(); bar(); });
+    $("b-ward").addEventListener("click", () => {
+      if (!isVip()) { C.toast("🛡️ درع الرمال لـ VIP بس 👑"); if (window.ZKVip) window.ZKVip.open(); return; }
+      B.ward = !B.ward; C.haptic("light"); bar();
+      if (B.ward) C.toast("🛡️ درع الرمال شغال — فخاخ الرمال ما تضر جيشك بهالهجوم", "good");
+    });
     $("b-multi").addEventListener("click", () => { B.multi = B.multi === 1 ? 5 : 1; bar(); });
     $("b-go").addEventListener("click", go);
     $("b-next").addEventListener("click", async () => { if (B.busy) return; B.placed = []; await find(); });

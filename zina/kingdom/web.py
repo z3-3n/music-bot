@@ -21,7 +21,8 @@ log = logging.getLogger("zina.kingdom.web")
 
 STATIC = Path(__file__).resolve().parent / "static"
 FILES = {"app.js": "application/javascript", "village.js": "application/javascript", "army.js": "application/javascript",
-         "battle.js": "application/javascript", "app.css": "text/css"}
+         "battle.js": "application/javascript", "siege.js": "application/javascript", "vip.js": "application/javascript",
+         "app.css": "text/css"}
 IMAGES = frozenset(p.name for p in (STATIC / "img").glob("*.webp")) if (STATIC / "img").is_dir() else frozenset()
 
 # العملية ← (تعدّل؟، الدالة)
@@ -56,6 +57,12 @@ ACTIONS = {
     "battles": (False, lambda user, body: KINGDOM.battles(user["id"])),
     "replay": (False, lambda user, body: KINGDOM.replay(user["id"], body)),
     "battles_seen": (True, lambda user, body: KINGDOM.battles_seen(user, body)),
+    # ورشة الحصار
+    "build_siege": (True, lambda user, body: KINGDOM.build_siege(user, body)),
+    "cancel_siege": (True, lambda user, body: KINGDOM.cancel_siege(user, body)),
+    "speedup_siege": (True, lambda user, body: KINGDOM.speedup_siege(user, body)),
+    # VIP (فاتورة نجوم تلجرام — التفعيل بس بعد الدفع الفعلي من تحديثات البوت)
+    "vip_invoice": (True, lambda user, body: KINGDOM.vip_invoice(user, body)),
 }
 BODY_LIMITS = {"attack": C.MAX_BODY_ATTACK}      # ترتيب الإنزال (٣٠٠ جندي بالكثير) أكبر من باقي الطلبات
 

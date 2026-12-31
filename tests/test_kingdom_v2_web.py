@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
 
 from aiohttp import web as aioweb
@@ -187,7 +187,7 @@ class FrontendContractTests(unittest.TestCase):
 
     def test_every_server_reason_has_an_arabic_message(self):
         reasons = set()
-        for name in ("service.py", "army.py", "pvp.py", "battle.py", "names.py", "web.py"):
+        for name in ("service.py", "army.py", "pvp.py", "battle.py", "names.py", "web.py", "siege.py", "vip.py"):
             text = (ROOT / "zina" / "kingdom" / name).read_text(encoding="utf-8")
             reasons |= set(re.findall(r'KingdomError\("([a-z_]+)"', text))
             reasons |= set(re.findall(r'NameError_\("([a-z_]+)"', text))
@@ -200,11 +200,14 @@ class FrontendContractTests(unittest.TestCase):
 
     def test_every_api_call_in_the_ui_exists_on_the_server(self):
         used = (set(re.findall(r'api\("([a-z_]+)"', self.js)) | set(re.findall(r'send\("([a-z_]+)"', self.army_js))
-                | set(re.findall(r'api\("([a-z_]+)"', self.battle_js)))
+                | set(re.findall(r'api\("([a-z_]+)"', self.battle_js))
+                | set(re.findall(r'send\("([a-z_]+)"', (STATIC / "siege.js").read_text(encoding="utf-8")))
+                | set(re.findall(r'api\("([a-z_]+)"', (STATIC / "vip.js").read_text(encoding="utf-8"))))
         self.assertTrue(used)
         self.assertLessEqual({"train", "untrain", "speedup_train", "dismiss", "research", "cancel_research",
                               "speedup_research", "save_preset", "train_preset",
-                              "find_opponent", "attack", "leave_battle", "battles", "battles_seen", "replay"}, used)
+                              "find_opponent", "attack", "leave_battle", "battles", "battles_seen", "replay",
+                              "build_siege", "cancel_siege", "speedup_siege", "vip_invoice"}, used)
         self.assertLessEqual(used, set(kingdom_web.ACTIONS))
 
     def test_static_files_listed_and_present(self):
@@ -225,10 +228,32 @@ class FrontendContractTests(unittest.TestCase):
             self.assertRegex(hip, rf"\b{kind}: 0\.\d+", kind)
         self.assertIn("view.figure(", self.battle_js)
         self.assertNotIn("drawImage", self.battle_js.split("function drawTroop")[1].split("function units")[0])
+        rigid = re.search(r"const RIGID = \{([^}]*)\}", village_js).group(1)     # آلات الحصار قطعة وحدة على عجلات
+        for kind in C.SIEGE_ORDER:
+            self.assertRegex(rigid, rf"\b{kind}: 1", kind)
+            self.assertRegex(hip, rf"\b{kind}: ", kind)
+            self.assertTrue((STATIC / "img" / f"troop_{kind}.webp").is_file(), kind)
+        self.assertTrue((STATIC / "img" / "siege_workshop.webp").is_file())
+
+    def test_siege_and_vip_wiring(self):
+        """الآلات تنزل بالمعركة بحدها، الدرع يروح للسيرفر، والشراء يفتح فاتورة تلجرام (مو عملة اللعبة)."""
+        vip_js = (STATIC / "vip.js").read_text(encoding="utf-8")
+        self.assertIn("openInvoice(", vip_js)
+        self.assertIn('api("vip_invoice"', vip_js)
+        self.assertNotRegex(vip_js, r"gems|elixir")                  # VIP ما ينشرى بالجواهر أو الإكسير
+        self.assertIn("sand_ward = true", self.battle_js)
+        self.assertIn("per_attack", self.battle_js)
+        self.assertIn('"rock"', self.battle_js)
+        for hook in ("ZKSiege.onState", "ZKVip.onState", "ZKSiege.celebrate", "ZKSiege.panelAction", "siege_open"):
+            self.assertIn(hook, self.js)
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        for el in ('id="btn-vip"', 'id="b-ward"'):
+            self.assertIn(el, html)
 
     @unittest.skipUnless(shutil.which("node"), "node غير موجود")
     def test_js_syntax(self):
-        for f in (STATIC / "app.js", STATIC / "village.js", STATIC / "army.js", STATIC / "battle.js", DRIVER):
+        for f in (STATIC / "app.js", STATIC / "village.js", STATIC / "army.js", STATIC / "battle.js", STATIC / "siege.js",
+                  STATIC / "vip.js", DRIVER):
             done = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
 
@@ -427,6 +452,47 @@ class UiTapTests(WebCase):
         self.assertEqual(army["troops"]["warrior"], {"level": 2, "count": 3})
         self.assertEqual((army["queue"], army["research"]), ([], None))
         self.assertEqual(army["presets"][0]["army"], {"warrior": 3})
+
+    async def test_siege_workshop_machine_attack_and_vip_by_tapping(self):
+        """آلات الحصار + VIP: لوحة الورشة ← صنع/رفض/إلغاء/تسريع ← هجوم بالمنجنيق (حد وحدة) ← درع الرمال يفتح VIP ← فاتورة نجوم."""
+        await self.svc.open()
+        res = await self.svc.create(A, {"rid": "ui-create-005", "name": "مملكة الحصار"})
+        kid = res["kingdom"]["id"]
+        await self.svc.store.run("UPDATE zk2_buildings SET level=3 WHERE kingdom=? AND kind='castle'", (kid,))
+        await self.svc.store.run("DELETE FROM zk2_buildings WHERE kingdom=? AND x BETWEEN 0 AND 6 AND y BETWEEN 0 AND 6", (kid,))
+        await self.svc.store.run(
+            "INSERT INTO zk2_buildings(kingdom, kind, level, x, y, rot, job, job_start, job_end, job_paid, held, since) "
+            "VALUES(?, 'siege_workshop', 1, 2, 2, 0, '', 0, 0, '{}', 0, 0)", (kid,))
+        await self.svc.store.run("UPDATE zk2_kingdoms SET gold=9000, gems=900 WHERE id=?", (kid,))
+        self.svc.invoice_link = AsyncMock(return_value="https://t.me/$zk-test")
+        cost = C.SIEGE["catapult"]["levels"][0]["cost"]
+        ui = await self.drive("siege")
+        self.assertIn("بكل هجوم 1", ui["wsInfo"])
+        self.assertEqual(ui["cards"], list(C.SIEGE_ORDER))
+        self.assertEqual(ui["locked"], ["ram", "siege_cannon"])
+        self.assertEqual(ui["cardArt"], 3)                               # صور الآلات (مو رموز)
+        self.assertEqual(ui["goldSpent"], cost)
+        self.assertIn("الورشة", ui["fullToast"])
+        self.assertIn(f"{cost:,}", ui["cancelToast"])
+        self.assertIn("المنجنيق", ui["readyToast"])
+        self.assertIn("المنجنيق", ui["attackSheet"])
+        self.assertTrue(ui["machineChip"])
+        self.assertIn("catapult", ui["chips"])
+        self.assertEqual(ui["wardText"], "🔒 درع الرمال 👑")
+        self.assertFalse(ui["hawk"])
+        self.assertIn("⭐", ui["vipSheet"])
+        self.assertIn("عين الصقر", ui["vipSheet"])
+        self.assertEqual(ui["vipPlans"], list(C.VIP_PLANS))
+        self.assertEqual(ui["invoice"], "https://t.me/$zk-test")       # الشراء = فاتورة تلجرام
+        self.svc.invoice_link.assert_awaited_once_with("vip30", A["id"])
+        self.assertEqual(ui["placed"], ["catapult"])                     # الضغطة الثانية انرفضت (حد الآلات)
+        self.assertGreater(ui["rocks"], 0)                               # صخور المنجنيق طايرة
+        self.assertEqual(ui["machinesAfter"]["catapult"], 0)
+        self.assertEqual(ui["vipChip"], "👑 VIP")
+        k = (await self.svc.state(A["id"]))["kingdom"]
+        self.assertEqual(k["siege"]["machines"]["catapult"], 0)
+        battle = await self.svc.store.one("SELECT input FROM zk2_battles WHERE attacker=?", (kid,))
+        self.assertEqual(json.loads(battle[0])["deploys"][0][0], "catapult")
 
     async def test_battle_find_deploy_attack_result_reports_replay_by_tapping(self):
         """المرحلة 3: بحث ← إنزال بالضغط على قرية الخصم ← هجوم ← تشغيل ← النتيجة ← التقارير ← الإعادة."""

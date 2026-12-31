@@ -169,6 +169,18 @@ BUILDINGS: dict[str, dict] = {
             castle=(3, 4, 5, 6, 7),
             hp=_grow(650, 0.1, 5)),
     },
+    "siege_workshop": {
+        "name": "ورشة الحصار", "emoji": "🛠️", "size": 3, "res": "gold", "cat": "army",
+        "desc": "تصنع آلات الحصار (المنجنيق، الكبش، مدفع الحصار) للهجوم على القلاع القوية. كل مستوى يفتح آلة "
+                "جديدة ويقوّي آلاتك ويزيد كم آلة تقدر تخزن.",
+        "counts": (0, 1, 1, 1, 1, 1, 1, 1),
+        "levels": _levels(
+            cost=(6000, 40000, 200000),
+            time=(1800, 14400, 43200),
+            castle=(2, 4, 6),
+            hp=_grow(700, 0.12, 3),
+            unlocks=(1, 2, 3), holds=(2, 3, 4)),
+    },
     "cannon": {
         "name": "المدفع", "emoji": "💣", "size": 3, "res": "gold", "cat": "defense",
         "desc": "دفاع أرضي قوي يضرب أقرب مهاجم بقذائف ثقيلة.",
@@ -289,6 +301,67 @@ TROOPS: dict[str, dict] = {
     },
 }
 TROOP_ORDER = tuple(TROOPS)
+
+
+# ─────────── آلات الحصار (ورشة الحصار) ───────────
+# تنصنع بالورشة (ذهب) وحدة ورا وحدة، وتنخزن بالورشة (holds) — ما تاخذ من سعة المعسكرات.
+# مستوى الآلة = مستوى الورشة (لين ٣). بكل هجوم تنزل SIEGE_PER_ATTACK آلة (والـVIP أكثر — VIP_SIEGE_EXTRA).
+# target: defense_only = الدفاعات بس • castle = القلعة مباشرة (ويكسر الأسوار اللي بطريقه) • any = أقرب مبنى.
+# wall = مضاعف الضرر على الأسوار. range المنجنيق أبعد من مدى المدفع (٩) وبرج الرماة (١٠) ← يضربها وهو بأمان.
+def _siege_levels(cost, hp, dps) -> tuple[dict, ...]:
+    assert len(cost) == len(hp) == len(dps)
+    return tuple({"cost": cost[i], "hp": hp[i], "dps": dps[i]} for i in range(len(cost)))
+
+
+SIEGE: dict[str, dict] = {
+    "catapult": {
+        "name": "المنجنيق", "emoji": "🪨", "time": 600, "speed": 0.8, "range": 11.0, "target": "defense_only",
+        "hit": 4.0, "splash": 1.2, "armor": 0.0, "wall": 1.0,
+        "desc": "يرمي صخور ضخمة من بعيد جداً — مداه أبعد من المدافع وأبراج الرماة، فيهدّها قبل لا توصل لجيشك. "
+                "يضرب الدفاعات بس (لو خلصت يوقف) — الباقي على جنودك.",
+        "ability": "مدى ١١ مربع: يضرب الدفاعات بس — من برا مداها",
+        "levels": _siege_levels(cost=(3000, 6000, 12000), hp=(420, 560, 720), dps=(30, 42, 58)),
+    },
+    "ram": {
+        "name": "الكبش", "emoji": "🐏", "time": 720, "speed": 1.0, "range": 0.8, "target": "castle",
+        "hit": 1.5, "splash": 0.0, "armor": 0.3, "wall": 4.0,
+        "desc": "آلة ثقيلة مدرّعة تمشي للقلعة مباشرة وتكسر الأسوار اللي بطريقها بضربة وحدة تقريباً.",
+        "ability": "يروح للقلعة • ضرره على الأسوار ×٤ • درع ٣٠٪",
+        "levels": _siege_levels(cost=(4000, 8000, 15000), hp=(1500, 2200, 3000), dps=(60, 80, 105)),
+    },
+    "siege_cannon": {
+        "name": "مدفع الحصار", "emoji": "🎯", "time": 900, "speed": 0.9, "range": 6.0, "target": "any",
+        "hit": 2.0, "splash": 1.8, "armor": 0.15, "wall": 2.0,
+        "desc": "مدفع على عجلات يضرب أي مبنى بقذائف ثقيلة تأثر على اللي حوله.",
+        "ability": "ضرر منطقة على أي مبنى • درع ١٥٪",
+        "levels": _siege_levels(cost=(6000, 11000, 20000), hp=(900, 1200, 1600), dps=(70, 95, 125)),
+    },
+}
+SIEGE_ORDER = tuple(SIEGE)
+SIEGE_PER_ATTACK = 1               # آلات حصار بكل هجوم (عادي)
+SIEGE_QUEUE_MAX = 4                # عناصر بطابور الورشة
+
+# ─────────── VIP (يندفع بنجوم تلجرام ⭐ الحقيقية — مو بعملة اللعبة) ───────────
+# الدفع: فاتورة نجوم (XTR) من البوت. التفعيل بس بعد successful_payment، ورقم العملية فريد (zk2_payments)
+# ← نفس الدفعة ما تنحسب مرتين. الاسترجاع (refund) يشيل نفس المدة اللي انضافت.
+VIP_PLANS: dict[str, dict] = {
+    "vip30": {"stars": 150, "days": 30, "sub": False, "title": "VIP مملكة زينا — ٣٠ يوم",
+              "desc": "قوة أكبر لجيشك وآلات حصار أكثر وأدوات ضد فخ الرمال — لمدة ٣٠ يوم."},
+    "vipsub": {"stars": 150, "days": 30, "sub": True, "title": "VIP مملكة زينا — اشتراك شهري",
+               "desc": "نفس مزايا VIP وتتجدد كل شهر تلقائياً — تقدر تلغيها بأي وقت من تلجرام."},
+}
+SUBSCRIPTION_PERIOD = 2592000      # ٣٠ يوم (الفترة الوحيدة اللي تسمح فيها تلجرام للاشتراكات)
+VIP_POWER = 0.15                   # +١٥٪ صحة وضرر لكل جنودك وآلاتك بالهجوم
+VIP_TRAIN_SPEED = 0.75             # التدريب وصنع الآلات أسرع ٢٥٪ (الوقت × ٠.٧٥)
+VIP_SIEGE_EXTRA = 1                # آلة حصار زيادة بكل هجوم
+VIP_PERKS = (
+    ("💪", "قوة الجيش +١٥٪", "صحة وضرر كل جنودك وآلاتك بالهجوم"),
+    ("⚡", "تدريب أسرع ٢٥٪", "الجنود وآلات الحصار يخلصون أسرع"),
+    ("🛠️", "آلة حصار زيادة", "تنزل آلتين حصار بكل هجوم بدل وحدة"),
+    ("🦅", "عين الصقر", "تشوف فخاخ الرمال المخفية قبل لا تهاجم"),
+    ("🛡️", "درع الرمال", "فخاخ الرمال ما تضر جنودك (بكل هجوم)"),
+    ("👑", "شارة VIP", "تاج جنب اسم مملكتك"),
+)
 MAX_QUEUE_ITEMS = 12               # عناصر مختلفة بطابور التدريب
 MAX_TRAIN_PER_REQUEST = 50
 PRESETS = 3                        # تشكيلات جيش محفوظة
@@ -318,6 +391,20 @@ PVE_LOOT = (700, 1500, 3000, 6000, 12000, 22000, 35000, 50000)
 def troop_level(kind: str, level: int) -> dict | None:
     levels = TROOPS[kind]["levels"]
     return levels[level - 1] if 1 <= level <= len(levels) else None
+
+
+def siege_unlock(kind: str) -> int:
+    """أقل مستوى ورشة يفتح الآلة."""
+    index = SIEGE_ORDER.index(kind) + 1
+    for i, lv in enumerate(BUILDINGS["siege_workshop"]["levels"]):
+        if lv["unlocks"] >= index:
+            return i + 1
+    return len(BUILDINGS["siege_workshop"]["levels"]) + 1
+
+
+def siege_level(kind: str, level: int) -> dict | None:
+    levels = SIEGE[kind]["levels"]
+    return levels[min(level, len(levels)) - 1] if level >= 1 else None
 
 
 def troop_unlock_barracks(kind: str) -> int:
@@ -417,4 +504,23 @@ def check_catalog() -> list[str]:
         problems.append("battle tables")
     if len(TROOPS) != max(lv["unlocks"] for lv in BUILDINGS["barracks"]["levels"]):
         problems.append("barracks unlocks != troops")
+    workshop = BUILDINGS["siege_workshop"]["levels"]
+    if len(SIEGE) != max(lv["unlocks"] for lv in workshop):
+        problems.append("workshop unlocks != siege")
+    for kind, m in SIEGE.items():
+        if kind in TROOPS:
+            problems.append(f"{kind}: siege kind clashes with troop")
+        if len(m["levels"]) != len(workshop):
+            problems.append(f"{kind}: siege levels != workshop levels")
+        for prev, cur in zip(m["levels"], m["levels"][1:]):
+            for key in ("cost", "hp", "dps"):
+                if cur[key] < prev[key]:
+                    problems.append(f"{kind}: {key} not rising")
+        if m["target"] not in ("defense", "defense_only", "castle", "any") or not m["hit"]:
+            problems.append(f"{kind}: siege stats")
+    if max(d["range"] for kind in DEFENSES for d in BUILDINGS[kind]["levels"]) >= SIEGE["catapult"]["range"]:
+        problems.append("catapult must outrange defenses")
+    for plan in VIP_PLANS.values():
+        if not (1 <= plan["stars"] <= 10000) or plan["days"] != 30:
+            problems.append("vip plan")
     return problems

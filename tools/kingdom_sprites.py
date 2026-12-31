@@ -47,6 +47,11 @@ SPRITES = {
     # المرحلة 3: فخ الرمال والأنقاض (المبنى المدمّر بالهجوم)
     "sand_trap": ("sand_trap.png", 110),
     "rubble": ("rubble.png", 260),
+    # ورشة الحصار وآلاتها (الآلات باسم troop_ عشان تنرسم مع الجنود بالمعركة والبطاقات)
+    "siege_workshop": ("siege_workshop.png", 320),
+    "troop_catapult": ("siege_catapult.png", 240),
+    "troop_ram": ("siege_ram.png", 240),
+    "troop_siege_cannon": ("siege_cannon.png", 240),
 }
 TOLERANCE = 34          # المسافة اللونية عن لون الخلفية
 

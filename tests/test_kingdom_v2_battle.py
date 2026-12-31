@@ -446,12 +446,12 @@ class MigrationTests(BattleCase):
         self.svc = Service(Store(path), legacy_dir=self.dir)
         self.svc.clock = self.clock
         await self.svc.open()
-        self.assertEqual(await self.svc.store.schema_version(), 3)
+        self.assertEqual(await self.svc.store.schema_version(), MIGRATIONS[-1][0])    # (٣ ثم الترقيات اللي بعدها)
         k = await self.me()
         self.assertEqual((k["res"], k["army"]["troops"]["archer"]), ({"gold": 11, "elixir": 22, "gems": 33},
                                                                     {"level": 2, "count": 7}))
         self.assertEqual((k["pvp"]["shield"], k["pvp"]["shield_kind"]), (created + 72 * 3600, "new"))
-        self.assertEqual(MIGRATIONS[-1][0], 3)
+        self.assertEqual(MIGRATIONS[2][0], 3)
         sql = MIGRATIONS[2][1].upper()
         for word in ("DROP ", "DELETE ", "RENAME "):
             self.assertNotIn(word, sql)                            # إضافات بس

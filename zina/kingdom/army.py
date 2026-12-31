@@ -232,8 +232,9 @@ class ArmyMixin:
         await self._pay(k, {"elixir": total}, "train", ref, now)
         if not any(q["count"] > 0 for q in queue):
             await self._set_since(k, now)                 # الطابور كان فاضي ← يبدأ الحين
+        speed = C.VIP_TRAIN_SPEED if await self._vip_active(k["owner"], now) else 1.0     # VIP: تدريب أسرع
         for kind, n, each_cost in priced:
-            each = float(C.TROOPS[kind]["time"])
+            each = float(C.TROOPS[kind]["time"]) * speed
             last = queue[-1] if queue else None
             if last and last["kind"] == kind and last["each"] == each and last["cost"] == each_cost:
                 last["count"] += n
